@@ -135,29 +135,31 @@ fn gap(r: Option<&Rule>) -> Option<Length> {
 fn priority_resolution() {
     let mut disabled = clearance("Off", 1, "All", "All", 1);
     disabled.set_enabled(false);
-    let set = RuleSet::new(vec![
-        clearance("Generic", 4, "All", "All", 10),
-        clearance("HV", 2, "InNet('HV')", "All", 40),
-        clearance("GndVcc", 3, "InNet('GND')", "InNet('VCC')", 6),
-        disabled,
-    ]);
+    let set = RuleSet {
+        rules: vec![
+            clearance("Generic", 4, "All", "All", 10),
+            clearance("HV", 2, "InNet('HV')", "All", 40),
+            clearance("GndVcc", 3, "InNet('GND')", "InNet('VCC')", 6),
+            disabled,
+        ],
+    };
     let (gnd, vcc, hv, sig) = (track("GND"), track("VCC"), track("HV"), track("SIG"));
-    assert_eq!(gap(set.applicable(&RuleKind::Clearance, &gnd, Some(&sig))), Some(Length::mil(10)));
-    assert_eq!(gap(set.applicable(&RuleKind::Clearance, &gnd, Some(&vcc))), Some(Length::mil(6)));
+    assert_eq!(gap(applicable(&set.rules, &RuleKind::Clearance, &gnd, Some(&sig))), Some(Length::mil(10)));
+    assert_eq!(gap(applicable(&set.rules, &RuleKind::Clearance, &gnd, Some(&vcc))), Some(Length::mil(6)));
     // Scope order does not matter for binary rules.
-    assert_eq!(gap(set.applicable(&RuleKind::Clearance, &vcc, Some(&gnd))), Some(Length::mil(6)));
-    assert_eq!(gap(set.applicable(&RuleKind::Clearance, &sig, Some(&hv))), Some(Length::mil(40)));
+    assert_eq!(gap(applicable(&set.rules, &RuleKind::Clearance, &vcc, Some(&gnd))), Some(Length::mil(6)));
+    assert_eq!(gap(applicable(&set.rules, &RuleKind::Clearance, &sig, Some(&hv))), Some(Length::mil(40)));
     // HV and Generic both match; HV wins on priority and both are listed.
-    assert_eq!(set.all_applicable(&RuleKind::Clearance, &hv, Some(&gnd)).len(), 2);
-    assert!(set.applicable(&RuleKind::Width, &gnd, None).is_none());
+    assert_eq!(of_kind(&set.rules, &RuleKind::Clearance).into_iter().filter(|r| r.applies(&hv, Some(&gnd))).count(), 2);
+    assert!(applicable(&set.rules, &RuleKind::Width, &gnd, None).is_none());
 
     // Unary rules use scope 1 only.
     let mut w1 = Rule::new(RuleKind::Width, "PowerWidth", 1);
     w1.set_scope1("InNet('VCC')");
     let w2 = Rule::new(RuleKind::Width, "Width", 2);
-    let set = RuleSet::new(vec![w2, w1]);
-    assert_eq!(set.applicable(&RuleKind::Width, &vcc, None).unwrap().name(), "PowerWidth");
-    assert_eq!(set.applicable(&RuleKind::Width, &gnd, None).unwrap().name(), "Width");
+    let set = RuleSet { rules: vec![w2, w1] };
+    assert_eq!(applicable(&set.rules, &RuleKind::Width, &vcc, None).unwrap().name(), "PowerWidth");
+    assert_eq!(applicable(&set.rules, &RuleKind::Width, &gnd, None).unwrap().name(), "Width");
 }
 
 const SAMPLE: &str = "|SELECTION=FALSE|LAYER=UNKNOWN|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE|UNIONINDEX=0|RULEKIND=Clearance|NETSCOPE=DifferentNets|LAYERKIND=SameLayer|SCOPE1EXPRESSION=InNetClass('Mains')|SCOPE2EXPRESSION=All|NAME=Mains Clearance|ENABLED=TRUE|PRIORITY=1|COMMENT=Creepage per IEC 62368|UNIQUEID=ABCDEFGH|DEFINEDBYLOGICALDOCUMENT=FALSE|GAP=78.74mil|GENERICCLEARANCE=78.74mil|OBJECTCLEARANCES=|FUTUREKEY=keep me\r\n\
@@ -217,8 +219,8 @@ fn rul_round_trip() {
 #[test]
 fn rule_set_to_rul_and_back() {
     let set = RuleSet::altium_defaults();
-    let bytes = set.to_rul().to_bytes();
-    let back = RuleSet::from_rul(&RulFile::parse(&bytes));
+    let bytes = RulFile::from_rules(set.rules.clone()).to_bytes();
+    let back = RuleSet { rules: RulFile::parse(&bytes).rules().cloned().collect() };
     assert_eq!(back, set);
     assert!(String::from_utf8(bytes).unwrap().starts_with("|SELECTION=FALSE|"));
 }
@@ -227,7 +229,7 @@ fn rule_set_to_rul_and_back() {
 #[test]
 fn starter_silk_is_measured_from_the_mask_opening() {
     for (set, copper) in [(RuleSet::starter(), "FALSE"), (RuleSet::altium_defaults(), "TRUE")] {
-        assert_eq!(set.of_kind(&RuleKind::SilkToSolderMaskClearance)[0].get("CLEARANCETOEXPOSEDCOPPER"), Some(copper));
+        assert_eq!(of_kind(&set.rules, &RuleKind::SilkToSolderMaskClearance)[0].get("CLEARANCETOEXPOSEDCOPPER"), Some(copper));
     }
 }
 
@@ -235,7 +237,7 @@ fn starter_silk_is_measured_from_the_mask_opening() {
 fn defaults_sanity() {
     let set = RuleSet::altium_defaults();
     let one = |k: RuleKind| {
-        let v = set.of_kind(&k);
+        let v = of_kind(&set.rules, &k);
         assert!(!v.is_empty(), "missing {k}");
         v[0].values()
     };
@@ -253,8 +255,8 @@ fn defaults_sanity() {
     assert_eq!(e.expansion, Some(Length::ZERO));
     let RuleValues::PlaneConnect(p) = one(RuleKind::PlaneConnect) else { panic!() };
     assert_eq!(p.style, Some(ConnectStyle::Relief));
-    assert_eq!(set.of_kind(&RuleKind::FanoutControl).len(), 5);
-    assert_eq!(set.of_kind(&RuleKind::FanoutControl).last().unwrap().name(), "Fanout_Default");
+    assert_eq!(of_kind(&set.rules, &RuleKind::FanoutControl).len(), 5);
+    assert_eq!(of_kind(&set.rules, &RuleKind::FanoutControl).last().unwrap().name(), "Fanout_Default");
 
     // Every rule is enabled, has a unique id, and the clearance applies to anything.
     let mut ids = std::collections::HashSet::new();
@@ -264,9 +266,10 @@ fn defaults_sanity() {
         assert!(r.kind().rules6_code().is_some(), "{}", r.kind());
     }
     let (a, b) = (track("A"), track("B"));
-    assert_eq!(set.applicable(&RuleKind::Clearance, &a, Some(&b)).unwrap().name(), "Clearance");
+    assert_eq!(applicable(&set.rules, &RuleKind::Clearance, &a, Some(&b)).unwrap().name(), "Clearance");
     // Only the fanout scopes use functions outside this crate (IsBGA and friends).
-    assert!(set.warnings().iter().all(|w| w.contains("Fanout_")), "{:?}", set.warnings());
+    let warnings: Vec<String> = set.rules.iter().flat_map(Rule::warnings).collect();
+    assert!(warnings.iter().all(|w| w.contains("Fanout_")), "{warnings:?}");
 }
 
 #[test]
@@ -282,11 +285,10 @@ fn corpus_rules6_round_trip() {
         for rec in doc.rules() {
             let pairs = rec.pairs();
             let mut rule = Rule::from_props(&pairs);
-            assert_eq!(rule.to_props(), pairs);
             // Typed read then write is a no-op on real data.
             let v = rule.values();
             rule.set_values(&v);
-            assert_eq!(rule.to_props(), pairs, "{}", rule.kind());
+            assert_eq!(rule.props(), pairs.as_slice(), "{}", rule.kind());
             assert!(!matches!(rule.kind(), RuleKind::Other(_)), "unknown kind {}", rule.kind());
             // The Rules6 prefix code agrees with the kind where known.
             let code = u16::from_le_bytes([rec.prefix()[0], rec.prefix()[1]]);
@@ -294,7 +296,7 @@ fn corpus_rules6_round_trip() {
                 assert_eq!(c, code, "{}", rule.kind());
             }
             // Re-emitted record is byte identical.
-            let back = coppercraft_altium::pcb::RuleRecord::from_pairs(&rule.to_props());
+            let back = coppercraft_altium::pcb::RuleRecord::from_pairs(rule.props());
             assert_eq!(back.body(), rec.body());
             // .RUL round trip of the same rule.
             let rul = RulFile::from_rules([rule.clone()]).to_bytes();

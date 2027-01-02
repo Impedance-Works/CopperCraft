@@ -3,6 +3,7 @@
 
 mod palette;
 mod par;
+mod cover;
 mod pick;
 #[cfg(any(test, feature = "test-helpers"))]
 mod scene;
@@ -22,20 +23,19 @@ pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
 #[cfg(test)]
-use sheet_draw::{laid_out, symbol_stroke_joins, text_frame, underline};
-use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape, sheet_items, text};
+use sheet_draw::{laid_out, text_frame, underline};
+use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, pin_line, shape, sheet_items, text};
 pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
 pub use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
 pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
-pub use board_draw::{board, board_cached};
+pub use board_draw::{board, board_cached, board_text};
 pub mod budget;
-use find::wire_joints;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
-pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
+pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_cached, pick_sheet_entry, pick_sheet_where, pick_sheet_where_cached, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, sheet_item_box_cached, text_ring};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -44,6 +44,8 @@ use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::geom::pt;
 use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
+use coppercraft_model::harness_look::{self, Mark};
+use coppercraft_connect::harness_view;
 use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
@@ -385,16 +387,26 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
-    /// Where a wire end meets a pin or another wire's end, so its corner is drawn filled.
-    wire_joints: std::collections::HashSet<Point>,
+    /// The lines under net labels on bare pins, by label id, worked out once per sheet.
+    bare_pin_lines: std::collections::HashMap<Id, [Point; 2]>,
+    /// The end of each port a wire meets, from [`coppercraft_model::contact::port_wire_ends`].
+    port_wires: std::collections::HashMap<Id, bool>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
+    /// The colour and signal directions of each harness connector.
+    harness: std::collections::HashMap<Id, harness_view::Connector>,
     /// The parts the active variant gives other values, drawn in place of the items at those
     /// indexes, and the text it changes.
     built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
     changed: Vec<coppercraft_model::geom::Rect>,
+    /// Impedance values of the sheet's differential pair marks, by item id, and the sheet and edit
+    /// count they were looked up for.
+    diff_pairs: std::collections::HashMap<u64, String>,
+    diff_pairs_of: Option<(coppercraft_model::Id, u64)>,
+    /// The project's parameters and names a sheet's text can show.
+    scope: Vec<coppercraft_model::Param>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -407,6 +419,25 @@ fn sheet_cull_box(item: &sch::Item) -> Option<coppercraft_model::geom::Rect> {
 }
 
 impl SheetCache {
+    /// The impedance values of the sheet's differential pair marks, by item id.
+    pub fn diff_pair_values(&self) -> &std::collections::HashMap<u64, String> {
+        &self.diff_pairs
+    }
+
+    /// Look up the differential pair marks' values once `nets`, the netlist of edit `edits`, is
+    /// known. Until then (while dragging, or before the background check is done) the sheet keeps
+    /// the values it had, so no frame waits for a netlist.
+    pub fn update_diff_pairs(&mut self, edits: u64, project: &coppercraft_model::Project, index: usize, nets: Option<&coppercraft_connect::Netlist>) {
+        let id = project.sheets[index].id;
+        if self.diff_pairs_of.is_some_and(|(sheet, _)| sheet != id) {
+            (self.diff_pairs, self.diff_pairs_of) = Default::default();
+        }
+        if let Some(nets) = nets && self.diff_pairs_of != Some((id, edits)) {
+            self.diff_pairs = coppercraft_connect::directives::diff_pair_values(project, nets, index);
+            self.diff_pairs_of = Some((id, edits));
+        }
+    }
+
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
     /// session's edit count) and the net colour settings are the ones it was built for; says
     /// whether it rebuilt. With `built` it draws the sheet as the active variant builds it.
@@ -418,19 +449,25 @@ impl SheetCache {
         let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
         let over = if over_on { NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Default::default() };
+        let scope = coppercraft_model::params::project_scope(project, sheet);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (key, auto, over_on, &over, built.is_some()).hash(&mut h);
+        for p in &scope {
+            (p.name.as_str(), p.value.as_str()).hash(&mut h);
+        }
         let key = h.finish();
         if self.key == Some(key) {
             return false;
         }
         self.key = Some(key);
+        self.scope = scope;
         let drawn = built.and_then(|b| b.draw(index, sheet));
         let shown = drawn.as_ref().map_or(&**sheet, |d| &d.sheet);
         let room = sch::LabelRoom::new(shown);
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
-        self.wire_joints = wire_joints(sheet);
+        self.bare_pin_lines = coppercraft_model::contact::bare_pin_lines(shown);
+        self.port_wires = coppercraft_model::contact::port_wire_ends(shown);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -446,6 +483,7 @@ impl SheetCache {
             junction_colours(sheet, &self.junctions, colors)
         });
         self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
+        self.harness = harness_view::connectors(shown);
         (self.built, self.changed) = drawn.map(|d| (d.sheet.items.into_iter().enumerate().filter(|(k, i)| *i != sheet.items[*k]).collect(), d.changed)).unwrap_or_default();
         true
     }
@@ -465,8 +503,10 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
-            wire_joints: wire_joints(&sheet),
+            bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
+            port_wires: coppercraft_model::contact::port_wire_ends(&sheet),
             boxes: vec![None; sheet.items.len()],
+            harness: harness_view::connectors(&sheet),
             ..Default::default()
         };
         Self { sheet, cache }
@@ -494,40 +534,6 @@ impl SheetGhost {
         p.multiply_opacity(0.6);
         sheet_cached(&p, &xf, &self.cache, &self.sheet);
     }
-}
-
-/// Everything placed on a sheet, for Fit All Objects.
-pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for item in &sheet.items {
-        match &item.kind {
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
-            sch::Kind::HarnessConnector(c) => {
-                r.add(c.at);
-                r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
-            }
-            sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
-            }
-            sch::Kind::NetLabel(l) => r.add(l.at),
-            sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => r.add(p.at),
-            sch::Kind::SheetSymbol(s) => r.add(s.at),
-            sch::Kind::Text(t) => r.add(t.at),
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => {
-                let (lo, hi) = f.shown_box();
-                r = r.union(coppercraft_model::geom::Rect::new(lo, hi));
-            }
-            sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
-            sch::Kind::ParameterSet(p) => r.add(p.at),
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
-            _ => {}
-        }
-    }
-    r
 }
 
 thread_local! {
@@ -614,35 +620,51 @@ impl PadSide {
     }
 }
 
-/// The closed line through `pts` (screen points), its corners kept to the line. egui joins two
-/// edges in a point as long as they are sharp, so where a line turns back on itself the join runs
-/// right across the window. Points too close to tell apart are dropped, the last against the
-/// first too, and at a corner sharper than about 30 degrees the line ends and starts again.
+/// The closed line through `pts` (screen points), its corners kept to the line. At a corner
+/// sharper than about 30 degrees the line ends and starts again (see [`pieces`]).
 pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape {
+    let (mut runs, looped) = pieces(pts, true, SHARP);
+    match runs.pop() {
+        Some(ring) if looped && ring.len() > 1 => Shape::closed_line(ring, stroke),
+        Some(_) if looped => Shape::Noop,
+        last => Shape::Vec(runs.into_iter().chain(last).map(|r| Shape::line(r, stroke)).collect()),
+    }
+}
+
+/// The cosine of a turn of about 150 degrees: past it a mitred corner runs well off its line.
+const SHARP: f32 = -0.87;
+
+/// The line through `pts` (screen points) in pieces, each ending where it turns further than the
+/// angle with cosine `cut`: egui joins two edges in a point as long as they are sharp, so where a
+/// line turns back on itself the join runs right across the window. Points too close to tell apart
+/// are dropped, on a closed line the last against the first too. `true` with a closed line that
+/// has no such corner: its one piece is the ring.
+fn pieces(pts: impl IntoIterator<Item = Pos2>, closed: bool, cut: f32) -> (Vec<Vec<Pos2>>, bool) {
     const APART: f32 = 0.25;
-    let mut ring: Vec<Pos2> = vec![];
+    let mut line: Vec<Pos2> = vec![];
     for q in pts {
-        if ring.last().is_none_or(|l| l.distance(q) >= APART) {
-            ring.push(q);
+        if line.last().is_none_or(|l| l.distance(q) >= APART) {
+            line.push(q);
         }
     }
-    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) < APART {
-        ring.pop();
+    while closed && line.len() > 1 && line[0].distance(line[line.len() - 1]) < APART {
+        line.pop();
     }
-    let n = ring.len();
-    if n < 2 {
-        return Shape::Noop;
+    let n = line.len();
+    let turns = |i: usize| (line[i] - line[(i + n - 1) % n]).normalized().dot((line[(i + 1) % n] - line[i]).normalized()) < cut;
+    let inner = if closed { 0..n } else { 1..n.saturating_sub(1) };
+    let mut ends: Vec<usize> = inner.filter(|&i| turns(i)).collect();
+    if n == 0 {
+        return (vec![], closed);
     }
-    let sharp = |i: usize| (ring[i] - ring[(i + n - 1) % n]).normalized().dot((ring[(i + 1) % n] - ring[i]).normalized()) < -0.87;
-    let ends: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
-    if ends.is_empty() {
-        return Shape::closed_line(ring, stroke);
+    if closed {
+        let Some(&first) = ends.first() else { return (vec![line], true) };
+        ends.push(first + n);
+    } else {
+        ends.insert(0, 0);
+        ends.push(n - 1);
     }
-    let run = |k: usize| {
-        let (from, to) = (ends[k], ends.get(k + 1).copied().unwrap_or(ends[0] + n));
-        Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
-    };
-    Shape::Vec((0..ends.len()).map(run).collect())
+    (ends.windows(2).map(|w| (w[0]..=w[1]).map(|i| line[i % n]).collect()).collect(), false)
 }
 
 /// The dashes of the line through `pts` (screen points) that `clip` shows. A line is as many dashes
@@ -1048,14 +1070,14 @@ pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
 pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {
     let h = pin.number_height(font);
     let n = look::pin_number(a, b, pin.number.chars().count(), h);
-    text_in(p, xf, &font.face, n.at, &pin.number, h, align(n.anchor), n.angle, rgb(PIN));
+    text_in(p, xf, pin.number_face(font), n.at, &pin.number, h, align(n.anchor), n.angle, rgb(PIN));
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
 fn pin_name(p: &egui::Painter, xf: &Xf, label: Option<sch::PinLabel>, pin: &sch::Pin, font: &sch::Font) {
     let Some(l) = label else { return };
     let size = pin.name_height(font);
-    name_in(p, xf, &font.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size, angle: l.angle, flipped: false }, rgb(PIN));
+    name_in(p, xf, pin.name_face(font), sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size, angle: l.angle, flipped: false }, rgb(PIN));
 }
 
 /// A symbol drawn faintly where it would be placed, for the part tool. `editing` it, pin names show
@@ -1067,8 +1089,11 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
             shape(p, xf, s, symbol.style(i), &f, pl.rotation, "");
         }
     }
+    if symbol.pins.is_empty() && symbol.shapes.is_empty() {
+        shape(p, xf, &sch::empty_symbol_shape(), sch::Style::default(), &f, pl.rotation, "");
+    }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
-        p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
+        pin_line(p, xf.p(f(pin.at)), xf.p(f(pin.hot())), xf.stroke(254_000, 1.0, rgb(PIN)));
         let label = if editing { sch::pin_name_label(pin, pl) } else { sch::pin_label(symbol, pin, pl) };
         pin_name(p, xf, label, pin, &sch::Font::default());
     }

@@ -10,11 +10,12 @@
 use super::pattern::NEAR;
 use crate::pair::max_uncoupled;
 use coppercraft_drc::world::World;
-use coppercraft_drc::{LengthGroup, length_groups, net_length};
+use coppercraft_drc::{LengthGroup, length_groups, net_lengths};
 use coppercraft_geom::Coord;
 use coppercraft_model::pairs::{Pair, scoped_pairs};
 use coppercraft_model::pcb::{self, Board, NetId};
 use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
 
 /// Inter-pair group limits and each scoped pair's own limit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,7 +111,16 @@ pub fn group_limits(board: &Board) -> GroupLimits {
     let groups = length_groups(board);
     let pairs = scoped_pairs(board);
     let inter: Vec<LengthGroup> = groups.iter().filter(|g| g.pair.is_none() && !pairs.iter().any(|p| pair_local(g, p))).cloned().collect();
-    let limits = pairs.iter().map(|pair| pair_limits(board, pair, &groups, &inter)).collect();
+    // Everything that takes a walk over the board is worked out here, once for all the pairs.
+    let mut lengths = net_lengths(board, pairs.iter().flat_map(|p| [p.pos, p.neg])).into_iter();
+    let uncoupled = Uncoupled::of(board);
+    let limits = pairs
+        .iter()
+        .map(|pair| {
+            let lengths = [lengths.next().unwrap_or(0), lengths.next().unwrap_or(0)];
+            pair_limits(board, pair, lengths, uncoupled.limit(board, pair), &groups, &inter)
+        })
+        .collect();
     GroupLimits { inter, pairs: limits }
 }
 
@@ -119,7 +129,7 @@ fn pair_local(g: &LengthGroup, pair: &Pair) -> bool {
     g.pair.is_none() && g.nets.len() == 2 && g.net(pair.pos).is_some() && g.net(pair.neg).is_some()
 }
 
-fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[LengthGroup]) -> PairLimits {
+fn pair_limits(board: &Board, pair: &Pair, [pos_length, neg_length]: [Coord; 2], max_uncoupled: Option<Coord>, groups: &[LengthGroup], inter: &[LengthGroup]) -> PairLimits {
     let intra: Vec<LengthGroup> = groups
         .iter()
         .filter(|g| match g.pair.as_deref() {
@@ -131,14 +141,14 @@ fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[Leng
     let (intra_net, intra_unresolved) = own_limits(board, &intra, pair);
     PairLimits {
         pair: pair.clone(),
-        pos_length: net_length(board, pair.pos),
-        neg_length: net_length(board, pair.neg),
+        pos_length,
+        neg_length,
         intra,
         intra_net,
         over_own_limit: intra_net.is_some(),
         intra_unresolved,
         inter_target: inter_target(board, inter, pair),
-        max_uncoupled: uncoupled_limit(board, pair),
+        max_uncoupled,
     }
 }
 
@@ -203,21 +213,32 @@ fn inter_target(board: &Board, inter: &[LengthGroup], pair: &Pair) -> Option<Res
     }
 }
 
-/// The DiffPairsRouting MaxUncoupledLength for `pair`, least over the copper layers its tracks use.
-fn uncoupled_limit(board: &Board, pair: &Pair) -> Option<Coord> {
-    let world = World::rules_only(board);
-    let mut layers: Vec<usize> = board
-        .items
-        .iter()
-        .filter(|i| i.net == Some(pair.pos) || i.net == Some(pair.neg))
-        .filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } => world.layer_pos(*layer),
-            _ => None,
-        })
-        .collect();
-    layers.sort_unstable();
-    layers.dedup();
-    layers.into_iter().filter_map(|l| max_uncoupled(&world, board, pair, l)).min()
+/// What [`Uncoupled::limit`] asks of the board, read once.
+struct Uncoupled {
+    world: World,
+    /// The copper layers each net's tracks and arcs use.
+    layers: HashMap<NetId, BTreeSet<usize>>,
+}
+
+impl Uncoupled {
+    fn of(board: &Board) -> Uncoupled {
+        let world = World::rules_only(board);
+        let mut layers: HashMap<NetId, BTreeSet<usize>> = HashMap::new();
+        for i in &board.items {
+            if let (Some(net), pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. }) = (i.net, &i.kind)
+                && let Some(l) = world.layer_pos(*layer)
+            {
+                layers.entry(net).or_default().insert(l);
+            }
+        }
+        Uncoupled { world, layers }
+    }
+
+    /// The DiffPairsRouting MaxUncoupledLength for `pair`, least over the copper layers its tracks use.
+    fn limit(&self, board: &Board, pair: &Pair) -> Option<Coord> {
+        let layers: BTreeSet<usize> = [pair.pos, pair.neg].iter().filter_map(|net| self.layers.get(net)).flatten().copied().collect();
+        layers.into_iter().filter_map(|l| max_uncoupled(&self.world, board, pair, l)).min()
+    }
 }
 
 #[cfg(test)]
@@ -225,7 +246,7 @@ mod tests {
     use super::*;
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::Id;
-    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Rule, RuleKind, StackKind, StackLayer};
+    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Pad, PadShape, Rule, RuleKind, StackKind, StackLayer, Via};
     use coppercraft_model::rules::RuleValues;
     use coppercraft_model::rules::values::MatchedLengths;
 
@@ -414,6 +435,39 @@ mod tests {
         let reason = a.intra_unresolved.iter().find(|r| r.contains("A_P")).unwrap_or_else(|| panic!("{a:?}"));
         assert!(reason.contains("A delay") && reason.contains("has no Dk") && reason.contains("pcb.stackup.layer"), "{reason}");
         assert!(matches!(a.inter_block(), Some(InterBlock::Unresolved { .. })));
+    }
+
+    #[test]
+    fn group_limits_delay_target_counts_the_time_through_a_via() {
+        let mut b = Board {
+            nets: vec![Net { name: "A_P".into() }, Net { name: "A_N".into() }],
+            pairs: vec![DiffPair { name: "A".into(), positive: "A_P".into(), negative: "A_N".into() }],
+            stack: delay_stack(Some(4.2)),
+            rules: vec![delay_rule("A delay", 10, "InDifferentialPair('A')", Some(0.1), true)],
+            ..Default::default()
+        };
+        let mut put = |net: u32, kind: Kind| {
+            let id = Id(b.items.len() as u64 + 1);
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());
+        };
+        let y = |net: u32| mm(net as f64 * 5.0);
+        let pad = |net: u32, x: f64, layer: Layer| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), y(net)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
+        let track = |net: u32, layer: u8, a: f64, e: f64| Kind::Track { layer: Layer::Copper(layer), a: pt(mm(a), y(net)), b: pt(mm(e), y(net)), width: mm(0.2) };
+        put(0, pad(0, 0.0, Layer::Copper(0)));
+        put(0, pad(0, 20.0, Layer::Copper(0)));
+        put(0, track(0, 0, 0.0, 20.0));
+        put(1, pad(1, 0.0, Layer::Copper(0)));
+        put(1, pad(1, 20.0, Layer::Copper(1)));
+        put(1, track(1, 0, 0.0, 10.0));
+        put(1, Kind::Via(Via { at: pt(mm(10.0), y(1)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+        put(1, track(1, 1, 10.0, 20.0));
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(a.over_own_limit, "{a:?}");
+        assert_eq!(a.intra_net, Some(NetId(0)));
+        let net = a.intra[0].net(NetId(0)).unwrap();
+        let target = net.target.as_ref().unwrap_or_else(|e| panic!("{e}"));
+        assert!(*target > net.length + mm(0.2), "{net:?}");
     }
 
     #[test]

@@ -70,7 +70,7 @@ impl Shell {
             }
         }));
         if let Some(Err(e)) = choice.map(prefs::set_short_layer_names) {
-            self.notice = e;
+            self.notice_error("Layers", e);
         }
     }
 }

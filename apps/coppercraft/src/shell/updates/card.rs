@@ -2,6 +2,7 @@
 //! only said when there is something to know: a download, an update that waits, a new version that runs.
 
 use super::super::dialog::{bar, button, main_button};
+use super::super::text::sentence;
 use super::super::{Shell, recovery::After};
 use super::{Kind, UPGRADE, View, amount};
 use coppercraft_update::State;
@@ -135,7 +136,7 @@ impl Shell {
         if let Some(left) = cards.left(now) {
             ctx.request_repaint_after(left);
         }
-        let Some(act) = draw(ctx, area, &card, &view.label(), view.installs) else { return };
+        let Some(act) = draw(ctx, area, &card, &view, view.installs) else { return };
         ctx.request_repaint();
         match act {
             Act::Close => cards.close(&card),
@@ -162,25 +163,33 @@ fn told(view: &View) -> State {
 }
 
 fn title(card: &Card) -> String {
+    let named = |version: &String| crate::version::offered(version).0;
     match card {
         Card::Checking => "Checking for updates".into(),
         Card::Current => "CopperCraft is up to date".into(),
-        Card::Downloading { version, .. } => format!("Downloading {version}"),
-        Card::Ready(version) => format!("{version} is ready"),
-        Card::Offered(version) => format!("{version} is available"),
-        Card::Installing(version) => format!("Installing {version}"),
-        Card::Installed(version) => format!("{version} is installed"),
-        Card::NotInstalled { version, .. } => format!("Could not install {version}"),
+        Card::Downloading { version, .. } => format!("Downloading {}", named(version)),
+        Card::Ready(version) => format!("{} is ready", named(version)),
+        Card::Offered(version) => format!("{} is available", named(version)),
+        Card::Installing(version) => format!("Installing {}", named(version)),
+        Card::Installed(version) => format!("{} is installed", named(version)),
+        Card::NotInstalled { version, .. } => format!("Could not install {}", named(version)),
         Card::Updated(version) => format!("Updated to {version}"),
         Card::Failed(_) => "Could not check for updates".into(),
     }
 }
 
-/// The text under the title; `version` is the one that runs.
-fn body(card: &Card, version: &str, installs: bool) -> String {
-    match card {
+/// The text under the title; `view` is of the copy that runs.
+fn body(card: &Card, view: &View, installs: bool) -> String {
+    let built = match card {
+        // Two betas can have one version, so say when this one was built.
+        Card::Updated(_) => return view.built.clone().filter(|_| view.beta).unwrap_or_default(),
+        Card::Downloading { version, .. } | Card::Ready(version) | Card::Offered(version) | Card::Installing(version) | Card::Installed(version) => crate::version::offered(version).1,
+        Card::NotInstalled { version, .. } => crate::version::offered(version).1,
+        _ => None,
+    };
+    let text = match card {
         Card::Checking | Card::Updated(_) => String::new(),
-        Card::Current => version.into(),
+        Card::Current => view.version.clone(),
         Card::Downloading { received, total, .. } => amount(*received, *total).map(|a| a + ". ").unwrap_or_default() + "You can keep working.",
         Card::Ready(_) => "It installs when you quit. You are asked about unsaved work first.".into(),
         Card::Offered(_) if installs => "It asks for your password. You can keep working.".into(),
@@ -189,16 +198,11 @@ fn body(card: &Card, version: &str, installs: bool) -> String {
         Card::Installed(_) => "Restart to use it.".into(),
         Card::NotInstalled { why, .. } => sentence(why) + " You can also run:",
         Card::Failed(why) => sentence(why),
-    }
+    };
+    built.map(|at| format!("Built {at}. {text}")).unwrap_or(text)
 }
 
-fn sentence(text: &str) -> String {
-    let text = text.trim_end_matches('.');
-    let mut letters = text.chars();
-    letters.next().map(|first| format!("{}{}.", first.to_uppercase(), letters.as_str())).unwrap_or_default()
-}
-
-fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str, installs: bool) -> Option<Act> {
+fn draw(ctx: &egui::Context, area: Rect, card: &Card, view: &View, installs: bool) -> Option<Act> {
     let t = solidcraft_theme::Tokens::get();
     let mut act = None;
     // A card of its own per kind, so that each is measured before it is first seen. Over everything, also
@@ -219,7 +223,7 @@ fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str, installs: b
                     }
                 });
             });
-            let text = body(card, version, installs);
+            let text = body(card, view, installs);
             if !text.is_empty() {
                 ui.add(egui::Label::new(RichText::new(text).size(t.font_label).color(t.text_dim)).selectable(false).wrap());
             }

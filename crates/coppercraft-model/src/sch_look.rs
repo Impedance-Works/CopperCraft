@@ -2,7 +2,7 @@
 //! pictures (PDF, PNG) share, so the screen and a printed sheet agree. Each value is Altium's
 //! default where Altium has one; the colours are in `coppercraft_render::sch_palette`.
 
-use crate::geom::{Coord, Point};
+use crate::geom::{Coord, Point, Rect};
 use crate::sch::{LabelPlace, PowerPort, PowerStyle};
 
 /// One Altium schematic unit (10 mil); its "Small" line width.
@@ -13,7 +13,8 @@ pub const LINE_W: Coord = UNIT;
 pub const BLANKET_W: Coord = 25_400;
 pub const BLANKET_DASH: Coord = 14 * 25_400;
 pub const BUS_W: Coord = 3 * UNIT;
-pub const HARNESS_W: Coord = 6 * UNIT;
+/// A signal harness with no width of its own: Altium's Medium, 30 mil.
+pub const HARNESS_W: Coord = 3 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
 pub const JUNCTION_R: Coord = 2 * UNIT;
 /// Half the width of a No ERC cross.
@@ -234,15 +235,61 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     PowerLook { lines, ring, label, anchor }
 }
 
-/// The differential pair directive at `at`, turned by `angle`: a short stem from the wire to a pair
-/// of lines that swell apart and close again (stem, upper line, lower line), measured from
-/// Altium's PDF.
-pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 3] {
+// The sizes of the differential pair mark, here and in [`diff_pair_with`], were chosen by eye to be
+// like Altium's mark and clear of a wire 100 mil away. They are not measured from a file or drawing.
+
+/// A differential pair mark's line width: 8 mil, drawn like a thin sheet line.
+pub const DIFF_PAIR_W: Coord = 8 * 25_400;
+/// The value inside a differential pair mark, in a bold sans face, and what is written beside the
+/// mark: 47 mil, so that two lines are as high as the mark.
+pub const DIFF_PAIR_TEXT_H: Coord = 47 * 25_400;
+/// The width of the open middle of the mark, between the two bends: 122 mil.
+const DIFF_PAIR_MID: Coord = 122 * 25_400;
+/// The bold sans face of a differential pair mark's value.
+pub fn diff_pair_font() -> crate::pcb::TextFont {
+    crate::pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false }
+}
+
+/// The impedance value written on a directive or blanket itself, if it has one.
+pub fn direct_impedance(item: &crate::sch::Item) -> Option<String> {
+    match &item.kind {
+        crate::sch::Kind::ParameterSet(p) if p.is_diff_pair() => crate::impedance::param_label(&p.params),
+        crate::sch::Kind::Blanket(b) if b.is_diff_pair() => crate::impedance::param_label(&b.params),
+        _ => None,
+    }
+}
+
+/// The differential pair directive at `at` on its wire, turned by `angle`: two lines that start
+/// together and swell apart and close again, the slanted stem part of the lower one. With no
+/// value it is the short mark; with a value the longer mark opens its middle to hold it.
+pub fn diff_pair_with(at: Point, angle: f64, value: Option<&str>) -> [Vec<Point>; 2] {
     const MIL: f64 = 25_400.0;
     let (sn, cs) = angle.to_radians().sin_cos();
     let p = |x: f64, y: f64| Point { x: at.x + ((x * cs - y * sn) * MIL).round() as Coord, y: at.y + ((x * sn + y * cs) * MIL).round() as Coord };
-    let line = |s: f64| vec![p(51.0, 61.0 + s * 14.0), p(112.0, 61.0 + s * 14.0), p(127.0, 61.0 + s * 38.0), p(173.0, 61.0 + s * 38.0), p(191.0, 61.0 + s * 14.0), p(235.0, 61.0 + s * 14.0)];
-    [vec![p(31.0, 31.0), p(51.0, 61.0)], line(1.0), line(-1.0)]
+    let Some(value) = value else {
+        let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(88.0, 39.0), p(104.0, 23.0), p(150.0, 23.0), p(166.0, 39.0), p(224.0, 39.0)];
+        let upper = vec![p(30.0, 61.0), p(88.0, 61.0), p(104.0, 77.0), p(150.0, 77.0), p(166.0, 61.0), p(224.0, 61.0)];
+        return [lower, upper];
+    };
+    // Keep the text at its 47 mil size; if it is wider than the middle, open the middle evenly.
+    let wide = (crate::sch::text_ems(value) * crate::sch::EM * DIFF_PAIR_TEXT_H as f64 * 1.12).ceil() as Coord;
+    let extra = (wide - DIFF_PAIR_MID).max(0) as f64 / 2.0 / MIL;
+    let (l, r) = (78.0 - extra, 200.0 + extra);
+    let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(62.0, 39.0), p(l, 23.0), p(r, 23.0), p(216.0, 39.0), p(248.0, 39.0)];
+    let upper = vec![p(30.0, 61.0), p(62.0, 61.0), p(l, 77.0), p(r, 77.0), p(216.0, 61.0), p(248.0, 61.0)];
+    [lower, upper]
+}
+
+/// The differential pair directive at `at` with no value: the plain mark.
+pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 2] {
+    diff_pair_with(at, angle, None)
+}
+
+/// Where a differential pair mark's value is centred, turned with the mark.
+pub fn diff_pair_text_at(at: Point, angle: f64) -> Point {
+    const MIL: f64 = 25_400.0;
+    let (sn, cs) = angle.to_radians().sin_cos();
+    Point { x: at.x + ((139.0 * cs - 50.0 * sn) * MIL).round() as Coord, y: at.y + ((139.0 * sn + 50.0 * cs) * MIL).round() as Coord }
 }
 
 /// A blanket's marks beside its dashed outline: the small triangle at the top left and the
@@ -290,6 +337,76 @@ pub fn directive(at: Point, angle: f64) -> DirectiveLook {
     DirectiveLook { stem: [at, along(stem)], circle: (along(stem + r), (r * MIL) as Coord), label: along(stem + 2.0 * r + 40.0), anchor }
 }
 
+/// The box a blanket covers as drawn: its outline, flag and, for a differential pair, the mark
+/// with `value` in it.
+pub fn blanket_box(b: &crate::sch::Blanket, value: Option<&str>) -> Rect {
+    let mut r = b.bbox();
+    let Some(l) = blanket(b) else { return r };
+    r = r.union(l.triangle.iter().copied().collect());
+    if b.name.is_empty() && b.tag.is_none() {
+        return r;
+    }
+    if b.is_diff_pair() {
+        let angle = b.tag.map_or(90.0, |t| t.1);
+        return r.union(diff_pair_with(l.stem[0], angle, value).iter().flatten().copied().collect());
+    }
+    r = r.union(l.stem.iter().copied().collect());
+    r = r.union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1));
+    if !b.name.is_empty() {
+        let place = LabelPlace { text: b.name.clone(), at: l.label, anchor: l.anchor, size: TEXT_H, angle: 0.0, flipped: false };
+        r = r.union(crate::sch::label_rect(&place));
+    }
+    r
+}
+
+/// What is written beside a parameter set directive in text of height `h`: its name, then with
+/// `params` those of its parameters that are not hidden. Beside a differential pair mark, with
+/// `value` in it, the lines are past its open end and off the wire, in the size of the value.
+pub fn parameter_set_lines(p: &crate::sch::ParameterSet, value: Option<&str>, h: Coord, params: bool) -> Vec<LabelPlace> {
+    const MIL: f64 = 25_400.0;
+    let pair = p.is_diff_pair();
+    let in_mark = pair && value.is_some() && crate::impedance::param_label(&p.params).as_deref() == value;
+    let twice = |n: &str| in_mark && n.eq_ignore_ascii_case("Impedance");
+    let shown = p.params.iter().filter(|q| params && !p.only_mark() && !p.hidden.contains(&q.name) && !twice(&q.name)).map(|q| format!("{}={}", q.name, q.value));
+    let lines: Vec<String> = std::iter::once(p.name.clone()).filter(|n| !n.is_empty() && !pair).chain(shown).collect();
+    let (mut at, anchor, h) = if pair {
+        let end = diff_pair_with(Point::ZERO, 0.0, value)[0].iter().map(|q| q.x).max().unwrap_or(0) as f64 + 14.0 * MIL;
+        let (sn, cs) = p.angle.to_radians().sin_cos();
+        let off = 6.0 * MIL;
+        let dir = (p.angle / 90.0).round().rem_euclid(4.0) as usize;
+        let anchor = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][dir];
+        let first = if dir < 2 { DIFF_PAIR_TEXT_H * (lines.len() as Coord - 1).max(0) } else { 0 };
+        let at = p.at + Point { x: (end * cs - off * sn).round() as Coord, y: (end * sn + off * cs).round() as Coord + first };
+        (at, anchor, DIFF_PAIR_TEXT_H)
+    } else {
+        let l = directive(p.at, p.angle);
+        (l.label, l.anchor, h)
+    };
+    lines.into_iter().map(|text| {
+        let place = LabelPlace { text, at, anchor, size: h, angle: 0.0, flipped: false };
+        at = at - Point { x: 0, y: h };
+        place
+    }).collect()
+}
+
+/// The box a parameter set directive covers as drawn: the pair mark's lines (with `value`), or the
+/// "i" stem and ring, and what is written beside it, whichever way it is turned.
+pub fn parameter_set_box_with(p: &crate::sch::ParameterSet, value: Option<&str>) -> Rect {
+    let mark: Rect = if p.is_diff_pair() {
+        diff_pair_with(p.at, p.angle, value).iter().flatten().copied().collect()
+    } else {
+        let l = directive(p.at, p.angle);
+        l.stem.iter().copied().collect::<Rect>().union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1))
+    };
+    parameter_set_lines(p, value, TEXT_H, true).iter().fold(mark, |r, l| r.union(crate::sch::label_rect(l)))
+}
+
+/// [`parameter_set_box_with`] using the value in the directive's own `Impedance`, if one is set.
+pub fn parameter_set_box(p: &crate::sch::ParameterSet) -> Rect {
+    let value = crate::impedance::param_label(&p.params);
+    parameter_set_box_with(p, value.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,11 +446,39 @@ mod tests {
 
     #[test]
     fn a_diff_pair_directive_swells_and_turns_with_its_angle() {
-        let [stem, up, down] = diff_pair(Point::ZERO, 0.0);
-        assert!(stem[0].x > 0 && stem[0].y > 0);
-        assert!(up[3].y > up[0].y && down[3].y < down[0].y && up[5].x > up[0].x);
-        let [_, up90, _] = diff_pair(Point::ZERO, 90.0);
-        assert!(up90[5].y > up90[0].y && up90[3].x < up90[0].x);
+        let [lower, upper] = diff_pair(Point::ZERO, 0.0);
+        assert_eq!(lower[0], Point::ZERO);
+        assert!(upper[2].y > upper[0].y && upper[3].y > upper[4].y);
+        assert!(lower[3].y < lower[1].y && lower[4].y < lower[5].y);
+        assert!(lower[6].x > lower[0].x && upper[5].x > upper[0].x);
+        let [lower90, upper90] = diff_pair(Point::ZERO, 90.0);
+        assert_eq!(lower90[0], Point::ZERO);
+        assert!(upper90[5].y > upper90[0].y && upper90[3].x < upper90[0].x);
+    }
+
+    #[test]
+    fn a_diff_pair_value_opens_the_mark_and_stretches_for_a_longer_one() {
+        let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+        let plain = diff_pair(Point::ZERO, 0.0);
+        assert_eq!(plain[0][6].x, mil(224, 0).x);
+        let [lower, upper] = diff_pair_with(Point::ZERO, 0.0, Some("100Ω"));
+        assert_eq!(lower[0], Point::ZERO);
+        assert_eq!(lower[6].x, mil(248, 0).x);
+        assert_eq!(upper[5].x, mil(248, 0).x);
+        assert_eq!(lower[3].x, mil(78, 0).x);
+        assert_eq!(lower[4].x, mil(200, 0).x);
+        let boxed: Rect = lower.iter().chain(&upper).copied().collect();
+        assert!(boxed.contains(mil(240, 39)) && boxed.contains(mil(139, 50)));
+        // A value wider than the middle pushes its ends apart; the outer points and text size stay.
+        let [long, _] = diff_pair_with(Point::ZERO, 0.0, Some("1000.5Ω"));
+        assert!(long[3].x < mil(78, 0).x && long[4].x > mil(200, 0).x);
+        assert_eq!(long[6].x, mil(248, 0).x);
+        // The click box of a directive with an Impedance covers the longer mark, and no value keeps the short one.
+        let p = crate::sch::ParameterSet { at: Point::ZERO, angle: 0.0, name: "DIFFPAIR".into(), params: vec![crate::Param { name: "Impedance".into(), value: "100R".into() }], ..Default::default() };
+        assert!(parameter_set_box(&p).contains(mil(240, 39)));
+        let mut q = p.clone();
+        q.params.clear();
+        assert!(!parameter_set_box(&q).contains(mil(240, 39)));
     }
 
     #[test]
@@ -395,10 +540,21 @@ mod tests {
         assert_eq!(labels[0].rect.max.y, look.label.y);
         assert!((labels[0].rect.centre().x - look.label.x).abs() <= 1);
     }
+
+    #[test]
+    fn hex_colours_need_one_hash_and_six_hex_digits() {
+        assert_eq!(parse_hex6("FFCC00"), Some(0xFFCC00));
+        assert_eq!(parse_hex6(" #ffcc00 "), Some(0xFFCC00));
+        assert_eq!(parse_hex6("+12345"), None);
+        assert_eq!(parse_hex6("###123456"), None);
+        assert_eq!(parse_hex6("#12345g"), None);
+        assert_eq!(parse_hex6("FFCC0"), None);
+    }
 }
 
 /// `#RRGGBB` or `RRGGBB` (exactly six hex digits) as a number; the one hex colour parser.
 pub fn parse_hex6(s: &str) -> Option<u32> {
-    let t = s.trim().trim_start_matches('#');
-    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten()
+    let s = s.trim();
+    let t = s.strip_prefix('#').unwrap_or(s);
+    (t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(t, 16).ok()).flatten()
 }

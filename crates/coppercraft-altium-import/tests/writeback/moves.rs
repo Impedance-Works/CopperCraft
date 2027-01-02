@@ -62,7 +62,6 @@ fn a_changed_copper_layer_count_is_refused_over_the_original() {
         assert_eq!(back.boards[0].stack.copper_count(), now);
         let bottom = Layer::Copper(now as u8 - 1);
         assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "bottom copper stays on the bottom");
-        std::fs::remove_dir_all(dir).ok();
     }
 }
 
@@ -126,7 +125,6 @@ fn synthetic_track_move_round_trips() {
 
     // writing over the originals is refused
     assert!(coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("in")).is_err());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// The ultimate test: import a local test project, move one track, export, and the board differs

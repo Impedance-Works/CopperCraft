@@ -1,6 +1,7 @@
 //! Placed components, their symbols and pins.
 
 use super::*;
+use crate::pcb::TextFont;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Component {
@@ -96,6 +97,10 @@ pub struct PartAttrs {
     /// library reference.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub design_item_id: String,
+    /// The library the placed part came from: "Project", "Built-in", or a linked library's name.
+    /// Empty in older projects, which take the project's own copy over a linked one.
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub library: Box<str>,
     /// What the part is in the other channels of a sheet used more than once, where each use has
     /// its own designator, as in KiCad: by the key of the part there (the sheet symbols above it
     /// and the part, by item id, as `12/40/7`). Without an entry a channel's part is named after the
@@ -189,6 +194,11 @@ pub struct Pin {
     pub number_size: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub name_size: i64,
+    /// The fonts of this pin's number and name; `None` is the sheet's system font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_font: Option<TextFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_font: Option<TextFont>,
     /// Altium's "Connect To" net of a hidden pin (its HiddenNetName parameter). None is no such
     /// setting, and the pin's own name is used. Altium keeps the text on a shown pin too, where it
     /// does nothing, so it is kept for export whatever `hidden` says.
@@ -204,13 +214,29 @@ pub struct Pin {
 }
 
 impl Pin {
-    /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
-    /// shown pin and for a hidden pin with neither, which connects to nothing.
-    pub fn power_net(&self) -> Option<&str> {
+    /// The net a hidden pin joins by name on a sheet: its Connect To net, else its own name. A pin
+    /// named only digits (often just its number) makes no net by its name on a sheet made here;
+    /// an imported sheet keeps Altium's rule, which `imported` chooses. None for a shown pin and
+    /// for a hidden pin with neither, which connects to nothing.
+    pub fn power_net_on(&self, imported: bool) -> Option<&str> {
         if !self.hidden || self.no_connect {
             return None;
         }
-        Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
+        if let Some(net) = self.hidden_net.as_deref() {
+            return (!net.is_empty()).then_some(net);
+        }
+        let digits = !self.name.is_empty() && self.name.chars().all(|c| c.is_ascii_digit());
+        (!digits || imported).then_some(self.name.as_str()).filter(|n| !n.is_empty())
+    }
+    /// Whether this hidden pin joins no net on a sheet made here but would join every other of its
+    /// name in Altium or KiCad. A new file for either shows it, which keeps it apart.
+    pub fn joins_only_elsewhere(&self) -> bool {
+        self.power_net_on(false).is_none() && self.power_net_on(true).is_some()
+    }
+    /// The net a hidden pin joins by name, as Altium's rule has it: its Connect To net, else its own
+    /// name. None for a shown pin and for a hidden pin with neither, which connects to nothing.
+    pub fn power_net(&self) -> Option<&str> {
+        self.power_net_on(true)
     }
     /// How high its name is drawn: its own size, else that of `font`, the sheet's system font.
     pub fn name_height(&self, font: &Font) -> i64 {
@@ -219,6 +245,14 @@ impl Pin {
     /// How high its number is drawn, as [`Self::name_height`].
     pub fn number_height(&self, font: &Font) -> i64 {
         if self.number_size > 0 { self.number_size } else { font.height() }
+    }
+    /// The font its name is drawn in: its own, else `font`'s (the sheet's system font).
+    pub fn name_face<'a>(&'a self, font: &'a Font) -> &'a TextFont {
+        self.name_font.as_ref().unwrap_or(&font.face)
+    }
+    /// The font its number is drawn in, as [`Self::name_face`].
+    pub fn number_face<'a>(&'a self, font: &'a Font) -> &'a TextFont {
+        self.number_font.as_ref().unwrap_or(&font.face)
     }
     /// The connection point, in the symbol frame.
     pub fn hot(&self) -> Point {

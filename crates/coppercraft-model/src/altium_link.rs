@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 mod place;
-pub use place::{Lost, document, document_names, free_name, outside, plain_symbols};
+pub use place::{Lost, document, document_names, folders, free_name, outside, plain_symbols};
 pub(crate) use place::{full, local, name, read, shared};
 
 /// Where the originals are, and what they held at the import: export.altium patches them record by
@@ -33,6 +33,8 @@ pub struct AltiumLink {
 
 /// The folder of the same store that holds what saves into KiCad files replaced. It is not tidied.
 pub const KICAD_BACKUPS: &str = "kicad-backups";
+/// The folder in the store of the files an Altium export replaced, kept like those of KiCad.
+pub const ALTIUM_BACKUPS: &str = "altium-backups";
 
 /// How many imports [`AltiumLink::keep`] keeps the files of, and how many bytes they may take
 /// together. A copy in use may pass both: see [`IN_USE`].
@@ -41,6 +43,8 @@ pub const KEPT_BYTES: u64 = 500_000_000;
 /// A copy used this short a time ago is not removed: another copy of the app may have its design
 /// open. The app says every ten minutes that the copy of its design is in use.
 const IN_USE: Duration = Duration::from_secs(3600);
+/// What a copy holds besides the files: the last exports, which a copy made again keeps.
+pub const EXPORTS: &str = "exports.json";
 
 /// What no longer is as it was at the import, by path from the imported file's folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -88,7 +92,7 @@ fn size(dir: &Path) -> u64 {
 
 /// Remove the copies in `store` used longest ago, down to [`KEPT`] and `bytes`, but none that is in use.
 fn tidy(store: &Path, bytes: u64, now: SystemTime) {
-    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
+    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS && e.file_name() != ALTIUM_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
     all.sort();
     let mut total = 0;
     for (n, (used, dir)) in all.iter().rev().enumerate() {
@@ -221,24 +225,38 @@ impl AltiumLink {
     /// once the copy is there and is what was imported; the error says why it could not be made.
     /// The last ones used are kept: [`KEPT`] of them, in [`KEPT_BYTES`].
     pub fn keep(&self, store: &Path) -> std::io::Result<bool> {
+        let from = self.path.with_file_name("");
+        self.keep_from(store, self.lost.is_none(), |f, _| std::fs::read(from.join(self.place(f))))
+    }
+
+    /// [`AltiumLink::keep`] with the bytes of each file from `read`, given its name and its hash.
+    /// Without `may` nothing is read, and only a copy that is there already counts.
+    pub fn keep_from(&self, store: &Path, may: bool, read: impl Fn(&str, &str) -> std::io::Result<Vec<u8>>) -> std::io::Result<bool> {
         if self.kept(store).is_some() {
             self.used(store);
             return Ok(true);
         }
-        let Some(from) = self.path.parent().filter(|_| !self.files.is_empty() && self.lost.is_none()) else { return Ok(false) };
+        if self.files.is_empty() || !may {
+            return Ok(false);
+        }
         let Some(main) = self.main() else {
             return Err(std::io::Error::other("the Altium project names a document by its full path, on another disk"));
         };
         // Made beside its place and then put there, as another copy of the app can be at the same.
         let (dir, new) = (self.folder(store), store.join(format!("{}.{}", self.key(), std::process::id())));
-        let copy = |f: &str| {
-            let to = new.join(&main).with_file_name("").join(f);
+        let copy = |(f, hash): (&String, &String)| {
+            let to = new.join(&main).with_file_name("").join(self.place(f));
             // The system goes up through folders that are there.
-            std::fs::create_dir_all(to.parent().unwrap_or(&new)).and_then(|()| std::fs::copy(from.join(f), to))
+            std::fs::create_dir_all(to.parent().unwrap_or(&new)).and_then(|()| std::fs::write(to, read(f, hash)?))
         };
-        let copied = self.files.keys().try_for_each(|f| copy(self.place(f)).map(drop));
+        let copied = self.files.iter().try_for_each(copy);
         let whole = copied.is_ok() && self.whole(&new.join(&main));
         if whole {
+            // With what is kept of each export beside it.
+            let kept = |n: &std::ffi::OsStr| n == EXPORTS || n.to_str().is_some_and(|n| n.starts_with("export-") && n.ends_with(".z"));
+            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| kept(&f.file_name())) {
+                let _ = std::fs::rename(f.path(), new.join(f.file_name()));
+            }
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::rename(&new, &dir);
         }
@@ -267,8 +285,24 @@ impl AltiumLink {
 
     /// The copy [`AltiumLink::keep`] made in `store`, if it is there and whole.
     pub fn kept(&self, store: &Path) -> Option<PathBuf> {
-        let file = self.folder(store).join(self.main()?);
+        let file = self.copy_place(store)?;
         self.whole(&file).then_some(file)
+    }
+
+    /// Where the imported file is in its copy in `store`, whether or not there is one.
+    pub fn copy_place(&self, store: &Path) -> Option<PathBuf> {
+        Some(self.folder(store).join(self.main()?))
+    }
+
+    /// The bytes of the file `name` of the design whose imported file is at `main`, when they are
+    /// what was imported.
+    pub fn read(&self, main: &Path, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(main.with_file_name("").join(self.place(name))).ok().filter(|b| self.is(name, b))
+    }
+
+    /// Whether `bytes` are what the file `name` held at the import.
+    pub fn is(&self, name: &str, bytes: &[u8]) -> bool {
+        self.files.get(name).is_some_and(|h| *h == fingerprint(bytes))
     }
 
     /// The document of the import that `source` is, when it is one rather than the imported file:
@@ -356,6 +390,11 @@ mod tests {
         assert_eq!(count(), KEPT);
         tidy(&store, 3 * one, later(2));
         assert!((2..=3).contains(&count()) && first.kept(&store).is_some());
+        // Backups are not copies: they stay.
+        let backups = store.join(ALTIUM_BACKUPS);
+        std::fs::create_dir_all(&backups).unwrap();
+        tidy(&store, 0, later(2));
+        assert!(backups.is_dir());
         let link = new(KEPT + 9);
 
         // One that cannot be written says why.

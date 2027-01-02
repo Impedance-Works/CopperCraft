@@ -24,7 +24,7 @@ fn part(designator: &str, shown: bool) -> Component {
     c.footprint.items.push(Item { id: Id(100), origin: None, net: None, kind: mark });
     c.footprint.bodies.push(Body { height: 1_000_000, ..Body::for_model(square, None) });
     if shown {
-        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         c.footprint.items.push(Item { id: Id(101), origin: None, net: None, kind: Kind::Text(text) });
     }
     c
@@ -55,17 +55,15 @@ fn a_part_with_a_hidden_designator_keeps_its_name_and_comment() {
     let doc = board();
     // Bytes 40 and 41 mark a part's comment and designator.
     let texts = |k: u16| -> Vec<(u8, u8, String)> { doc.texts().iter().filter(|t| t.component() == Some(k)).map(|t| (t.prim().sub(0)[40], t.prim().sub(0)[41], doc.text_string(t))).collect() };
-    assert_eq!(texts(0), [(0, 1, "R1".into()), (1, 0, "R1 comment".into())]);
+    assert_eq!(texts(0), [(0, 1, ".Designator".into()), (1, 0, "R1 comment".into())]);
     assert_eq!(texts(1), [(0, 1, "MTG1".into()), (1, 0, "MTG1 comment".into())]);
     let on = |key: &str| doc.components().iter().map(|c| c.get_bool(key)).collect::<Vec<_>>();
     assert_eq!((on("NAMEON"), on("COMMENTON")), (vec![Some(true), Some(false)], vec![Some(false); 2]));
 
     // Read again, what was hidden still is.
-    let dir = std::env::temp_dir().join(format!("coppercraft-part-texts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    doc.write(&dir.join("B.PcbDoc")).unwrap();
-    let back = import(&dir.join("B.PcbDoc")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::tempdir().unwrap();
+    doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+    let back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     let parts = &back.boards[0].components;
     let shown = |k: usize| parts[k].footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_))).count();
     assert_eq!((shown(0), shown(1)), (1, 0));
@@ -83,10 +81,10 @@ fn a_part_with_no_designator_is_written_as_altium_does() {
     let (files, _) = render_new(&p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
     let raw: Vec<(String, usize)> = doc.wide_strings().iter().map(|w| (w.text(), w.raw().len())).collect();
-    assert_eq!(raw, [(String::new(), 8), (" comment".into(), 26), ("R1".into(), 14), ("R1 comment".into(), 30)]);
+    assert_eq!(raw, [(String::new(), 8), (" comment".into(), 26), (".Designator".into(), 32), ("R1 comment".into(), 30)]);
     assert_eq!(doc.wide_strings()[0].raw()[4..], 2u32.to_le_bytes());
     let texts = |k: u16| doc.texts().iter().filter(|t| t.component() == Some(k)).map(|t| doc.text_string(t)).collect::<Vec<_>>();
-    assert_eq!((texts(0), texts(1)), (vec![String::new(), " comment".into()], vec!["R1".into(), "R1 comment".into()]));
+    assert_eq!((texts(0), texts(1)), (vec![String::new(), " comment".into()], vec![".Designator".into(), "R1 comment".into()]));
 }
 
 /// A model that cannot be unpacked leaves its bodies plain, and the import says so.
@@ -103,16 +101,14 @@ fn a_damaged_model_is_left_out_with_a_warning() {
     p.boards.push(b.into());
     let (files, _) = render_new(&p).unwrap();
     let mut doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-damaged-model-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut read = |damage: bool| {
         if damage { doc.compound.stream_mut("/Models/0").unwrap()[0] = 0 }
-        doc.write(&dir.join("B.PcbDoc")).unwrap();
-        let r = import(&dir.join("B.PcbDoc")).unwrap();
+        doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+        let r = import(&dir.path().join("B.PcbDoc")).unwrap();
         let with_model = r.project.boards[0].components.iter().flat_map(|c| &c.footprint.bodies).filter(|b| b.model.is_some()).count();
         (r.project.models.len(), with_model, r.warnings.iter().filter(|w| w.contains("1 embedded 3D models were left out")).count())
     };
     assert_eq!(read(false), (1, 2, 0));
     assert_eq!(read(true), (0, 0, 1));
-    std::fs::remove_dir_all(&dir).ok();
 }

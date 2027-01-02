@@ -42,30 +42,107 @@ pub fn courtyard_from_pads(fp: &mut Footprint) {
     }
 }
 
-/// The courtyard rectangle: pads and silk body outline, plus [`COURTYARD_EXCESS`], on a 0.01 mm grid.
+/// The box of the pads, with a fiducial's wider mask opening accounted for.
+fn pads_rect(fp: &Footprint) -> Rect {
+    fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(pad_rect(p).inflate((p.expansion.mask.unwrap_or(0) - COURTYARD_EXCESS).max(0))) } else { None }).fold(Rect::EMPTY, Rect::union)
+}
+
+/// Round a rectangle outward to the courtyard's 0.01 mm grid.
+fn round_out(r: Rect) -> Rect {
+    let g = mm(0.01);
+    Rect { min: pt(r.min.x.div_euclid(g) * g, r.min.y.div_euclid(g) * g), max: pt(-(-r.max.x).div_euclid(g) * g, -(-r.max.y).div_euclid(g) * g) }
+}
+
+/// The courtyard rectangle used by generated footprints: pads and silk outline, including the pin 1
+/// mark, plus [`COURTYARD_EXCESS`], on a 0.01 mm grid.
 pub fn courtyard_rect(fp: &Footprint) -> Rect {
+    let mut r = pads_rect(fp);
+    for i in &fp.items {
+        if let pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } = &i.kind {
+            r.add(*a);
+            r.add(*b);
+        }
+    }
+    if r.is_empty() {
+        return r;
+    }
+    let mut r = r.inflate(COURTYARD_EXCESS);
+    let mark = silk_regions(fp);
+    if !mark.is_empty() {
+        r = r.union(mark.inflate(MARK_MARGIN));
+    }
+    round_out(r)
+}
+
+/// The layers that draw a footprint's body outline: assembly or fabrication, top and bottom.
+fn is_body_layer(l: Layer) -> bool {
+    matches!(l, Layer::Mechanical(1) | Layer::Mechanical(12) | Layer::Mechanical(13))
+}
+
+/// The box of the body: outlines on an assembly or fabrication layer, or the 3D bodies.
+fn body_rect(fp: &Footprint) -> Rect {
     let mut r = Rect::EMPTY;
+    for b in fp.bodies.iter().filter(|b| b.outline.len() > 2) {
+        b.outline.iter().for_each(|p| r.add(*p));
+    }
     for i in &fp.items {
         match &i.kind {
-            // A fiducial's mask opening is wider than the courtyard excess.
-            pcb::Kind::Pad(p) => r = r.union(pad_rect(p).inflate((p.expansion.mask.unwrap_or(0) - COURTYARD_EXCESS).max(0))),
-            pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } => {
+            pcb::Kind::Track { layer, a, b, .. } if is_body_layer(*layer) => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Arc { layer, arc, .. } if is_body_layer(*layer) => r = r.union(arc.bbox()),
+            pcb::Kind::Region { layer, polygon, .. } if is_body_layer(*layer) => polygon.outline.iter().for_each(|p| r.add(*p)),
+            pcb::Kind::Fill { layer, a, b, .. } if is_body_layer(*layer) => {
                 r.add(*a);
                 r.add(*b);
             }
             _ => {}
         }
     }
+    r
+}
+
+/// The box of a silkscreen body outline: lines and arcs only, so pin 1 dots and other filled marks
+/// do not count.
+fn silk_body_rect(fp: &Footprint) -> Rect {
+    let mut r = Rect::EMPTY;
+    for i in &fp.items {
+        match &i.kind {
+            pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Arc { layer: Layer::TopOverlay | Layer::BottomOverlay, arc, .. } => r = r.union(arc.bbox()),
+            _ => {}
+        }
+    }
+    r
+}
+
+/// The courtyard for an edited footprint: pads and the body outline, or the silk outline when there
+/// is no other body, plus `margin`, on the 0.01 mm grid. Pin 1 marks never count.
+pub fn fit_courtyard_rect(fp: &Footprint, margin: Coord) -> Rect {
+    let mut r = pads_rect(fp);
+    let body = body_rect(fp);
+    r = r.union(if body.is_empty() { silk_body_rect(fp) } else { body });
     if r.is_empty() {
         return r;
     }
-    let g = mm(0.01);
-    let mut r = r.inflate(COURTYARD_EXCESS);
-    let mark = silk_regions(fp);
-    if !mark.is_empty() {
-        r = r.union(mark.inflate(MARK_MARGIN));
-    }
-    Rect { min: pt(r.min.x.div_euclid(g) * g, r.min.y.div_euclid(g) * g), max: pt(-(-r.max.x).div_euclid(g) * g, -(-r.max.y).div_euclid(g) * g) }
+    round_out(r.inflate(margin))
+}
+
+/// Cut silk away from the pads and return the length removed, in nanometres.
+pub fn trim_silk(fp: &mut Footprint, gap: Coord) -> Coord {
+    let length = |fp: &Footprint| -> f64 {
+        fp.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } => Some(((b.x - a.x) as f64).hypot((b.y - a.y) as f64)),
+            _ => None,
+        }).sum()
+    };
+    let before = length(fp);
+    clip_silk(fp, gap);
+    (before - length(fp)).max(0.0).round() as Coord
 }
 
 /// What the courtyard keeps beyond the pin 1 mark.
@@ -204,7 +281,7 @@ mod tests {
     /// and the dot keeps off the pads' mask clearance and the other silk, inside the courtyard.
     #[test]
     fn pin1_is_a_round_dot() {
-        const MARKED: [&str; 14] = ["SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
+        const MARKED: [&str; 15] = ["FFC_GCT", "SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
         let all = crate::starter();
         let mut marked = 0;
         for p in all {
@@ -278,7 +355,12 @@ mod tests {
         for (what, fp) in library.chain(crate::ipc::tests::examples()) {
             let cy: Rect = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer, a, .. } = i.kind { (layer == Layer::COURTYARD).then_some(a) } else { None }).collect();
             let texts: Vec<&pcb::Text> = fp.items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { (t.text == ".Designator").then_some(t) } else { None }).collect();
-            let [t] = texts[..] else { continue };
+            let [t] = texts[..] else {
+                if texts.len() > 1 || fp.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(_))) {
+                    wrong.push(format!("{what} ({}): {} designator texts, want 1", fp.name, texts.len()));
+                }
+                continue;
+            };
             seen += 1;
             let ink: Rect = coppercraft_model::stroke_font::strokes_spaced("U1", t.height, false, false).into_iter().flat_map(|(a, b)| [t.at + a, t.at + b]).collect::<Rect>().inflate(t.stroke / 2);
             let off = (ink.min.x + ink.max.x) / 2 - (cy.min.x + cy.max.x) / 2;

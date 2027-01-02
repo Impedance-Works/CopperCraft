@@ -21,7 +21,9 @@ mod view;
 mod board;
 mod schematic;
 mod sheet_objects;
+mod review;
 pub use canvas::*;
+pub use review::*;
 pub use view::*;
 pub use board::*;
 pub use schematic::*;
@@ -200,7 +202,7 @@ mod blanket_tests {
         // One canvas unit to the mil.
         let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
         v.tint.color = Some(0xFF_0000);
-        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        blanket(&mut v, &bl, 10.0, &sch::Font::default(), None);
         let (dashes, width, rgb, alpha) = out.0[0];
         assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
         assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");
@@ -315,11 +317,12 @@ mod overbar_tests {
             let at = pt(5_080_000, 5_080_000);
             let kinds = |name: &str| {
                 let entry = sch::SheetEntry { name: name.into(), offset: 5_080_000, font: font.clone(), ..Default::default() };
-                [
+                vec![
                     sch::Kind::NetLabel(sch::Label { at, text: name.into(), angle: 0.0, size: 0, justify: Default::default(), font: face.clone() }),
                     sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, font: font.clone(), ..Default::default() }),
                     sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, font: font.clone(), ..Default::default() }),
                     sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![entry], ..Default::default() }),
+                    sch::Kind::HarnessConnector(sch::HarnessConnector { at, size: pt(20_320_000, 10_160_000), type_name: "T".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: name.into(), offset: 5_080_000 }], exit: None }),
                 ]
             };
             for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
@@ -358,7 +361,7 @@ mod overbar_tests {
     #[test]
     fn a_board_draws_special_strings_as_values_and_hides_its_hidden_layers() {
         use coppercraft_model::pcb::*;
-        let text = |words: &str| Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) };
+        let text = |words: &str| Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) };
         let picture = |items: Vec<Item>, hidden: Vec<Layer>| {
             let mut c = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R7".into(), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false };
             c.footprint.items = items;
@@ -440,6 +443,13 @@ mod mark_tests {
             let (thin, small) = (widest(&drawn(make(25_400))), widest(&drawn(make(254_000))));
             assert!(thin > 0.0 && thin < small / 5.0, "smallest {thin} vs small {small}");
         }
+        let part = |width| {
+            let symbol = sch::Symbol { shapes: vec![sch::Shape::Rect { a: pt(100 * MIL, 100 * MIL), b: pt(500 * MIL, 400 * MIL), width, filled: false }], ..Default::default() };
+            let c = sch::Component { designator: String::new(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![]), attrs: Default::default() };
+            sch::Kind::Component(c)
+        };
+        let (thin, small) = (widest(&drawn(part(25_400))), widest(&drawn(part(254_000))));
+        assert!(thin > 0.0 && thin < small / 5.0, "part border {thin} vs {small}");
     }
 
     /// A No ERC cross is as thin as a wire, and its box for one rule is too.
@@ -475,5 +485,101 @@ mod mark_tests {
         let c = sch::Component { designator: "D1".into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(500 * MIL, 500 * MIL), rotation: 0.0, mirror: false }, symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         let part = drawn(sch::Kind::Component(c));
         assert!(part.fills.iter().any(|(n, _, _)| *n == 3));
+    }
+}
+
+#[cfg(test)]
+mod bare_pin_tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::Id;
+
+    #[derive(Default)]
+    struct Ops {
+        events: Vec<(u8, String)>,
+        segments: Vec<(Xy, Xy, f32, u32)>,
+        words: Vec<(String, Xy)>,
+    }
+
+    impl Canvas for Ops {
+        fn stroke(&mut self, paths: &[&[Xy]], _: bool, width: f32, rgb: u32, _: u8) {
+            for p in paths {
+                if p.len() == 2 {
+                    self.segments.push((p[0], p[1], width, rgb));
+                }
+                self.events.push((if rgb == 0xFF0000 { 0 } else { 2 }, String::new()));
+            }
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.75
+        }
+        fn font_text(&mut self, s: &str, at: Xy, _: f32, _: f32, _: (f32, f32), _: u32) -> bool {
+            self.words.push((s.into(), at));
+            self.events.push((1, s.into()));
+            true
+        }
+        fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, _: &pdf::Style) -> bool {
+            self.font_text(s, at, size, angle, anchor, rgb)
+        }
+    }
+
+    fn make_sheet(label: sch::Label, wire: bool, cross_after: bool) -> sch::Sheet {
+        let at = label.at;
+        let pin = sch::Pin {
+            number: "1".into(), name: String::new(), at: at - pt(2_540_000, 0), length: 2_540_000, angle: 0.0,
+            electrical: sch::PinType::Passive, hidden: false, hide_number: true, hide_name: true,
+            part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+        };
+        let component = sch::Component {
+            designator: String::new(), part: 1, part_count: 1, placement: Default::default(),
+            symbol: sch::Symbol { pins: vec![pin], ..Default::default() },
+            lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![],
+            unique_id: String::new(), shown: Some(vec![]), attrs: Default::default(),
+        };
+        let mut items = vec![
+            sch::Item { id: Id(1), origin: None, style: Default::default(), kind: sch::Kind::Component(component) },
+            sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(label) },
+        ];
+        if wire {
+            items.push(sch::Item { id: Id(3), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![at, at + pt(2_540_000, 0)], style: Default::default() } });
+        }
+        if cross_after {
+            items.push(sch::Item { id: Id(4), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } });
+        }
+        sch::Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn png_and_pdf_draw_the_same_bare_pin_lines_as_the_model() {
+        let mil = 25_400;
+        let at = pt(500 * mil, 500 * mil);
+        let label = sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
+        let sheet = make_sheet(label, false, true);
+        let extent = Rect::new(pt(0, 0), pt(1000 * mil, 1000 * mil));
+        let area = (0.0, 0.0, 1000.0, 1000.0);
+        let [a, b] = *coppercraft_model::contact::bare_pin_lines(&sheet).get(&Id(2)).expect("a line on the bare pin");
+        for y_down in [true, false] {
+            let mut probe_ops = Ops::default();
+            let probe = View::fit(&mut probe_ops, extent, area, y_down, false);
+            let (ea, eb) = (probe.xy(a), probe.xy(b));
+            let thin = probe.len(THIN).max(probe.px(1.0));
+            drop(probe);
+            let mut ops = Ops::default();
+            let mut v = View::fit(&mut ops, extent, area, y_down, false);
+            draw_sheet(&mut v, &sheet);
+            drop(v);
+            let same = |p: Xy, q: Xy| ((p.0 - ea.0).abs() < 0.01 && (p.1 - ea.1).abs() < 0.01 && (q.0 - eb.0).abs() < 0.01 && (q.1 - eb.1).abs() < 0.01)
+                || ((p.0 - eb.0).abs() < 0.01 && (p.1 - eb.1).abs() < 0.01 && (q.0 - ea.0).abs() < 0.01 && (q.1 - ea.1).abs() < 0.01);
+            let line = ops.segments.iter().find(|s| same(s.0, s.1) && s.3 == sch_palette::NET_LABEL).unwrap_or_else(|| panic!("no line drawn, y_down {y_down}"));
+            assert!(line.2 < thin, "thinner than a wire");
+            let word = ops.events.iter().position(|(k, s)| *k == 1 && s.as_str() == "NET").expect("the name");
+            let cross = ops.events.iter().position(|(k, _)| *k == 0).expect("the cross");
+            assert!(cross < word, "the name draws over the cross");
+        }
+        let wired = make_sheet(sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }, true, false);
+        assert!(!coppercraft_model::contact::bare_pin_lines(&wired).contains_key(&Id(2)));
     }
 }

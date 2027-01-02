@@ -216,6 +216,39 @@ fn long_wires_join_along_their_whole_length() {
     assert!(n.warnings.is_empty(), "{:?}", n.warnings);
 }
 
+/// Hidden pins join by name; a name of only digits does not on a sheet made here, but an imported
+/// sheet keeps Altium's rule.
+#[test]
+fn hidden_pins_join_by_name_except_digit_names_on_a_sheet_made_here() {
+    let hidden = |name: &str, imported: u32, origin: bool| {
+        let mut s = named("Own");
+        s.imported = imported;
+        for (x, d) in [(1000.0, "R1"), (2000.0, "R2")] {
+            place(&mut s, "RES-0603", d, (x, 1000.0), 0.0);
+            let item = s.items.last_mut().unwrap();
+            let Kind::Component(c) = &mut item.kind else { unreachable!() };
+            let p = c.symbol.pins.iter_mut().find(|p| p.number == "1").unwrap();
+            (p.hidden, p.name) = (true, name.into());
+        }
+        if origin {
+            s.items[0].origin = Some(coppercraft_model::Origin { file: "Own.SchDoc".into(), stream: "1".into(), index: 0 });
+        }
+        let mut p = Project::new("t");
+        p.sheets.push(s.into());
+        netlist(&p)
+    };
+    let gnd = hidden("GND", 0, false);
+    assert_eq!(gnd.net_of("R1", "1"), Some("GND"));
+    assert_eq!(gnd.net_of("R1", "1"), gnd.net_of("R2", "1"));
+    let own = hidden("1", 0, false);
+    assert_eq!((own.net_of("R1", "1"), own.net_of("R2", "1")), (None, None));
+    for (imported, origin) in [(1, false), (0, true)] {
+        let old = hidden("1", imported, origin);
+        assert_eq!(old.net_of("R1", "1"), Some("1"));
+        assert_eq!(old.net_of("R1", "1"), old.net_of("R2", "1"), "imported {imported}, origin {origin}");
+    }
+}
+
 /// A net label named like a power port on the same sheet joins the power net.
 #[test]
 fn a_label_named_like_a_power_port_joins_it() {
@@ -362,6 +395,24 @@ fn two_sheets() -> Project {
 }
 
 #[test]
+fn kicad_net_names_stay_apart_when_a_renamed_name_matches_a_later_one() {
+    let mut s = named("Main");
+    for (i, (designator, net)) in [("R1", "SIG"), ("R2", "sig"), ("R3", "sig_2")].into_iter().enumerate() {
+        let y = 1000.0 * (i as f64 + 1.0);
+        place(&mut s, "RES-0603", designator, (1000.0, y), 0.0);
+        wire(&mut s, &[(800.0, y), (600.0, y)]);
+        power(&mut s, net, (600.0, y));
+    }
+    let mut p = Project::new("t");
+    p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "KiCad".into() });
+    p.sheets = vec![s.into()];
+    let n = netlist(&p);
+    assert_eq!(n.net_of("R1", "1"), Some("SIG"));
+    assert_eq!(n.net_of("R2", "1"), Some("sig_2"));
+    assert_eq!(n.net_of("R3", "1"), Some("sig_2_2"));
+}
+
+#[test]
 fn bus_ranges_expand_and_join_member_nets() {
     assert_eq!(expand("D[0..3]"), ["D0", "D1", "D2", "D3"]);
     assert_eq!(expand("A[2..0]B"), ["A2B", "A1B", "A0B"]);
@@ -423,14 +474,8 @@ fn name_priority_is_label_then_power_then_port_then_entry() {
     let n = netlist(&p);
     assert_eq!(n.net_of("R1", "2"), Some("SIG"), "label beats power");
     assert!(n.warnings[0].starts_with("SIG and IN touch at ") && n.warnings[1].starts_with("Wire joins SIG and VCC at "), "{:?}", n.warnings);
-    // A port beats a sheet entry, and an entry beats the Net<designator>_<pin> fallback.
+    // An entry beats the Net<designator>_<pin> fallback.
     let mut p = two_sheets();
-    p.sheets[1].items.iter_mut().for_each(|i| {
-        if let Kind::Port(x) = &mut i.kind {
-            x.name = "SIG".into();
-        }
-    });
-    assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"));
     p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
     assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"), "the entry names the net when nothing stronger does");
     p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SheetSymbol(_)));

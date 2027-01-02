@@ -20,6 +20,7 @@ To check: `git add` your files, then run `python3 scripts/ci/file_origins.py`.
 | `crates/coppercraft-engine/tests/saved/joins-0.1.3.ccpcb` | unknown | unknown |
 | `crates/coppercraft-engine/tests/saved/joins-before-split-values.ccpcb` | unknown | unknown |
 | `crates/coppercraft-engine/tests/saved/usb-4layer-0.1.3.ccpcb` | Ours, `examples/usb-4layer/` saved by version 0.1.3 | GPL-3.0-or-later |
+| `crates/coppercraft-kicad/fixtures/shunt/` | The KiCad 10 variant coupon by epistemedeus, from [parts-desk](https://github.com/epistemedeus/parts-desk/tree/84b46f09de2d1d313c68a9f005d65760fe754c45/proof/kicad-variants), offered for the tests here. `README.md` beside it is ours | Free for any use, with or without attribution, without warranty (their words) |
 | `crates/coppercraft-models/tests/box.step` | Ours, a plain box made for the test of the STEP reader | GPL-3.0-or-later |
 | `crates/coppercraft-shapes/fonts/` | Free font families, each by the authors its licence file names | OFL-1.1, or Apache-2.0 for Permanent Marker and Roboto Slab, in the file beside each |
 | `docs/images/` | Ours, the logo and pictures of `examples/usb-hub/` | GPL-3.0-or-later |
@@ -28,6 +29,8 @@ To check: `git add` your files, then run `python3 scripts/ci/file_origins.py`.
 | `examples/kicad-save/` | Ours, written by hand | GPL-3.0-or-later |
 | `examples/led-board/` | Ours | GPL-3.0-or-later |
 | `examples/pair-preview/` | Ours | GPL-3.0-or-later |
+| `examples/pair-test/board.png` | Ours, a picture of the board in this folder, drawn by CopperCraft | GPL-3.0-or-later |
+| `examples/pair-test/design.json` | Ours, made by `gen.py` beside it from `examples/usb-hub/gen.py` | GPL-3.0-or-later |
 | `examples/pair-tuning/` | Ours | GPL-3.0-or-later |
 | `examples/paired-bump/` | Ours | GPL-3.0-or-later |
 | `examples/rp2040-hierarchy/` | Ours | GPL-3.0-or-later |

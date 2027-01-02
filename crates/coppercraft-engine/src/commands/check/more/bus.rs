@@ -84,14 +84,20 @@ pub(super) fn check(v: &View, out: &mut Vec<ErcViolation>) {
                 report(out, "bus_range_syntax", spot, message, fix);
             }
             Bus::Generic(prefix) => generic.push((prefix, name, on, spot)),
-            Bus::Negative => report(out, "bus_illegal_range", spot, format!("{on} has a negative bus index"), "bus indices are zero or more: rename it so neither end of the range is negative (sch.set_property)"),
-            Bus::Wide => report(out, "bus_illegal_range", spot, format!("{on} has more than {} nets, the most a bus may have, so its nets do not join through a sheet entry", coppercraft_connect::MAX_BUS), "correct the ends of the range (sch.set_property), or split the bus"),
+            Bus::Negative => {
+                report(out, "bus_illegal_range", spot, format!("{on} has a negative bus index"), "bus indices are zero or more: rename it so neither end of the range is negative (sch.set_property)");
+            }
+            Bus::Wide => {
+                report(out, "bus_illegal_range", spot, format!("{on} has more than {} nets, the most a bus may have, so its nets do not join through a sheet entry", coppercraft_connect::MAX_BUS), "correct the ends of the range (sch.set_property), or split the bus");
+            }
             Bus::Range { prefix, first, last, suffix } => ranges.push(Range { name, prefix, suffix, first, last, spot }),
         }
     }
     for (prefix, name, on, spot) in generic {
         match ranges.iter().find(|r| same(r.prefix, prefix)) {
-            Some(r) => report(out, "bus_mixed_labels", spot, format!("{on} gives its range with letters, but {} on the same sheet gives it with numbers, so the two do not join", r.name), format!("write both with numbers: rename {name} to {} (sch.set_property)", r.name)),
+            Some(r) => {
+                report(out, "bus_mixed_labels", spot, format!("{on} gives its range with letters, but {} on the same sheet gives it with numbers, so the two do not join", r.name), format!("write both with numbers: rename {name} to {} (sch.set_property)", r.name));
+            }
             None => {
                 let (message, fix) = syntax(&on, name);
                 report(out, "bus_range_syntax", spot, message, fix);

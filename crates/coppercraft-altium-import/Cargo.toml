@@ -25,6 +25,7 @@ coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-outjob = { path = "../coppercraft-outjob" }
 coppercraft-skips = { path = "../coppercraft-skips" }
 i_overlay = "9.3"
+tempfile = "3"
 
 [lints]
 workspace = true

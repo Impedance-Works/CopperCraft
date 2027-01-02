@@ -1,6 +1,7 @@
 //! What the editor knows about each kind of rule: Altium's name for it, its constraints, and the
 //! one value that sums a rule up in the tree and the list.
 
+use crate::shell::panels::len_number;
 use coppercraft_model::pcb::{Rule, RuleKind};
 use coppercraft_model::rules::rule::{COMMON_KEYS, parse_bool};
 use coppercraft_model::rules::{Category, SiKind, parse_length};
@@ -129,7 +130,7 @@ pub fn fields(k: &RuleKind) -> Vec<F> {
             Len("HOLEWIDTH", "Via Hole Preferred"),
             Len("MAXHOLEWIDTH", "Via Hole Maximum"),
         ],
-        K::DiffPairsRouting => vec![Len("MINLIMIT", "Min Gap"), Len("MOSTFREQGAP", "Preferred Gap"), Len("MAXLIMIT", "Max Gap"), Len("MAXUNCOUPLEDLENGTH", "Max Uncoupled Length")],
+        K::DiffPairsRouting => vec![Len("MAXUNCOUPLEDLENGTH", "Max Uncoupled Length")],
         K::HoleSize => vec![Len("MINLIMIT", "Minimum"), Len("MAXLIMIT", "Maximum")],
         K::MinimumAnnularRing => vec![Len("MINIMUMRING", "Minimum Annular Ring (x - y)")],
         K::BoardOutlineClearance => vec![Len("GAP", "Minimum Clearance")],
@@ -170,7 +171,7 @@ pub fn apart_prefixes(r: &Rule) -> Vec<&'static str> {
 }
 
 /// The values shown by their Altium key: all of them for a kind with no form, and a differential
-/// pair's widths, which are per layer.
+/// pair's extra values, as its widths and gaps have their own table.
 pub fn raw(r: &Rule) -> Vec<(String, String)> {
     let kind = r.kind();
     let form = fields(&kind);
@@ -181,15 +182,19 @@ pub fn raw(r: &Rule) -> Vec<(String, String)> {
     // The common values are listed nowhere: the rows show them where a kind has none of its own.
     let mut prefixes = apart_prefixes(r);
     prefixes.push("");
+    let pair = kind == RuleKind::DiffPairsRouting;
     let shown = |k: &str| {
-        prefixes.iter().any(|p| {
-            form.iter().any(|f| {
-                let key = match *f {
-                    F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) => key,
-                };
-                k.strip_prefix(*p) == Some(key)
+        let key = k.to_ascii_uppercase();
+        let table = pair && (["_MINWIDTH", "_PREFWIDTH", "_MAXWIDTH"].iter().any(|s| key.ends_with(s)) || ["MINLIMIT", "MOSTFREQGAP", "MAXLIMIT"].iter().any(|g| key == *g));
+        table
+            || prefixes.iter().any(|p| {
+                form.iter().any(|f| {
+                    let key = match *f {
+                        F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) => key,
+                    };
+                    k.strip_prefix(*p) == Some(key)
+                })
             })
-        })
     };
     r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k) && k != coppercraft_model::impedance::BASIS).cloned().collect()
 }
@@ -268,7 +273,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
     if !r.enabled() {
         return "Off".into();
     }
-    let number = |key: &str| r.length(key).map(|l| super::show_len(l.0, mm));
+    let number = |key: &str| r.length(key).map(|l| len_number(l.0, mm));
     let unit = if mm { "mm" } else { "mil" };
     let one = |key: &str| number(key).map(|n| format!("{n} {unit}"));
     let both = |a: Option<String>, b: Option<String>, sep: &str| Some(format!("{}{sep}{}", a?, b?));
@@ -281,7 +286,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
         K::Width => one("PREFEREDWIDTH").or_else(|| one("MINLIMIT")),
         K::RoutingVias => both(number("WIDTH"), number("HOLEWIDTH"), " / "),
         K::DiffPairsRouting => {
-            let width = r.props().iter().find(|(k, _)| k.ends_with("_PREFWIDTH")).and_then(|(_, v)| parse_length(v)).map(|nm| super::show_len(nm, mm));
+            let width = r.props().iter().find(|(k, _)| k.ends_with("_PREFWIDTH")).and_then(|(_, v)| parse_length(v)).map(|nm| len_number(nm, mm));
             both(width, number("MOSTFREQGAP"), " / ").or_else(|| one("MOSTFREQGAP"))
         }
         K::HoleSize | K::Length => both(number("MINLIMIT"), number("MAXLIMIT"), " to "),

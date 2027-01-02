@@ -3,13 +3,14 @@
 
 use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, Result, Session, params};
+use coppercraft_connect::spelling::same;
 use coppercraft_model::geom::{Point, mil, pt};
 use coppercraft_model::{Id, Param, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE, &SCH_NET_NAMING]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SHEET_ENTRY_MOVE, &SCH_SHEET_ENTRY_REMOVE, &SCH_SYNC_ENTRIES, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE, &SCH_NET_NAMING]
 }
 
 // ---- sheet size and title block
@@ -155,17 +156,23 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
 
 // ---- ports and sheet symbols
 
-cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. `hold` says which end sits on `at`: \"left\" (the usual end) or \"right\" (the far end: the right end of a horizontal port, the top of a vertical one). Left out, the right end is held at a wire end or a visible pin's wiring end whose wire or pin body runs to the right of `at` (with no wire to the left), so the port lies off it; otherwise the left end is held. A horizontal port runs `width` from its left end to its right; a vertical one `width` from its bottom end to its top. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool }
+        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool, hold: Option<String> }
         let a: A = params("sch.place.port", v)?;
         if a.name.trim().is_empty() {
             return Err(Error::Refused("a port needs a name".into()));
         }
         let (width, height) = (a.width.map_or_else(|| sch::Port::fit_width(&a.name), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
-        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
+        if width <= 0 || height <= 0 { return Err(Error::Refused("the port's `width` and `height` must be more than 0".into())); }
+        let hold = match a.hold.as_deref() {
+            Some(s) => Some(crate::sch_snap::PortHold::parse(s).ok_or_else(|| Error::Refused(format!("`hold` is \"left\" or \"right\", not \"{s}\"")))?),
+            None => None,
+        };
+        let at = crate::sch_snap::port_place(s.project.sheets.get(a.sheet).map(|x| &**x), a.at.pt(), width, a.vertical, hold);
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at, name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
 /// The sheet index for a `child_sheet` given as an index or a name.
@@ -175,6 +182,19 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
         Value::String(name) => s.project.sheets.iter().position(|x| x.name.eq_ignore_ascii_case(name)).ok_or_else(|| Error::Refused(format!("no sheet named `{name}`"))),
         _ => Err(Error::Refused("`child_sheet` is a sheet index or name".into())),
     }
+}
+
+/// The ports on `sheet`, one for each name.
+fn unique_ports(sheet: &sch::Sheet) -> Vec<(String, sch::PortIo)> {
+    let mut seen: Vec<(String, sch::PortIo)> = vec![];
+    for item in &sheet.items {
+        if let sch::Kind::Port(p) = &item.kind
+            && !seen.iter().any(|(n, _)| *n == p.name)
+        {
+            seen.push((p.name.clone(), p.io));
+        }
+    }
+    seen
 }
 
 /// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
@@ -200,7 +220,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         if a.create_child && file.is_empty() {
             file = file_name(&s.project, coppercraft_connect::channels::symbol_name(&name));
         }
-        let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
+        let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect::<Result<Vec<_>>>()?;
         if let Some(c) = &a.child_sheet {
             let ci = find_sheet(s, c)?;
             if ci == a.sheet {
@@ -214,14 +234,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 file = child.file.clone();
             }
             if entries.is_empty() {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for item in &child.items {
-                    if let sch::Kind::Port(p) = &item.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
+                let seen = unique_ports(child);
                 let (mut left, mut right) = (0, 0);
                 for (n, io) in seen {
                     let (side, slot) = if io == sch::PortIo::Output { (sch::Side::Right, &mut right) } else { (sch::Side::Left, &mut left) };
@@ -230,11 +243,18 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 }
             }
         }
-        if name.is_empty() {
+        if name.trim().is_empty() {
             return Err(Error::Refused("give a `child_sheet`, or a `name` for the symbol".into()));
         }
         let rows = entries.iter().filter(|e| e.side == sch::Side::Left).count().max(entries.iter().filter(|e| e.side == sch::Side::Right).count());
-        let size = a.size.map(P::pt).unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
+        let given_size = a.size.map(P::pt);
+        if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) { return Err(Error::Refused("the symbol's `size` must be more than 0 both ways".into())); }
+        let reach = |upright: bool| entries.iter().filter(|e| matches!(e.side, sch::Side::Left | sch::Side::Right) == upright).map(|e| e.offset).max().unwrap_or(0);
+        let size = given_size.unwrap_or_else(|| pt(mil(2000.0).max(reach(false)), mil((200.0 * (rows as f64 + 1.0)).max(800.0)).max(reach(true))));
+        for e in &entries {
+            let limit = if matches!(e.side, sch::Side::Left | sch::Side::Right) { size.y } else { size.x };
+            if e.offset < 0 || e.offset > limit { return Err(Error::Refused(format!("entry {}: offset is outside the symbol (0 to {limit} nm)", e.name))); }
+        }
         let n = entries.len();
         let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries, ..Default::default() }))?;
         if a.create_child {
@@ -295,8 +315,9 @@ fn left() -> sch::Side {
     sch::Side::Left
 }
 impl EntryArgs {
-    fn entry(self) -> sch::SheetEntry {
-        sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io, ..Default::default() }
+    fn entry(self) -> Result<sch::SheetEntry> {
+        if self.name.trim().is_empty() { return Err(Error::Refused("a sheet entry needs a name".into())); }
+        Ok(sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io, ..Default::default() })
     }
 }
 
@@ -306,18 +327,58 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64, #[serde(flatten)] e: EntryArgs }
         let a: A = params("sch.place.sheet_entry", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let e = a.e.entry()?;
+        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {} on sheet {}", a.id, a.sheet)))?;
         let sch::Kind::SheetSymbol(ss) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a sheet symbol", a.id))) };
-        if ss.entries.iter().any(|e| e.name == a.e.name) {
-            return Err(Error::Refused(format!("the symbol already has an entry {}", a.e.name)));
+        if ss.entries.iter().any(|x| x.name.eq_ignore_ascii_case(&e.name)) {
+            return Err(Error::Refused(format!("the symbol already has an entry {}", e.name)));
         }
-        let limit = if matches!(a.e.side, sch::Side::Left | sch::Side::Right) { ss.size.y } else { ss.size.x };
-        if a.e.offset.0 < 0 || a.e.offset.0 > limit {
+        let limit = if matches!(e.side, sch::Side::Left | sch::Side::Right) { ss.size.y } else { ss.size.x };
+        if e.offset < 0 || e.offset > limit {
             return Err(Error::Refused(format!("offset is outside the symbol (0 to {limit} nm)")));
         }
-        ss.entries.push(a.e.entry());
+        ss.entries.push(e);
         Ok(json!({}))
     });
+
+/// A sheet symbol on `sheet` by id, with the refusal a stranger can act on.
+fn entry_symbol_mut(s: &mut Session, sheet: usize, id: u64) -> Result<&mut sch::SheetSymbol> {
+    let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
+        .ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    match &mut item.kind {
+        sch::Kind::SheetSymbol(symbol) => Ok(symbol),
+        _ => Err(Error::Refused(format!("item {id} is not a sheet symbol (sch.place.sheet_symbol makes one)"))),
+    }
+}
+
+/// The index of the entry named `name` on `symbol`, or a refusal naming the entries there are.
+/// `at` picks one of several that share the name.
+fn entry_index(symbol: &sch::SheetSymbol, name: &str, at: Option<usize>) -> Result<usize> {
+    let wanted = name.trim();
+    if let Some(i) = at {
+        return match symbol.entries.get(i) {
+            Some(e) if e.name.eq_ignore_ascii_case(wanted) => Ok(i),
+            _ => Err(Error::Refused(format!("entry {i} of sheet symbol {} is not `{wanted}` (leave index out to go by the name alone)", symbol.name))),
+        };
+    }
+    if let Some(i) = symbol.entries.iter().position(|e| e.name == wanted)
+        .or_else(|| symbol.entries.iter().position(|e| e.name.eq_ignore_ascii_case(wanted)))
+    {
+        return Ok(i);
+    }
+    let there: Vec<&str> = symbol.entries.iter().map(|e| e.name.as_str()).collect();
+    let names = if there.is_empty() { "it has no entries (sch.place.sheet_entry adds one)".to_string() } else { format!("its entries are {} (use one of those names)", there.join(", ")) };
+    Err(Error::Refused(format!("sheet symbol {} has no entry `{name}`: {names}", symbol.name)))
+}
+
+fn side_name(side: sch::Side) -> &'static str {
+    match side {
+        sch::Side::Left => "left",
+        sch::Side::Right => "right",
+        sch::Side::Top => "top",
+        sch::Side::Bottom => "bottom",
+    }
+}
 
 cmd!(SCH_SHEET_ENTRY_SET, "sch.sheet_entry.set", "Edit Sheet Entry", "Change the name or direction of an existing sheet entry. Give the parent sheet index, the sheet symbol id, and the entry's zero-based index. Attached wires stay at the entry's edge point. Child ports can be updated separately.", edits: true,
     example: json!({"sheet": 0, "id": 12, "entry": 0, "name": "ENABLE", "io": "input"}),
@@ -325,11 +386,7 @@ cmd!(SCH_SHEET_ENTRY_SET, "sch.sheet_entry.set", "Edit Sheet Entry", "Change the
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64, entry: usize, name: Option<String>, io: Option<sch::PortIo> }
         let a: A = params("sch.sheet_entry.set", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id))
-            .ok_or_else(|| Error::Refused(format!("no item {} on this sheet", a.id)))?;
-        let sch::Kind::SheetSymbol(symbol) = &mut item.kind else {
-            return Err(Error::Refused(format!("item {} is not a sheet symbol", a.id)));
-        };
+        let symbol = entry_symbol_mut(s, a.sheet, a.id)?;
         if a.entry >= symbol.entries.len() {
             return Err(Error::Refused(format!("{} has no entry at index {}", symbol.name, a.entry)));
         }
@@ -347,6 +404,40 @@ cmd!(SCH_SHEET_ENTRY_SET, "sch.sheet_entry.set", "Edit Sheet Entry", "Change the
             entry.io = io;
         }
         Ok(json!({"name": entry.name, "io": entry.io}))
+    });
+
+cmd!(SCH_SHEET_ENTRY_MOVE, "sch.sheet_entry.move", "Move Sheet Entry", "Move a sheet entry to another place on its sheet symbol's edge. Name the symbol with `sheet` and `id`, the entry with `entry`, and where it goes with `side` and `offset`. `offset` runs down the left or right side from the symbol's top, or along the top or bottom from its left edge. It refuses if another entry is already at that place. A wire on the entry stays where it was.", edits: true,
+    example: json!({"sheet": 0, "id": 12, "entry": "SIG", "side": "left", "offset": "400mil"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64, entry: String, index: Option<usize>, side: sch::Side, offset: Len }
+        let a: A = params("sch.sheet_entry.move", v)?;
+        let symbol = entry_symbol_mut(s, a.sheet, a.id)?;
+        let index = entry_index(symbol, &a.entry, a.index)?;
+        let limit = if matches!(a.side, sch::Side::Left | sch::Side::Right) { symbol.size.y } else { symbol.size.x };
+        if a.offset.0 < 0 || a.offset.0 > limit {
+            return Err(Error::Refused(format!("offset is outside {} (0 to {limit} nm)", symbol.name)));
+        }
+        if let Some((_, other)) = symbol.entries.iter().enumerate().find(|(i, e)| *i != index && e.side == a.side && e.offset == a.offset.0) {
+            let name = &symbol.entries[index].name;
+            return Err(Error::Refused(format!("sheet entry {name} cannot move there: {} is already on the {} side of {} at {:.2}mm; move {} first or pick another place", other.name, side_name(a.side), symbol.name, a.offset.0 as f64 / 1_000_000.0, other.name)));
+        }
+        let entry = &mut symbol.entries[index];
+        entry.side = a.side;
+        entry.offset = a.offset.0;
+        Ok(json!({"entry": entry.name.as_str(), "side": entry.side, "offset": entry.offset}))
+    });
+
+cmd!(SCH_SHEET_ENTRY_REMOVE, "sch.sheet_entry.remove", "Remove Sheet Entry", "Remove a sheet entry from a sheet symbol. Name the symbol with `sheet` and `id`, and the entry with `entry` (its name). A wire on the entry stays where it was, and the child sheet keeps its port.", edits: true,
+    example: json!({"sheet": 0, "id": 12, "entry": "SIG"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64, entry: String, index: Option<usize> }
+        let a: A = params("sch.sheet_entry.remove", v)?;
+        let symbol = entry_symbol_mut(s, a.sheet, a.id)?;
+        let index = entry_index(symbol, &a.entry, a.index)?;
+        let name = symbol.entries.remove(index).name;
+        Ok(json!({"entry": name}))
     });
 
 cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchronize Sheet Entries and Ports", "Make sheet symbols and their sheets agree: a port on a child sheet with no entry of that name on its symbol gets a new entry, and an entry with no port of that name on the child sheet gets a new port. `direction` is both (default), entries (only add entries) or ports (only add ports). Limit it to one symbol with `sheet` and `id`. With `report_only` nothing changes and the result lists what does not match.", edits: true,
@@ -408,17 +499,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
             }
         }
         for (si, id, ci) in symbols {
-            let ports: Vec<(String, sch::PortIo)> = {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for it in &s.project.sheets[ci].items {
-                    if let sch::Kind::Port(p) = &it.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
-                seen
-            };
+            let ports = unique_ports(&s.project.sheets[ci]);
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
             let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| coppercraft_connect::channels::port_name(&e.name) == *n)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
@@ -520,11 +601,13 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `size` is its hei
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("sch.place.text", v)?;
+        if a.text.trim().is_empty() { return Err(Error::Refused("give `text`, the words to place".into())); }
+        let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
+        if size <= 0 { return Err(Error::Refused("the text `size` must be more than 0, such as \"1.8mm\"".into())); }
         let font = super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size, angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
 
-/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 /// Set a wire or bus `width` or `colour`. The kind's default width is stored as nothing,
 /// so a wire left at Small keeps the file line it had.
 fn line_prop(style: &mut sch::LineStyle, default: sch::LineWidth, key: &str, v: &Value) -> Result<()> {
@@ -564,6 +647,7 @@ pub(super) fn colour(v: &Value) -> Result<Option<u32>> {
     coppercraft_model::sch_look::parse_hex6(&t).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
 }
 
+/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
     *font = match key {
         "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
@@ -578,7 +662,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type (a built-in type the project lacks is added to the project, and the entries become the new type's signals, keeping entries whose names the type has), side, width, height, at, rename_entry ([from, to]; a name another entry has in any capitals is refused, use swap_entries; a name the harness type does not list still works and returns a `note` naming its unused signals), swap_entries ([one, other]: the two entries trade names and stay where they are). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -612,37 +696,63 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
         }
         // Choose a font before changing its style, especially on items that used stroke text.
         props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
+        let mut notes: Vec<String> = vec![];
         for &target in &items {
             let crate::Sel::Sheet { sheet, id } = target else {
                 return Err(Error::Refused("sch.set_property takes schematic items; use pcb.items.set for board items".into()));
             };
             for (name, value) in &props {
-                let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
-                // `x` and `y` move any item so its Location (the point it turns about) lands there.
                 let axis = name.to_ascii_lowercase();
-                if let sch::Kind::Component(c) = &item.kind
-                    && c.attrs.locked
-                    && matches!(axis.as_str(), "x" | "y" | "at" | "angle" | "rotation" | "mirror" | "mirrored")
-                {
-                    return Err(super::drag::locked_error(&c.designator));
+                let connector = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).is_some_and(|i| matches!(i.kind, sch::Kind::HarnessConnector(_)));
+                if axis == "type" && connector {
+                    let to = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                    super::harness::set_connector_type(&mut s.project, sheet, id, &to)?;
+                    continue;
                 }
-                if axis == "x" || axis == "y" {
-                    let to = val::<Len>(&axis, value)?.0;
-                    let now = super::sch_anchor(item);
-                    let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
-                    super::transform(s, target, &|p| p + d, 0.0)?;
-                } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
-                    let len = Some(val::<Len>(&axis, value)?.0);
-                    super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
-                } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
-                    let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
-                    super::rename_sch_component(s, sheet, id, &name)?;
-                } else {
-                    set_one(item, name, value)?;
+                let mut renamed_to: Option<String> = None;
+                {
+                    let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+                    // `x` and `y` move any item so its Location (the point it turns about) lands there.
+                    if let sch::Kind::Component(c) = &item.kind
+                        && c.attrs.locked
+                        && matches!(axis.as_str(), "x" | "y" | "at" | "angle" | "rotation" | "mirror" | "mirrored")
+                    {
+                        return Err(super::drag::locked_error(&c.designator));
+                    }
+                    if axis == "x" || axis == "y" {
+                        let to = val::<Len>(&axis, value)?.0;
+                        let now = super::sch_anchor(item);
+                        let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
+                        super::transform(s, target, &|p| p + d, 0.0)?;
+                    } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
+                        let len = Some(val::<Len>(&axis, value)?.0);
+                        super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
+                    } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
+                        let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                        super::rename_sch_component(s, sheet, id, &name)?;
+                    } else {
+                        if axis == "rename_entry" && matches!(&item.kind, sch::Kind::HarnessConnector(_)) {
+                            renamed_to = value.as_array().and_then(|a| a.get(1)).and_then(Value::as_str).map(str::to_string);
+                        }
+                        set_one(item, name, value)?;
+                    }
+                }
+                if let Some(to) = renamed_to {
+                    let c = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).and_then(|i| match &i.kind {
+                        sch::Kind::HarnessConnector(c) => Some(c),
+                        _ => None,
+                    });
+                    if let Some(c) = c && let Some(note) = super::harness::entry_note(&s.project, c, &to) && !notes.contains(&note) {
+                        notes.push(note);
+                    }
                 }
             }
         }
-        Ok(json!({"items": items.len()}))
+        let mut out = json!({"items": items.len()});
+        if !notes.is_empty() {
+            out["note"] = json!(notes.join("; "));
+        }
+        Ok(out)
     });
 
 /// Set property `name` of one sheet item (see `sch.set_property`).
@@ -699,14 +809,21 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "at" => c.at = at_of(val_)?,
                 "rename_entry" => {
                     let (from, to): (String, String) = val("rename_entry", val_)?;
-                    if c.entries.iter().any(|e| e.name == to) {
-                        return Err(Error::Refused(format!("the connector already has an entry {to}")));
+                    if let Some(e) = c.entries.iter().find(|e| e.name != from && same(&e.name, &to)) {
+                        return Err(Error::Refused(format!("the connector already has an entry {}", e.name)));
                     }
                     c.entries.iter_mut().find(|e| e.name == from).ok_or_else(|| Error::Refused(format!("the connector has no entry {from}")))?.name = to;
                 }
-                _ => return Err(unknown("harness connector", "type, side, width, height, at, rename_entry as [from, to]")),
+                "swap_entries" => {
+                    let (a, b): (String, String) = val("swap_entries", val_)?;
+                    let find = |n: &str| c.entries.iter().position(|e| e.name == n).ok_or_else(|| Error::Refused(format!("the connector has no entry {n}")));
+                    let (i, j) = (find(&a)?, find(&b)?);
+                    c.entries[i].name = b;
+                    c.entries[j].name = a;
+                }
+                _ => return Err(unknown("harness connector", "type, side, width, height, at, rename_entry as [from, to], swap_entries as [one, other]")),
             },
-            sch::Kind::SignalHarness { points, name } => match key.as_str() {
+            sch::Kind::SignalHarness { points, name, .. } => match key.as_str() {
                 "name" | "text" => *name = val("name", val_)?,
                 "at" => {
                     let to = at_of(val_)?;
@@ -734,10 +851,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 _ => return Err(unknown("no-ERC marker", "violation, at")),
             },
             sch::Kind::Component(c) => {
-                let text: String = match val_ {
-                    Value::String(t) => t.clone(),
-                    other => other.to_string(),
-                };
+                let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                 match key.as_str() {
                     "at" => c.placement.at = at_of(val_)?,
                     "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
@@ -796,10 +910,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "at" => p.at = at_of(val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
@@ -811,10 +922,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "name" | "text" => bl.name = val("name", val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     bl.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         bl.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
@@ -1152,5 +1260,80 @@ mod tests {
         s.run("sch.place.port", json!({"sheet": 2, "at": [0, 0], "name": "SDA", "io": "input"})).unwrap();
         let r = s.run("sch.design.create_symbol_from_sheet", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Other"})).unwrap();
         assert_eq!(r["entries"], 1);
+    }
+
+    #[test]
+    fn a_sheet_symbol_without_size_grows_to_fit_its_entries() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let r = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": [0, 0], "name": "Sub", "file": "Sub.ccsch", "entries": [
+            {"name": "BOT", "side": "bottom", "offset": "2500mil"},
+            {"name": "LOW", "side": "left", "offset": "1500mil"},
+        ]})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == r["id"].as_u64().unwrap()).unwrap();
+        let sch::Kind::SheetSymbol(ss) = &item.kind else { panic!() };
+        assert!(ss.size.x >= coppercraft_model::geom::mil(2500.0), "{:?}", ss.size);
+        assert!(ss.size.y >= coppercraft_model::geom::mil(1500.0), "{:?}", ss.size);
+    }
+
+    #[test]
+    fn sheet_entries_move_and_remove_by_name_with_the_wire_left_behind() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "size": ["1000mil", "800mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": [
+            {"name": "IN", "side": "left", "offset": "200mil", "io": "input"},
+            {"name": "OUT", "side": "right", "offset": "200mil", "io": "output"},
+        ]})).unwrap()["id"].as_u64().unwrap();
+        let entries = |s: &Session| match &s.project.sheets[0].items.iter().find(|i| i.id.0 == sym).unwrap().kind {
+            sch::Kind::SheetSymbol(ss) => ss.entries.clone(),
+            _ => panic!("not a sheet symbol"),
+        };
+        let symbol = |s: &Session| match &s.project.sheets[0].items.iter().find(|i| i.id.0 == sym).unwrap().kind {
+            sch::Kind::SheetSymbol(ss) => ss.clone(),
+            _ => panic!("not a sheet symbol"),
+        };
+        let at = coppercraft_connect::entry_point(&symbol(&s), &entries(&s)[0]);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x, at.y], [at.x - 300 * 25_400, at.y]]})).unwrap();
+        let wire = s.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().clone();
+        let before = s.undo.len();
+        s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "side": "left", "offset": "400mil"})).unwrap();
+        assert_eq!(s.undo.len(), before + 1, "one undo step");
+        assert_eq!((entries(&s)[0].side, entries(&s)[0].offset), (sch::Side::Left, coppercraft_model::geom::mil(400.0)));
+        s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "side": "top", "offset": "300mil"})).unwrap();
+        assert_eq!((entries(&s)[0].side, entries(&s)[0].offset), (sch::Side::Top, coppercraft_model::geom::mil(300.0)));
+        assert_eq!(s.project.sheets[0].items.iter().find(|i| i.id == wire.id).unwrap().kind, wire.kind, "the wire stays where it was");
+        // Another entry already at that place refuses, naming both, and changes nothing.
+        let was = entries(&s);
+        let e = s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "side": "right", "offset": "200mil"})).unwrap_err().to_string();
+        assert!(e.contains("IN") && e.contains("OUT"), "{e}");
+        assert_eq!(entries(&s), was);
+        // An unknown name refuses with the names there are.
+        for command in ["sch.sheet_entry.move", "sch.sheet_entry.remove"] {
+            let missing = if command.ends_with(".move") {
+                json!({"sheet": 0, "id": sym, "entry": "NOPE", "side": "left", "offset": "300mil"})
+            } else {
+                json!({"sheet": 0, "id": sym, "entry": "NOPE"})
+            };
+            let e = s.run(command, missing).unwrap_err().to_string();
+            assert!(e.contains("IN") && e.contains("OUT") && e.contains("NOPE"), "{command}: {e}");
+        }
+        // With two of one name, `index` says which; one that is not that entry refuses.
+        assert!(s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1})).is_err());
+        // The commands refuse a second entry of one name; an imported sheet can have it.
+        let rename = |s: &mut Session, name: &str| match &mut s.project.sheets[0].items.iter_mut().find(|i| i.id.0 == sym).unwrap().kind {
+            sch::Kind::SheetSymbol(ss) => ss.entries[1].name = name.into(),
+            _ => panic!("not a sheet symbol"),
+        };
+        rename(&mut s, "IN");
+        s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1, "side": "right", "offset": "500mil"})).unwrap();
+        assert_eq!((entries(&s)[0].side, entries(&s)[1].offset), (sch::Side::Top, coppercraft_model::geom::mil(500.0)));
+        rename(&mut s, "OUT");
+        let before = s.undo.len();
+        s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "in"})).unwrap();
+        assert_eq!(s.undo.len(), before + 1, "one undo step");
+        assert_eq!(entries(&s).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["OUT"]);
+        assert_eq!(s.project.sheets[0].items.iter().find(|i| i.id == wire.id).unwrap().kind, wire.kind, "the wire stays where it was");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(entries(&s).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["IN", "OUT"]);
     }
 }

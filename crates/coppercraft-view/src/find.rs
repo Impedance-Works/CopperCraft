@@ -4,31 +4,11 @@ use super::*;
 
 // ---- picking, for the select tool and the snaps of the placing tools
 
-/// Distance from `q` to the segment a-b, in nm.
-pub fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
-    let (ab, aq) = (b - a, q - a);
-    let len2 = ab.dot(ab) as f64;
-    if len2 == 0.0 {
-        return q.distance(a);
-    }
-    let t = (aq.dot(ab) as f64 / len2).clamp(0.0, 1.0);
-    let foot = Point { x: a.x + (ab.x as f64 * t) as Coord, y: a.y + (ab.y as f64 * t) as Coord };
-    q.distance(foot)
-}
+pub use coppercraft_model::geom::distance_to_segment as seg_dist;
 
 /// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
 pub fn component_box(c: &sch::Component) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
-        r.add(c.placement.apply(pin.at));
-        r.add(c.placement.apply(pin.hot()));
-    }
-    for sh in &c.symbol.shapes {
-        let own = sh.bbox();
-        r.add(c.placement.apply(own.min));
-        r.add(c.placement.apply(own.max));
-    }
-    if r.is_empty() { coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    coppercraft_model::sch::component_box(c)
 }
 
 /// Where a blanket draws its flag at the edge: its lines, the "i" circle and the place its name
@@ -38,39 +18,35 @@ pub(super) struct BlanketFlag {
     pub lines: Vec<Vec<Point>>,
     pub circle: Option<(Point, Coord)>,
     pub label: Option<(Point, (f64, f64))>,
+    pub diff_pair: Option<(Point, f64)>,
 }
 
-pub(super) fn blanket_flag(b: &sch::Blanket) -> Option<BlanketFlag> {
+pub(super) fn blanket_flag(b: &sch::Blanket, value: Option<&str>) -> Option<BlanketFlag> {
     let l = look::blanket(b)?;
-    let (lines, circle, label) = if b.name.is_empty() && b.tag.is_none() {
-        (vec![], None, None)
+    let (lines, circle, label, diff_pair) = if b.name.is_empty() && b.tag.is_none() {
+        (vec![], None, None, None)
     } else if b.is_diff_pair() {
-        (look::diff_pair(l.stem[0], b.tag.map_or(90.0, |t| t.1)).to_vec(), None, None)
+        let angle = b.tag.map_or(90.0, |t| t.1);
+        (look::diff_pair_with(l.stem[0], angle, value).to_vec(), None, None, Some((l.stem[0], angle)))
     } else {
-        (vec![l.stem.to_vec()], Some(l.circle), (!b.name.is_empty()).then_some((l.label, l.anchor)))
+        (vec![l.stem.to_vec()], Some(l.circle), (!b.name.is_empty()).then_some((l.label, l.anchor)), None)
     };
-    Some(BlanketFlag { triangle: l.triangle, lines, circle, label })
+    Some(BlanketFlag { triangle: l.triangle, lines, circle, label, diff_pair })
 }
 
-/// The box of a blanket: its outline and the flag at its edge, so a click on either picks it.
-fn blanket_box(b: &sch::Blanket) -> coppercraft_model::geom::Rect {
-    let mut r = b.bbox();
-    let Some(m) = blanket_flag(b) else { return r };
-    r = r.union(m.triangle.iter().copied().collect());
-    if !m.lines.is_empty() {
-        r = r.union(m.lines.iter().flatten().copied().collect());
-    }
-    if let Some((at, radius)) = m.circle {
-        r = r.union(coppercraft_model::geom::Rect::new(at, at).inflate(radius));
-    }
-    if let Some((at, anchor)) = m.label {
-        r = r.union(label_box(&pcb::TextFont::Stroke, &sch::LabelPlace { text: b.name.clone(), at, anchor, size: look::TEXT_H, angle: 0.0, flipped: false }));
-    }
-    r
+/// The impedance value of a differential pair mark: its own `Impedance`, else the one in `values`.
+pub(super) fn diff_pair_value(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> Option<String> {
+    look::direct_impedance(item).or_else(|| values.get(&item.id.0).cloned())
 }
 
-/// The box a selected sheet item is outlined with.
-pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
+/// The box a selected sheet item covers, with the impedance `value` of a differential pair mark
+/// from the sheet cache or its own parameter.
+pub fn sheet_item_box_cached(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> coppercraft_model::geom::Rect {
+    sheet_item_box_with_value(item, diff_pair_value(item, values).as_deref())
+}
+
+/// [`sheet_item_box`] with a differential pair mark's impedance value, when known.
+fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercraft_model::geom::Rect {
     let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
@@ -90,12 +66,14 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
             coppercraft_model::geom::Rect::new(lo, hi)
         },
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
-        sch::Kind::Blanket(b) => blanket_box(b),
-        sch::Kind::ParameterSet(p) => {
-            let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
-            coppercraft_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
-        }
+        sch::Kind::Blanket(b) => look::blanket_box(b, value),
+        sch::Kind::ParameterSet(p) => look::parameter_set_box_with(p, value),
     }
+}
+
+/// The box a selected sheet item is outlined with.
+pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
+    sheet_item_box_with_value(item, look::direct_impedance(item).as_deref())
 }
 
 /// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
@@ -141,14 +119,8 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
-            let n = pts.len();
-            let turns = (0..n).map(|i| {
-                let (a, b) = (pts[(i + 1) % n] - pts[i], pts[(i + 2) % n] - pts[(i + 1) % n]);
-                a.x * b.y - a.y * b.x
-            });
-            let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
-            if !(left && right) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+            if let Some(ring) = convex_ring(&pts) {
+                p.add(egui::Shape::convex_polygon(ring, fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }
@@ -156,6 +128,38 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
         let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
         p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
     }
+}
+
+/// The corners of `pts` without repeats when they are a simple convex ring: every turn goes the
+/// same way and the turns add up to one round. Only then does a fan fill stay inside the outline.
+/// Points that land on one spot (a small rounded shape zoomed out) count once.
+fn convex_ring(pts: &[Pos2]) -> Option<Vec<Pos2>> {
+    let mut ring: Vec<Pos2> = Vec::with_capacity(pts.len());
+    for &q in pts {
+        if ring.last().is_none_or(|l| l.distance(q) > 0.01) {
+            ring.push(q);
+        }
+    }
+    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) <= 0.01 {
+        ring.pop();
+    }
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    let (mut left, mut right) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        let (a, b) = (ring[(i + 1) % n] - ring[i], ring[(i + 2) % n] - ring[(i + 1) % n]);
+        let (ax, ay, bx, by) = (f64::from(a.x), f64::from(a.y), f64::from(b.x), f64::from(b.y));
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        // Straight back along the edge it came by.
+        if turn.abs() > std::f64::consts::PI - 1e-3 {
+            return None;
+        }
+        if turn > 0.0 { left += turn } else { right -= turn }
+    }
+    // Screen positions are rounded, so a straight run may bend a hair the other way.
+    (left.min(right) < 0.1 && ((left - right).abs() - std::f64::consts::TAU).abs() < 0.1).then_some(ring)
 }
 
 /// The rings a selected primitive `k`, as placed on the board, is outlined with: its own shape, in
@@ -176,7 +180,7 @@ pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component,
 /// One primitive of the part `c`, as [`part_item`] gives it.
 pub fn part_item_of(b: &pcb::Board, c: &pcb::Component, item: u64) -> Option<pcb::Kind> {
     let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
-    let mut k = placed_kind(c, &i.kind, b.flip(), true);
+    let mut k = seen_kind(c, &i.kind, b.flip(), true);
     if let pcb::Kind::Pad(p) = &mut k {
         p.net = p.net.or(i.net);
     }
@@ -253,38 +257,42 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
     pick_sheet_where(sheet, q, tol, &|_| true)
 }
 
+/// [`pick_sheet`] with differential pair mark values already looked up in `cache`.
+pub fn pick_sheet_cached(sheet: &sch::Sheet, q: Point, tol: Coord, cache: &SheetCache) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, &|_| true, &cache.diff_pairs)
+}
+
 /// [`pick_sheet`] among the items `allow` lets through (the Selection Filter), without copying the sheet.
 pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, allow, &Default::default())
+}
+
+/// [`pick_sheet_where`] with differential pair mark values already looked up in `cache`.
+pub fn pick_sheet_where_cached(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, cache: &SheetCache) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, allow, &cache.diff_pairs)
+}
+
+/// [`pick_sheet_where`] with differential pair mark values by item id.
+fn pick_sheet_where_with(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, values: &std::collections::HashMap<u64, String>) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
-        _ => 2,
+        sch::Kind::ParameterSet(_) => 2,
+        _ => 3,
     };
+    let boxed = |i: &sch::Item| sheet_item_box_cached(i, values);
     let hit = |i: &sch::Item| match &i.kind {
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
         sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         sch::Kind::Shape(sch::Shape::Polygon { filled: false, .. } | sch::Shape::Rect { filled: false, .. } | sch::Shape::RoundRect { filled: false, .. } | sch::Shape::Ellipse { filled: false, .. } | sch::Shape::Arc { .. }) | sch::Kind::CompileMask { .. } => {
-            let r = sheet_item_box(i);
+            let r = boxed(i);
             r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)
         }
-        _ => sheet_item_box(i).inflate(tol).contains(q),
+        _ => boxed(i).inflate(tol).contains(q),
     };
     sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
-}
-
-/// Where a wire's end meets a pin's or another wire's.
-pub(super) fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
-    let (mut joints, mut ends) = (std::collections::HashSet::new(), std::collections::HashSet::new());
-    for i in &sheet.items {
-        match &i.kind {
-            sch::Kind::Component(c) => joints.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot()))),
-            sch::Kind::Wire { points, .. } => joints.extend([points.first(), points.last()].into_iter().flatten().filter(|q| !ends.insert(**q))),
-            _ => {}
-        }
-    }
-    joints
 }
 
 /// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
@@ -343,11 +351,11 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
         let name = label_owner(c);
         if hit(&part_text::drawn_font(c, part_text::DESIGNATOR_TEXT, system), &d) {
             Some(format!("D:{name}"))
-        } else if let Some(v) = v.filter(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), v)) {
-            Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
+        } else if v.is_some_and(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), &v)) {
+            Some(format!("C:{name}"))
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(n, l)| hit(&coppercraft_model::params::shown_font(c, n, system), l)).map(|(n, _)| format!("P:{}|{}", i.id.0, n))
         }
     })
 }
@@ -392,27 +400,90 @@ pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Opt
 
 /// The box round `k`.
 pub fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
-    match k {
-        pcb::Kind::Track { a, b, width, .. } => coppercraft_model::geom::Rect::new(*a, *b).inflate(width / 2),
-        pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
-        pcb::Kind::Via(v) => coppercraft_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        pcb::Kind::Pad(p) => coppercraft_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, angle, .. } => shape::fill_ring(*a, *b, *angle).into_iter().collect(),
-        pcb::Kind::Text(t) => text_box(t),
-        pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-        pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
-        pcb::Kind::Dimension(d) => d.bbox(),
-    }
+    coppercraft_model::outline::kind_box(k, &text_box)
 }
 
-/// Whether `q` is inside the closed polygon `pts` (even-odd rule).
-pub fn inside(pts: &[Point], q: Point) -> bool {
-    let mut odd = false;
-    for (i, a) in pts.iter().enumerate() {
-        let b = pts[(i + 1) % pts.len()];
-        if (a.y > q.y) != (b.y > q.y) && (q.x as f64) < a.x as f64 + (q.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64 {
-            odd = !odd;
+pub use coppercraft_model::outline::contains as inside;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inside_ring(ring: &[Pos2], q: Pos2) -> bool {
+        let n = ring.len();
+        let mut odd = false;
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            if (a.y > q.y) != (b.y > q.y) && f64::from(q.x) < f64::from(a.x) + f64::from(q.y - a.y) * f64::from(b.x - a.x) / f64::from(b.y - a.y) {
+                odd = !odd;
+            }
+        }
+        odd
+    }
+
+    /// How far `q` lies outside `ring`, or zero when it is inside it.
+    fn outside(ring: &[Pos2], q: Pos2) -> f32 {
+        if !q.x.is_finite() || !q.y.is_finite() {
+            return f32::INFINITY;
+        }
+        if inside_ring(ring, q) {
+            return 0.0;
+        }
+        let mut best = f32::INFINITY;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 { 0.0 } else { (((q.x - a.x) * dx + (q.y - a.y) * dy) / len2).clamp(0.0, 1.0) };
+            best = best.min(q.distance(egui::pos2(a.x + dx * t, a.y + dy * t)));
+        }
+        best
+    }
+
+    #[test]
+    fn a_selected_outline_stays_near_itself() {
+        let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 0.5 };
+        let mm = |x: f64, y: f64| pt((x * 1e6) as Coord, (y * 1e6) as Coord);
+        let ring = |v: &[(f64, f64)]| v.iter().map(|&(x, y)| mm(x, y)).collect::<Vec<Point>>();
+        let star: Vec<Point> = (0..5).map(|i| Point::polar(Point::ZERO, 9_000_000, 90.0 + i as f64 * 144.0)).collect();
+        let cases = [
+            ("normal", ring(&[(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)])),
+            ("crossing", star),
+            ("repeated", ring(&[(-6.0, -6.0), (6.0, -6.0), (6.0, 6.0), (6.0, 6.0), (-6.0, 6.0)])),
+            ("doubling back", ring(&[(-7.0, -7.0), (1.0, -7.0), (1.0, 1.0), (1.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)])),
+        ];
+        let (stroke, fill) = (Stroke::new(1.5, Color32::WHITE), Color32::from_rgba_unmultiplied(0, 180, 255, 40));
+        // A rounded shape a few pixels wide, whose corner points fall together, keeps its fill.
+        let small: Vec<Pos2> = [(6.0, 6.0), (0.0, 6.0), (0.0, 0.0), (6.0, 0.0)].iter().enumerate().flat_map(|(k, &(x, y))| (0..=32).map(move |i| {
+            let a = (k as f32 * 90.0 + i as f32 * 90.0 / 32.0).to_radians();
+            egui::pos2(500.0 + x + 0.05 * a.cos(), 500.0 + y + 0.05 * a.sin())
+        })).collect();
+        assert!(convex_ring(&small).is_some_and(|r| r.len() >= 4 && r.len() < small.len()));
+        let tol = 5.0 * palette().outline(stroke.width);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));
+        for (name, ring) in cases {
+            let expected: Vec<Pos2> = ring.iter().map(|q| xf.p(*q)).collect();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                selected_outline(ui.painter(), &xf, Some(vec![ring.clone()]), None, stroke, fill);
+            });
+            out.textures_delta.clear();
+            if name == "normal" {
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == fill)), "a normal outline keeps its fill");
+            }
+            let mut worst = 0.0f32;
+            for prim in ctx.tessellate(out.shapes, 1.0) {
+                let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+                for t in m.indices.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                    let mid = |p: Pos2, q: Pos2| egui::pos2((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
+                    let centre = egui::pos2((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
+                    for q in [a, b, c, mid(a, b), mid(b, c), mid(c, a), centre] {
+                        worst = worst.max(outside(&expected, q));
+                    }
+                }
+            }
+            assert!(worst <= tol, "{name}: draws {worst} px from its outline (limit {tol})");
         }
     }
-    odd
 }

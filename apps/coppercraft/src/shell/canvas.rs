@@ -4,10 +4,17 @@ use super::*;
 
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.age_notice(ui.ctx());
         self.drop_old_layer_notice();
         if self.home.active {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(home_version_line()).size(12.5).color(solidcraft_theme::Tokens::get().file_dim));
+                ui.vertical(|ui| {
+                    let color = solidcraft_theme::Tokens::get().file_dim;
+                    ui.label(egui::RichText::new(home_version_line()).size(12.5).color(color));
+                    if let Some(built) = crate::version::built_line() {
+                        ui.label(egui::RichText::new(built).size(12.5).color(color));
+                    }
+                });
                 if !self.notice.is_empty() {
                     ui.separator();
                     ui.monospace(&self.notice);
@@ -16,36 +23,36 @@ impl Shell {
             return;
         }
         ui.horizontal(|ui| {
+            let pe = self.pe_status();
             let o = self.be_origin();
+            let mm = pe.map_or(self.units_mm, |p| p.0);
             match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {
-                Some(p) if self.units_mm => ui.monospace(format!("X:{:.3}mm Y:{:.3}mm", p.x * 0.0254, p.y * 0.0254)),
+                Some(p) if mm => ui.monospace(format!("X:{:.3}mm Y:{:.3}mm", p.x * 0.0254, p.y * 0.0254)),
                 Some(p) => ui.monospace(format!("X:{:.0}mil Y:{:.0}mil", p.x, p.y)),
                 None => ui.monospace("X:- Y:-"),
             };
             ui.separator();
-            ui.monospace(format!("Grid:{}", prefs::grid_label(if self.kind() == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() })));
+            let grid = pe.map_or_else(|| if self.kind() == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }, |p| p.1);
+            ui.monospace(format!("Grid:{}", prefs::grid_label(grid)));
             ui.separator();
-            ui.monospace(self.mode_name().or_else(|| self.sch_tool_name()).unwrap_or(self.tool.name()));
+            ui.monospace(pe.map_or_else(|| self.mode_name().or_else(|| self.sch_tool_name()).unwrap_or(self.tool.name()), |p| p.2));
             if let Some(mode) = self.route_mode_name() {
                 ui.separator();
                 ui.monospace(format!("Mode: {mode} (Shift+R)"));
                 ui.separator();
                 ui.monospace(format!("Corner: {} (Shift+Space, Space)", self.route_posture()));
             }
-            if self.kind() == DocKind::Pcb
-                && !self.dr_is(self.active)
-                && !self.st_is(self.active)
-                && !self.bom_is(self.active)
-            {
-                if let Some(rats) = self.rats.lines() {
-                    ui.separator();
-                    ui.monospace(format!("Unrouted: {}", rats.len()));
-                }
+            let board_view = self.kind() == DocKind::Pcb && !self.dr_is(self.active) && !self.st_is(self.active) && !self.bom_is(self.active);
+            if board_view && let Some(rats) = self.rats.lines() {
+                ui.separator();
+                ui.monospace(format!("Unrouted: {}", rats.len()));
+            }
+            if self.kind() == DocKind::Pcb {
                 self.stale_pours_label(ui);
-                if self.pn.show.single {
-                    ui.separator();
-                    ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
-                }
+            }
+            if board_view && self.pn.show.single {
+                ui.separator();
+                ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net
@@ -77,6 +84,7 @@ impl Shell {
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
+        self.fp_own_layer();
         self.glide_keep(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);
@@ -120,6 +128,8 @@ impl Shell {
                     {
                         let _t = stages::time("view");
                         self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
+                        let nets = self.cross.netlist.as_ref().filter(|(edits, _)| *edits == self.session.edits).map(|(_, nets)| nets);
+                        self.sheet_cache.update_diff_pairs(self.session.edits, project, si, nets);
                     }
                     view::load_pictures(p.ctx(), &project.images);
                     let timed = stages::time("drawing");
@@ -145,19 +155,22 @@ impl Shell {
                         let (shown, moving) = glide::view(&mut self.glide, board, time, &self.pn);
                         let key = board_key(glide::mark(self.flats.mark(self.session.edits), &moving), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                         let timed = stages::time("view");
-                        let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                        // The layers it will hide, so that the ratsnest is worked out for those.
+                        let current = (self.layer_views.board == Some(board.id.0)).then_some(&self.layers[..]);
+                        let off = super::pickable::undrawn_at_open(&self.layer_views, current, board, self.layers.get(self.active_layer), &self.pn.show);
+                        let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some((&mut self.rats, &off[..])), ui.ctx(), key, board, &shown);
                         drop(timed);
                         if ready.is_none() {
                             return board_open::notice(ui, rect, &board.name);
                         }
                         if ready == Some(true) {
-                            let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
+                            self.layer_views.note(&self.layers);
                             if sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count()) {
                                 // Panels already drawn this frame named the layers as they were.
                                 ui.ctx().request_repaint();
                             }
                             recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
-                            self.layer_views.open(&mut self.layers, left, board);
+                            self.layer_views.open(&mut self.layers, board);
                         }
                         let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                         // A net under the pointer while one is being picked only dims the others, so they can still be found.
@@ -176,6 +189,7 @@ impl Shell {
                         }
                         if self.pn.show.rats {
                             let _t = stages::time("ratsnest");
+                            self.rats.hide(&super::pickable::undrawn(&self.layers, self.active_layer, &self.pn.show));
                             viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(bi)).map(|b| &**b)));
                         }
                         if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
@@ -213,6 +227,7 @@ impl Shell {
         self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
+        self.draw_frame_times(&p, free.unwrap_or(rect));
     }
 }
 
@@ -263,5 +278,52 @@ pub(super) fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: C
         let s = doc.to_screen(rect, pos2(0.0, y));
         p.hline(rect.x_range(), s.y, Stroke::new(1.0, color));
         y += step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(s: &mut Shell, ctx: &egui::Context) -> Vec<String> {
+        crate::shell::popout::fake::pass(ctx, vec![], |ui| s.status_bar(ui)).0.into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn the_status_bar_shows_a_part_tools_own_name() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        let words = shown(&mut s, &ctx);
+        assert!(words.iter().any(|t| t == "SMD Pad"), "{words:?}");
+        assert!(!words.iter().any(|t| t == "Select"), "{words:?}");
+    }
+
+    #[test]
+    fn the_status_bar_shows_the_grid_the_part_editor_snaps_to() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        let words = shown(&mut s, &ctx);
+        assert!(words.iter().any(|t| t == "Grid:0.05mm"), "{words:?}");
+        s.dispatch("app.new.library.schematic_library");
+        let words = shown(&mut s, &ctx);
+        assert!(words.iter().any(|t| t == "Grid:50mil"), "{words:?}");
+    }
+
+    #[test]
+    fn the_status_bar_uses_the_part_fields_own_unit() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.units_mm = false;
+        s.dispatch("app.new.library.pcb_library");
+        s.cursor_mils = Some(egui::pos2(100.0, 50.0));
+        let words = shown(&mut s, &ctx);
+        assert!(words.iter().any(|t| t == "X:2.540mm Y:1.270mm"), "{words:?}");
+        s.dispatch("app.new.library.schematic_library");
+        s.cursor_mils = Some(egui::pos2(100.0, 50.0));
+        let words = shown(&mut s, &ctx);
+        assert!(words.iter().any(|t| t == "X:100mil Y:50mil"), "{words:?}");
     }
 }

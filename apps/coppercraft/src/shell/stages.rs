@@ -18,12 +18,23 @@ pub fn time(name: &'static str) -> Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         let Some((name, began)) = self.0 else { return };
-        let ms = began.elapsed().as_secs_f64() * 1000.0;
+        add(name, began.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+/// Count `ms` measured some other way to stage `name`.
+pub fn add(name: &'static str, ms: f64) {
+    if ON.get() {
         SUMS.with_borrow_mut(|sums| match sums.iter_mut().find(|s| s.0 == name) {
             Some(s) => s.1 += ms,
             None => sums.push((name, ms)),
         });
     }
+}
+
+/// Whether a timing run counts.
+pub fn on() -> bool {
+    ON.get()
 }
 
 /// Count from here.

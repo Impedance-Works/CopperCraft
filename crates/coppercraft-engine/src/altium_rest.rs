@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// A line for everything that differs from `a` to `b` and that no line of `said` is about.
 pub fn rest(a: &Project, b: &Project, said: &[Change]) -> Vec<Change> {
     let mut out = Rest { said: said.iter().filter_map(|c| c.id).collect(), docs: said.iter().map(|c| (c.doc, c.object)).collect(), out: vec![] };
-    let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, ..p.clone() };
+    let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, net_names: vec![], ..p.clone() };
     out.fields("project", None, "the project", &fields(&bare(a)), &fields(&bare(b)));
     out.objects("project", None, &a.models, &b.models, |m| (m.id, "model", format!("3D model {}", m.name)), |x, y| x == y);
     for (x, y) in both(&a.sheets, &b.sheets, |s| s.id) {
@@ -49,6 +49,7 @@ fn words(field: &str) -> String {
         "impedance" => "impedance profiles",
         "keepout_kinds" => "what keepouts keep out",
         "layer_pairs" => "mechanical layer pairs",
+        "mechanical_names" => "mechanical layer names",
         "not_held" => "what the import could not hold",
         "options" => "board options",
         "params" => "parameters",
@@ -130,11 +131,7 @@ impl Rest {
             k => format!("{} on {}", sch_object(k).replace('_', " "), b.name),
         };
         self.objects("sheet", Some(b.id), &a.items, &b.items, |i| (i.id, sch_object(&i.kind), name(i)), |x, y| x.style == y.style && x.kind == y.kind);
-        let order = |s: &Sheet, other: &Sheet| {
-            let there: HashSet<Id> = other.items.iter().map(|i| i.id).collect();
-            s.items.iter().map(|i| i.id).filter(|i| there.contains(i)).collect::<Vec<_>>()
-        };
-        if order(a, b) != order(b, a) {
+        if crate::altium_order::restacked(a, b) {
             self.push("sheet", Some(b.id), "settings", None, format!("drawing order of sheet {} changed", b.name));
         }
     }
@@ -149,7 +146,7 @@ impl Rest {
             b.unions.sort_by_key(|x| x.id);
             b.tunings.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
-            b.keepout_kinds.sort_by_key(|x| x.id);
+            b.keepout_kinds.sort_by_key(|x| (x.id, x.owner));
             b.own_settings.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
@@ -241,6 +238,7 @@ mod tests {
             file: "C.PcbDoc".into(),
             stack,
             stackup: Some(pcb::ChosenStackup { id: "x".into(), ..Default::default() }),
+            mechanical_names: [(1, "Assembly".into())].into(),
             outline: vec![pcb::Edge::Line { a: pt(0, 0), b: pt(1, 0) }],
             cutouts: vec![vec![pcb::Edge::Line { a: pt(0, 0), b: pt(1, 0) }]],
             nets: one(json!({"name": "N"})),
@@ -260,8 +258,9 @@ mod tests {
             copied: Default::default(),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             tunings: vec![Tuning { id: Id(33), origin: None, settings: Default::default(), lanes: vec![] }],
+            silk_over_mask: true,
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
-            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
+            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via], owner: pcb::KeepOutOwner::Board }],
             own_settings: vec![pcb::OwnSettings { id: Id(20) }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
@@ -276,13 +275,15 @@ mod tests {
 
     #[test]
     fn every_field_of_a_sheet_is_told_of() {
-        let base = Sheet { id: Id(1), name: "S".into(), items: vec![wire(20).into(), wire(21).into()], display_unit: Some(4), ..Default::default() };
+        // An order is told of where it shows.
+        let fill = |id| sch::Item { kind: sch::Kind::Shape(sch::Shape::Rect { a: pt(0, 0), b: pt(9, 9), width: 1, filled: true }), ..wire(id) };
+        let base = Sheet { id: Id(1), name: "S".into(), items: vec![fill(20).into(), fill(21).into()], display_unit: Some(4), ..Default::default() };
         let full = Sheet {
             id: Id(1),
             name: "T".into(),
             file: "T.SchDoc".into(),
             size: Point { x: 1, y: 1 },
-            items: vec![wire(21).into(), wire(20).into()],
+            items: vec![fill(21).into(), fill(20).into()],
             params: param(),
             template: "A".into(),
             system_font: sch::Font { size: 5, face: Default::default() },
@@ -330,11 +331,14 @@ mod tests {
             variants: vec![StoredVariant { name: "V".into(), ..Default::default() }],
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
+            // Never made here: an import works them out from the names on its sheets and board.
+            net_names: vec![Default::default()],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These nine are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
             logo_missing: false,
+            unowned_kinds: vec![],
             images: Default::default(),
             change_orders: Default::default(),
             templates: Default::default(),
@@ -346,6 +350,6 @@ mod tests {
             kicad: Some(Default::default()),
             font: pcb::TextFont::StrokeAltium,
         };
-        assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium"], |p| p), [""; 0]);
+        assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium", "net_names"], |p| p), [""; 0]);
     }
 }

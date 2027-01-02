@@ -6,6 +6,7 @@ use super::tables::{kind_layer, kind_name};
 use super::{Shell, len_number, view};
 use crate::shell::keys::humanize;
 use crate::shell::rules_editor::kinds;
+use crate::shell::sheet_marks::capital;
 use crate::view::Owner;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
@@ -33,7 +34,7 @@ pub(in crate::shell) struct Found {
     pub warning: bool,
     /// Why it was waived, if it was.
     pub waived: Option<String>,
-    /// `kind`, `items` and `message` as pcb.drc gave them: what pcb.drc.waive takes.
+    /// `kind`, `items` and `message` as pcb.drc gave them: what pcb.drc.waive takes, or a list of them.
     pub raw: Value,
 }
 
@@ -60,15 +61,27 @@ impl Checked {
         self.classes.values().sum()
     }
 
-    /// Violation `i` was waived for `reason`, at edit `edits`.
-    pub(super) fn waive(&mut self, i: usize, reason: &str, edits: u64) {
-        let f = Found { waived: Some(reason.into()), ..self.found.remove(i) };
-        if let Some(n) = self.classes.get_mut(&f.class) {
-            *n = n.saturating_sub(1);
+    /// Violations `ids` were waived for `reason`, at edit `edits`, as one change to the list.
+    pub(super) fn waive_many(&mut self, ids: &[usize], reason: &str, edits: u64) {
+        let mut idx: Vec<usize> = ids.iter().copied().filter(|&i| i < self.found.len()).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        if idx.is_empty() {
+            return;
         }
+        let mut waived = vec![];
+        for i in idx.into_iter().rev() {
+            let f = Found { waived: Some(reason.into()), ..self.found.remove(i) };
+            if let Some(n) = self.classes.get_mut(&f.class) {
+                *n = n.saturating_sub(1);
+            }
+            waived.push(f);
+        }
+        waived.reverse();
         self.classes.retain(|_, n| *n > 0);
-        self.found.push(f);
-        (self.waived, self.edits, self.serial) = (self.waived + 1, edits, self.serial + 1);
+        self.waived += waived.len();
+        self.found.extend(waived);
+        (self.edits, self.serial) = (edits, self.serial + 1);
     }
 }
 
@@ -138,7 +151,7 @@ struct Rules {
 
 impl Rules {
     fn of(b: &pcb::Board) -> Self {
-        let class = RuleKind::ALL.iter().filter_map(|k| Some((json!(coppercraft_drc::violation_kind(k)?).as_str()?.to_string(), class_name(k)))).collect();
+        let class = RuleKind::ALL.iter().filter_map(|k| Some((json!(coppercraft_drc::violation_kind(k)?).as_str()?.to_string(), kinds::label(k)))).collect();
         let mut names: HashMap<String, Vec<String>> = HashMap::new();
         for r in coppercraft_drc::effective_rules(b) {
             names.entry(kinds::label(&r.kind()).into()).or_default().push(format!("{} ({})", r.kind(), r.name()));
@@ -150,8 +163,8 @@ impl Rules {
 
     fn class(&self, kind: &str) -> String {
         match (kind, self.class.get(kind)) {
-            ("pour_out_of_date", _) => class_name(&RuleKind::ModifiedPolygon).into(),
-            ("no_net", _) => class_name(&RuleKind::UnRoutedNet).into(),
+            ("pour_out_of_date", _) => kinds::label(&RuleKind::ModifiedPolygon).into(),
+            ("no_net", _) => kinds::label(&RuleKind::UnRoutedNet).into(),
             (_, Some(name)) => (*name).into(),
             _ => humanize(kind),
         }
@@ -165,10 +178,6 @@ impl Rules {
         let rule = name.split_once(" (").map(|(_, n)| n.trim_end_matches(')').to_string());
         (rule, value.trim(), tail)
     }
-}
-
-fn class_name(k: &RuleKind) -> &'static str {
-    RuleKind::ALL.iter().find(|x| *x == k).map_or("Other", |k| kinds::label(k))
 }
 
 /// The first length a message gives as `0.090 mm`; an object's place is written `0.09mm`.
@@ -226,11 +235,6 @@ impl<'a> Objects<'a> {
             None => (c.designator.clone(), None, Some(if c.bottom() { pcb::Layer::Copper(self.b.stack.copper_count().max(2) as u8 - 1) } else { pcb::Layer::Copper(0) })),
         })
     }
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Every violation of a `pcb.drc` result of `b`, the waived ones last.

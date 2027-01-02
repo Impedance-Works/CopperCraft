@@ -37,7 +37,7 @@ fn tuned() -> (Session, u64, u64) {
 }
 
 /// A pair 0.4 mm apart on a slope, tuned together to 26 mm.
-fn tuned_pair() -> (Session, u64) {
+pub fn tuned_pair() -> (Session, u64) {
     let mut s = session();
     let at = |x: f64, y: f64| (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y);
     let mut first = 0;
@@ -257,7 +257,8 @@ fn broke(s: &mut Session, was: &Board, result: &Value) {
 fn a_pattern_moved_whole_stays_one() {
     let (mut s, _, id) = tuned();
     let was = board(&s).tunings[0].lanes[0].base[0].a;
-    let items = all(&s);
+    // With the pads it joins: its tracks alone only slide along their track.
+    let items: Vec<Sel> = board(&s).items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect();
     let r = s.run("edit.move", json!({"items": items, "dx": 0, "dy": "2mm"})).unwrap();
     assert!(r["tuning_patterns"].is_null(), "{r}");
     assert_eq!(board(&s).tunings[0].lanes[0].base[0].a.y, was.y + 2 * MM);

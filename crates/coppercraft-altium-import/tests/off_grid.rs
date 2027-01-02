@@ -24,7 +24,7 @@ fn place(name: &str) -> [i32; 2] {
 
 fn part(id: usize, designator: String) -> Item {
     let [x, y] = place(&designator);
-    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator, part: 1, part_count: 1, placement: Placement { at: pt(units_to_nm(x), units_to_nm(y)), ..Default::default() }, symbol: Default::default(), lib_ref: "TP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.symbol.pins.push(pin);
     Item { id: Id(id as u64), origin: None, kind: Kind::Component(c), style: Default::default() }
@@ -93,8 +93,8 @@ fn a_wire_drawn_to_a_pin_off_the_grid_ends_on_the_pin() {
         }
         p.sheets.push(s.into());
     }
-    let dir = std::env::temp_dir().join(format!("coppercraft-off-grid-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     export_new(&p, &dir).unwrap();
     for file in ["Top.SchDoc", "New.SchDoc"] {
@@ -127,7 +127,6 @@ fn a_wire_drawn_to_a_pin_off_the_grid_ends_on_the_pin() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
     let back = coppercraft_altium_import::import(&prj).unwrap().project;
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(nets(&edited).len(), 2 * PAIRS as usize);
     assert_eq!(nets(&back), nets(&edited));

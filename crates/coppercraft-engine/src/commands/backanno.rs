@@ -5,6 +5,7 @@
 use super::eco::{Change, Gate, Kind};
 use super::{board_mut, edit_sch_parts};
 use super::design::pin_ref;
+use super::via_net::and_list;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_connect::channel_names::{is_channel_name, without_channel};
 use coppercraft_model::{pcb, sch};
@@ -130,10 +131,11 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         Ok(json!({"component": a.component, "schematic": want, "unique_id": uid}))
     });
 
-/// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
-/// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
-/// Parts of a repeated sheet go by their channel's name on both sides. A sheet that is used once
-/// again has plain names, so a board part left from one of its channels (R1.2) is no new name for R1.
+/// Designators renamed on the board: each board part paired with its schematic part (by link,
+/// else by designator, else by footprint and pad nets), as (schematic, board), including swaps and
+/// chains. Parts of a repeated sheet go by their channel's name on both sides. A sheet that is
+/// used once again has plain names, so a board part left from one of its channels (R1.2) is no new
+/// name for R1.
 pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
     let mut sch_parts: Vec<sch::Component> = vec![];
     let design = coppercraft_connect::channels::parts(&s.project);
@@ -143,27 +145,60 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         }
     }
     let netlist = coppercraft_connect::netlist(&s.project);
+    let keys = coppercraft_connect::channels::part_keys(&design);
     let channels = design.drawn_names();
-    let on_board = |d: &str| b.components.iter().any(|c| c.designator == d);
-    let mut free: Vec<&sch::Component> = sch_parts.iter().filter(|c| !on_board(&c.designator)).collect();
-    let mut renames: Vec<(String, String)> = vec![];
-    for c in b.components.iter().filter(|c| !sch_parts.iter().any(|p| p.designator == c.designator)) {
+    let mut paired: Vec<Option<usize>> = vec![None; b.components.len()];
+    let mut taken = vec![false; sch_parts.len()];
+    for (k, c) in b.components.iter().enumerate() {
+        if c.unique_id.is_empty() {
+            continue;
+        }
+        if let Some(i) = (0..sch_parts.len()).find(|&i| !taken[i] && sch_parts[i].unique_id == c.unique_id) {
+            paired[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    for (k, c) in b.components.iter().enumerate() {
+        if paired[k].is_some() || c.part.is_empty() {
+            continue;
+        }
+        if let Some(i) = (0..sch_parts.len()).find(|&i| !taken[i] && keys.get(&sch_parts[i].designator) == Some(&c.part)) {
+            paired[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    for (k, c) in b.components.iter().enumerate() {
+        if paired[k].is_some() {
+            continue;
+        }
+        if let Some(i) = (0..sch_parts.len()).find(|&i| !taken[i] && sch_parts[i].designator == c.designator) {
+            paired[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    for (k, c) in b.components.iter().enumerate() {
+        if paired[k].is_some() || sch_parts.iter().any(|p| p.designator == c.designator) {
+            continue;
+        }
         let nets = pad_nets(b, c);
         let same_nets = |p: &sch::Component| nets.iter().all(|(pad, n)| n.is_none() || netlist.net_of(&p.designator, pad) == n.as_deref());
-        let linked = free.iter().position(|p| !c.unique_id.is_empty() && p.unique_id == c.unique_id);
-        let found = linked.or_else(|| free.iter().position(|p| p.footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(p)));
-        if let Some(k) = found {
-            let from = free.remove(k).designator.clone();
-            let left_over = coppercraft_connect::channels::linked_item(&c.unique_id).is_some() && !channels.contains_key(&from);
-            let to = match &c.designator {
-                d if left_over && is_channel_name(&s.project, &from, d) => &from,
-                d if left_over => without_channel(&s.project, d),
-                d => d,
-            };
-            if to != from {
-                let to = to.to_string();
-                renames.push((from, to));
-            }
+        if let Some(i) = (0..sch_parts.len()).find(|&i| !taken[i] && sch_parts[i].footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(&sch_parts[i])) {
+            paired[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    let mut renames: Vec<(String, String)> = vec![];
+    for (c, i) in b.components.iter().zip(&paired) {
+        let Some(i) = *i else { continue };
+        let from = &sch_parts[i].designator;
+        let left_over = coppercraft_connect::channels::linked_item(&c.unique_id).is_some() && !channels.contains_key(from);
+        let to = match &c.designator {
+            d if left_over && is_channel_name(&s.project, from, d) => from.as_str(),
+            d if left_over => without_channel(&s.project, d),
+            d => d.as_str(),
+        };
+        if to != from {
+            renames.push((from.clone(), to.to_string()));
         }
     }
     renames
@@ -310,7 +345,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
                 Some((other, _, _)) => {
                     to.insert(other.clone(), pad.clone());
                 }
-                None => warnings.push(format!("{}.{pad} is on {} on the board but {} in the schematic, and no pin of {} swaps with it: run Update PCB to bring the board in line", c.designator, n.as_deref().unwrap_or("no net"), off.iter().find(|o| o.0 == *pad).and_then(|o| o.2.as_deref()).unwrap_or("no net"), c.designator)),
+                None => warnings.push(format!("{} is on {} on the board but {} in the schematic, and no pin of {} swaps with it: run Update PCB to bring the board in line", coppercraft_drc::names::pad_name(&c.designator, pad), n.as_deref().unwrap_or("no net"), off.iter().find(|o| o.0 == *pad).and_then(|o| o.2.as_deref()).unwrap_or("no net"), c.designator)),
             }
         }
         // Only whole swaps (every moved pin lands somewhere and is replaced).
@@ -343,9 +378,9 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
         let mut to = to.clone();
         for ring in rings(&to) {
             let pins: Vec<String> = ring.iter().map(|p| format!("{drawn}.{p}")).collect();
-            let object = spoken(&pins);
+            let object = and_list(&pins);
             if gate.may(Kind::SwapPins, &object) {
-                let names = spoken(&ring.iter().map(|p| name(p)).collect::<Vec<_>>());
+                let names = and_list(&ring.iter().map(|p| name(p)).collect::<Vec<_>>());
                 add(gate, "Swap Pins", &names, Change::new(Kind::SwapPins, object, None, Some(names.clone())));
             } else {
                 to.retain(|p, _| !ring.contains(p));
@@ -383,14 +418,6 @@ fn rings(to: &BTreeMap<String, String>) -> Vec<Vec<String>> {
         out.push(ring);
     }
     out
-}
-
-/// "A, B and C".
-fn spoken(all: &[String]) -> String {
-    match all.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => all.concat(),
-    }
 }
 
 #[cfg(test)]
@@ -479,5 +506,54 @@ mod tests {
         assert_eq!(pad("R1", "1"), pad("R7", "1"));
         // And again is a no-op.
         assert_eq!(s.run("sch.update_from_pcb", json!({})).unwrap()["changes"], json!([]));
+    }
+
+    fn crossed_session() -> Session {
+        let mut s = crate::session_with(Project::new("t"));
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (d, x) in [("R1", 1000), ("R2", 2000)] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();
+        }
+        for (t, x) in [("A", 800), ("B", 1200), ("B", 1800), ("A", 2200)] {
+            s.run("sch.place.net_label", json!({"sheet": 0, "at": [format!("{x}mil"), "1000mil"], "text": t})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s
+    }
+
+    fn swap_board_names(s: &mut Session) {
+        for c in &mut s.project.boards[0].components {
+            c.designator = if c.designator == "R1" { "R2".into() } else { "R1".into() };
+        }
+    }
+
+    #[test]
+    fn a_linked_designator_swap_goes_back_and_is_not_read_as_a_pin_swap() {
+        let mut s = session();
+        let r1 = sch_part(&s, "R1").unwrap().unique_id;
+        let r2 = sch_part(&s, "R2").unwrap().unique_id;
+        swap_board_names(&mut s);
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        let changes = r["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2, "{r}");
+        assert!(changes.iter().all(|c| c["action"] == "Change Designator"), "{r}");
+        let details: Vec<&str> = changes.iter().map(|c| c["detail"].as_str().unwrap()).collect();
+        assert!(details.contains(&"R1 to R2") && details.contains(&"R2 to R1"), "{r}");
+        assert_eq!((sch_part(&s, "R2").unwrap().unique_id, sch_part(&s, "R1").unwrap().unique_id), (r1, r2));
+        let n = coppercraft_connect::netlist(&s.project);
+        assert_eq!((n.net_of("R2", "1"), n.net_of("R1", "2")), (Some("A"), Some("B")));
+        assert_eq!(s.run("sch.update_from_pcb", json!({})).unwrap()["changes"], json!([]));
+        // Pads whose nets read as the other part's pins on the swapped designators are still no pin swap.
+        let mut c = crossed_session();
+        let symbols = ["R1", "R2"].map(|d| sch_part(&c, d).unwrap().symbol);
+        swap_board_names(&mut c);
+        let r = c.run("sch.update_from_pcb", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert!(r["changes"].as_array().unwrap().iter().all(|c| c["action"] == "Change Designator"), "{r}");
+        assert_eq!(["R1", "R2"].map(|d| sch_part(&c, d).unwrap().symbol), symbols);
+        let n = coppercraft_connect::netlist(&c.project);
+        assert_eq!((n.net_of("R2", "1"), n.net_of("R2", "2"), n.net_of("R1", "1"), n.net_of("R1", "2")), (Some("A"), Some("B"), Some("B"), Some("A")));
     }
 }

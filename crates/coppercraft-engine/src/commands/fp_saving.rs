@@ -97,8 +97,70 @@ fn shape(s: PadShape) -> String {
     }
 }
 
+/// One difference in a pad: what changed, the value it had (None when there was none) and the
+/// value it has now.
+type PadChange = (&'static str, Option<String>, String);
+
+/// The shape and size on a bottom side or inner copper layers, against the same side before.
+fn stack_changes(out: &mut Vec<PadChange>, bottom: bool, x: Option<(PadShape, Point)>, y: Option<(PadShape, Point)>) {
+    let names = if bottom { ("bottom shape", "bottom size", "bottom corner radius") } else { ("inner layers shape", "inner layers size", "inner layers corner radius") };
+    let mut add = |what, (was, now)| out.push((what, was, now));
+    match (x, y) {
+        (Some((sa, za)), Some((sb, zb))) => {
+            if sa != sb {
+                match (sa, sb) {
+                    (PadShape::RoundRect(p), PadShape::RoundRect(q)) => add(names.2, (Some(format!("{p}%")), format!("{q}%"))),
+                    _ => add(names.0, (Some(shape(sa)), shape(sb))),
+                }
+            }
+            if za != zb {
+                let (was, now) = size(za, zb);
+                add(names.1, (Some(was), now));
+            }
+        }
+        (None, Some((sb, zb))) => {
+            add(names.0, (Some("none".into()), shape(sb)));
+            add(names.1, (Some("none".into()), size(zb, zb).1));
+        }
+        (Some((sa, za)), None) => {
+            add(names.0, (Some(shape(sa)), "none".into()));
+            add(names.1, (Some(size(za, za).1), "none".into()));
+        }
+        (None, None) => {}
+    }
+}
+
+/// The hole and its plating, against the same hole before.
+fn hole_changes(out: &mut Vec<PadChange>, a: &Option<Hole>, b: &Option<Hole>) {
+    let mut add = |what, (was, now)| out.push((what, was, now));
+    let plated = |on: bool| if on { "plated".to_string() } else { "not plated".to_string() };
+    match (a, b) {
+        (Some(h), Some(k)) => {
+            if h.diameter != k.diameter { add("hole diameter", length(h.diameter, k.diameter)) }
+            match (h.slot, k.slot) {
+                (Some(x), Some(y)) if x != y => add("slot length", length(x, y)),
+                (None, Some(y)) => add("slot length", (Some("round".into()), length(y, y).1)),
+                (Some(x), None) => add("slot length", (Some(length(x, x).1), "round".into())),
+                _ => {}
+            }
+            if h.plated != k.plated { add("plating", (Some(plated(h.plated)), plated(k.plated))) }
+        }
+        (None, Some(k)) => {
+            add("hole diameter", (Some("none".into()), length(k.diameter, k.diameter).1));
+            if let Some(s) = k.slot { add("slot length", (Some("round".into()), length(s, s).1)) }
+            if !k.plated { add("plating", (Some("none".into()), "not plated".into())) }
+        }
+        (Some(h), None) => {
+            add("hole diameter", (Some(length(h.diameter, h.diameter).1), "none".into()));
+            if let Some(s) = h.slot { add("slot length", (Some(length(s, s).1), "none".into())) }
+            if !h.plated { add("plating", (Some("not plated".into()), "none".into())) }
+        }
+        (None, None) => {}
+    }
+}
+
 /// How pad `b` differs from `a`, the same pad as saved: (what, was, now).
-fn pad_changes(a: &Pad, b: &Pad) -> Vec<(&'static str, Option<String>, String)> {
+pub(super) fn pad_changes(a: &Pad, b: &Pad) -> Vec<PadChange> {
     let mut out = vec![];
     let (long, short) = (|p: Point| p.x.max(p.y), |p: Point| p.x.min(p.y));
     let square = |p: Point| p.x == p.y;
@@ -114,21 +176,31 @@ fn pad_changes(a: &Pad, b: &Pad) -> Vec<(&'static str, Option<String>, String)> 
             if short(a.size) != short(b.size) { add("width", length(short(a.size), short(b.size))) }
         }
     }
-    if a.shape != b.shape { add("shape", (Some(shape(a.shape)), shape(b.shape))) }
+    if a.shape != b.shape {
+        match (a.shape, b.shape) {
+            (PadShape::RoundRect(x), PadShape::RoundRect(y)) => add("corner radius", (Some(format!("{x}%")), format!("{y}%"))),
+            _ => add("shape", (Some(shape(a.shape)), shape(b.shape))),
+        }
+    }
     if a.angle != b.angle { add("angle", (Some(format!("{}°", a.angle)), format!("{}°", b.angle))) }
     if a.at != b.at { add("position", (None, moved(Point { x: b.at.x - a.at.x, y: b.at.y - a.at.y }))) }
-    match (&a.hole, &b.hole) {
-        (Some(h), Some(k)) => {
-            if h.diameter != k.diameter { add("hole", length(h.diameter, k.diameter)) }
-            let long = |h: &Hole| h.slot.unwrap_or(h.diameter);
-            if h.slot != k.slot && long(h) != long(k) { add("slot length", length(long(h), long(k))) }
-            if h.plated != k.plated { add("hole", (None, if k.plated { "now plated" } else { "no longer plated" }.into())) }
-        }
-        (None, Some(k)) => add("hole", (None, format!("{} mm added", both(k.diameter, 0).0))),
-        (Some(_), None) => add("hole", (None, "removed".into())),
-        (None, None) => {}
+    stack_changes(&mut out, true, a.bottom, b.bottom);
+    stack_changes(&mut out, false, a.mid, b.mid);
+    let mut add = |what, (was, now)| out.push((what, was, now));
+    if a.layer != b.layer { add("layer", (Some(a.layer.title(2)), b.layer.title(2))) }
+    // None: the board's rule decides.
+    let own = |v: Option<Coord>, other: Option<Coord>| v.map_or("by the rule".to_string(), |v| format!("{} mm", both(v, other.unwrap_or(v)).0));
+    for (what, x, y) in [("solder mask expansion", a.expansion.mask, b.expansion.mask), ("paste expansion", a.expansion.paste, b.expansion.paste)] {
+        if x != y { add(what, (Some(own(x, y)), own(y, x))) }
     }
-    if (a.layer, a.bottom, a.mid, a.expansion) != (b.layer, b.bottom, b.mid, b.expansion) { add("layers, mask or paste", (None, "changed".into())) }
+    for (name, x, y) in [("top", a.expansion.tented.top, b.expansion.tented.top), ("bottom", a.expansion.tented.bottom, b.expansion.tented.bottom)] {
+        if x != y {
+            let word = |on: bool| if on { "covered".to_string() } else { "open".to_string() };
+            let what = if name == "top" { "top solder mask" } else { "bottom solder mask" };
+            add(what, (Some(word(x)), word(y)));
+        }
+    }
+    hole_changes(&mut out, &a.hole, &b.hole);
     out
 }
 
@@ -177,11 +249,8 @@ fn courtyard(f: &Footprint) -> Option<Point> {
     (!r.is_empty()).then(|| Point { x: r.width(), y: r.height() })
 }
 
-/// What of a pad changed, from what, and to what.
-type PadChange = (&'static str, Option<String>, String);
-
 /// What is different about `new`, in the words of a change list: pads first, alike changes together.
-pub fn changes(old: &Footprint, new: &Footprint) -> Vec<Change> {
+fn changes(old: &Footprint, new: &Footprint) -> Vec<Change> {
     let mut found: Vec<(PadChange, Vec<&str>)> = vec![];
     let mut add = |name, change| match found.iter_mut().find(|(c, _)| *c == change) {
         Some((_, names)) => names.push(name),

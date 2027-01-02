@@ -109,6 +109,24 @@ impl Path<'_> {
         }
     }
 
+    /// Where this straight track crosses another between both their ends.
+    fn crossing(&self, other: &Path) -> Option<Point> {
+        let pcb::Kind::Track { a, b, .. } = self.kind else { return None };
+        let pcb::Kind::Track { a: c, b: d, .. } = other.kind else { return None };
+        let (r, s, q) = (*b - *a, *d - *c, *c - *a);
+        let den = r.cross(s);
+        if den == 0 {
+            return None;
+        }
+        let (t, u) = (q.cross(s) as f64 / den as f64, q.cross(r) as f64 / den as f64);
+        if !(0.0..1.0).contains(&t) || !(0.0..1.0).contains(&u) {
+            return None;
+        }
+        let p = pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord);
+        let interior = |path: &Path| path.along(p).is_some_and(|(t, _)| (MEET..path.len - MEET).contains(&t));
+        (interior(self) && interior(other)).then_some(p)
+    }
+
     /// Where a straight path leaves the circle around `c`, once: its other end is inside.
     fn leaves(&self, c: Point, radius: f64) -> Option<Point> {
         let pcb::Kind::Track { a, b, .. } = self.kind else { return None };
@@ -215,6 +233,8 @@ struct Step {
     layer: Option<usize>,
     width: f64,
     len: f64,
+    /// For a layer change, the two copper positions the barrel joins.
+    through: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -276,7 +296,35 @@ impl<'a> Net<'a> {
             let pcb::Kind::Pad(p) = &i.kind else { continue };
             n.pad(p, place, copper, &heights, &mut index);
         }
+        n.crossings();
         n
+    }
+
+    /// A node where two straight tracks cross between their ends. Neither track's end lands there,
+    /// so the paths are only joined at the crossing this adds.
+    fn crossings(&mut self) {
+        let mut order: Vec<usize> = (0..self.paths.len()).collect();
+        order.sort_by_key(|&k| self.paths[k].bbox().min.x);
+        let mut seen: HashSet<(usize, Point)> = HashSet::new();
+        let mut pts = vec![];
+        for (n, &i) in order.iter().enumerate() {
+            let layer = self.nodes[self.paths[i].ends.0].layer;
+            let right = self.paths[i].bbox().max.x;
+            for &j in &order[n + 1..] {
+                if self.paths[j].bbox().min.x > right {
+                    break;
+                }
+                if self.nodes[self.paths[j].ends.0].layer != layer {
+                    continue;
+                }
+                if let Some(at) = self.paths[i].crossing(&self.paths[j]) && seen.insert((layer, at)) {
+                    pts.push((at, layer, self.paths[i].half.min(self.paths[j].half)));
+                }
+            }
+        }
+        for (at, layer, reach) in pts {
+            self.nodes.push(Node { at, layer, reach });
+        }
     }
 
     /// A pad, with everything that ends on it joined straight to its centre.
@@ -418,8 +466,10 @@ impl<'a> Net<'a> {
             while best[k].1 != usize::MAX {
                 tree.push(k);
                 let (far, from, width) = best[k];
-                let layer = Some(self.nodes[k].layer).filter(|l| *l == self.nodes[from].layer);
-                way.push(Step { layer, width, len: far - best[from].0 });
+                let (here, was) = (self.nodes[k].layer, self.nodes[from].layer);
+                let layer = (here == was).then_some(here);
+                let through = (here != was).then_some((was, here));
+                way.push(Step { layer, width, len: far - best[from].0, through });
                 k = from;
             }
         }
@@ -428,7 +478,7 @@ impl<'a> Net<'a> {
 
     /// What counts as the net's length: every track and arc while they do not join all its pads.
     fn way(&self) -> Vec<Step> {
-        self.pad_to_pad().unwrap_or_else(|| self.paths.iter().map(|p| Step { layer: Some(self.nodes[p.ends.0].layer), width: p.half * 2.0, len: p.len }).collect())
+        self.pad_to_pad().unwrap_or_else(|| self.paths.iter().map(|p| Step { layer: Some(self.nodes[p.ends.0].layer), width: p.half * 2.0, len: p.len, through: None }).collect())
     }
 }
 
@@ -470,6 +520,13 @@ pub fn net_length(board: &Board, net: NetId) -> Coord {
     length_of(board, net).round() as Coord
 }
 
+/// [`net_length`] of each of `nets`, going over the board once for all of them.
+pub fn net_lengths(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Vec<Coord> {
+    let copper = Copper::of(board);
+    let items = NetItems::of(board);
+    nets.into_iter().map(|net| length_of_with(board, net, &copper, &items).round() as Coord).collect()
+}
+
 pub(crate) fn length_of(board: &Board, net: NetId) -> f64 {
     length_of_with(board, net, &Copper::of(board), &NetItems::of(board))
 }
@@ -482,43 +539,102 @@ pub(crate) fn length_of_with(board: &Board, net: NetId, copper: &Copper, items: 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Delay {
     pub ps: f64,
-    /// The length it takes that time over (nm): the net's, without the height of its vias.
+    /// The net's copper length (nm), without the height of its vias.
     pub routed: f64,
+    /// The time the routed copper takes (ps), without the vias.
+    pub copper_ps: f64,
 }
 
 impl Delay {
-    /// How far the signal gets in a picosecond, which turns time the net lacks into length.
+    /// How far the signal gets in a picosecond along the net's copper, which turns time the net
+    /// lacks into length.
     pub fn nm_per_ps(&self) -> f64 {
-        if self.ps > 0.0 { self.routed / self.ps } else { 0.0 }
+        if self.copper_ps > 0.0 { self.routed / self.copper_ps } else { 0.0 }
     }
 }
 
 /// How long a signal takes along each of `nets`, over the copper [`net_length`] counts, each
-/// stretch at the speed of its layer and width. A via adds no time: Altium's delay has only what
-/// the user types in for one. The error says what the stack lacks.
+/// stretch at the speed of its layer and width, and each change of layer through a via or plated
+/// hole as an estimate through the dielectrics between its layers: their height at the speed of
+/// their Dk, ignoring the via's own capacitance. The error says what the stack lacks.
 pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Result<Vec<Delay>, String> {
     let copper = Copper::of(board);
     let items = NetItems::of(board);
     delays_with(board, nets, &copper, &items)
 }
 
+/// [`net_delays`] with a result for each net, so one that cannot be worked out leaves the others.
+pub fn net_delays_each(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Vec<Result<Delay, String>> {
+    let copper = Copper::of(board);
+    let items = NetItems::of(board);
+    each_delay(board, nets, &copper, &items)
+}
+
 pub(crate) fn delays_with(board: &Board, nets: impl IntoIterator<Item = NetId>, copper: &Copper, items: &NetItems) -> Result<Vec<Delay>, String> {
+    each_delay(board, nets, copper, items).into_iter().collect()
+}
+
+fn each_delay(board: &Board, nets: impl IntoIterator<Item = NetId>, copper: &Copper, items: &NetItems) -> Vec<Result<Delay, String>> {
+    let heights = heights(board, copper);
     let mut speeds: HashMap<(Layer, Coord), f64> = HashMap::new();
+    let mut vias: HashMap<(usize, usize), f64> = HashMap::new();
     let mut delay = |net| {
-        let mut out = Delay { ps: 0.0, routed: 0.0 };
-        for s in Net::of(board, net, copper, items).way().iter().filter(|s| s.len > 0.0) {
+        let mut out = Delay { ps: 0.0, routed: 0.0, copper_ps: 0.0 };
+        for s in Net::of(board, net, copper, items).way().iter().filter(|s| s.len > 0.0 || s.through.is_some()) {
+            if let Some((a, b)) = s.through {
+                let key = (a.min(b), a.max(b));
+                out.ps += match vias.get(&key) {
+                    Some(ps) => *ps,
+                    None => {
+                        let ps = via_ps(board, copper, &heights, key.0, key.1)?;
+                        vias.insert(key, ps);
+                        ps
+                    }
+                };
+                continue;
+            }
             let Some(layer @ Layer::Copper(_)) = s.layer.map(|l| copper.0[l]) else { continue };
             let width = s.width.round() as Coord;
             let ps_per_mm = match speeds.get(&(layer, width)) {
                 Some(v) => *v,
                 None => *speeds.entry((layer, width)).or_insert(coppercraft_model::impedance::ps_per_mm(&board.stack, layer, width)?),
             };
-            out.ps += s.len / 1e6 * ps_per_mm;
+            let ps = s.len / 1e6 * ps_per_mm;
+            out.ps += ps;
+            out.copper_ps += ps;
             out.routed += s.len;
         }
         Ok(out)
     };
     nets.into_iter().map(&mut delay).collect()
+}
+
+/// The estimated time (ps) through the board between copper positions `a` and `b`: the height
+/// between their centres at the speed of the dielectrics between them, `sqrt(Dk) / c`. The error
+/// says what the stack lacks.
+fn via_ps(board: &Board, copper: &Copper, heights: &[f64], a: usize, b: usize) -> Result<f64, String> {
+    /// The speed of light, mm per ps.
+    const C: f64 = 0.299_792_458;
+    let row = |p: usize| {
+        let l = copper.0[p];
+        board.stack.layers.iter().position(|s| s.layer == Some(l)).ok_or_else(|| format!("the layer stack does not list {} (Layer Stack Manager, or pcb.stackup)", l.word()))
+    };
+    let (ra, rb) = (row(a)?, row(b)?);
+    let (lo, hi) = (ra.min(rb), ra.max(rb));
+    let (mut thick, mut time) = (0.0, 0.0);
+    for l in &board.stack.layers[lo + 1..hi] {
+        if l.kind == pcb::StackKind::Dielectric {
+            let dk = l.dielectric_constant.ok_or_else(|| format!("dielectric \"{}\" has no Dk: set it with pcb.stackup.layer {{\"layer\": \"{}\", \"dk\": 4.3}}", l.name, l.name))?;
+            let t = l.thickness as f64 / 1e6;
+            thick += t;
+            time += t * dk.sqrt();
+        }
+    }
+    if thick <= 0.0 {
+        return Err(format!("the layer stack has no dielectric between {} and {} (Layer Stack Manager, or pcb.stackup)", copper.0[a].word(), copper.0[b].word()));
+    }
+    let height = (heights[a] - heights[b]).abs() / 1e6;
+    Ok(height * (time / thick) / C)
 }
 
 #[cfg(test)]
@@ -554,6 +670,7 @@ pub(crate) mod tests {
                 slow_pad(&mut n, p, place, &copper, &heights);
             }
         }
+        n.crossings();
         steps(&n)
     }
 
@@ -780,13 +897,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tracks_that_cross_mid_span_join_at_the_crossing() {
+        assert_eq!(length(vec![pad(0.0, 0.0, TOP), pad(5.0, 5.0, TOP), track(0, (0.0, 0.0), (10.0, 0.0)), track(0, (5.0, -5.0), (5.0, 5.0))]), 10.0);
+    }
+
+    #[test]
     fn a_net_not_routed_right_through_counts_all_its_tracks() {
         assert_eq!(length(vec![track(0, (0.0, 0.0), (4.0, 0.0)), track(0, (6.0, 0.0), (10.0, 0.0))]), 8.0);
         assert_eq!(length(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.0, 0.0), (4.0, 0.0)), track(0, (6.0, 0.0), (10.0, 0.0))]), 8.0);
     }
 
+    /// Four copper layers of 35 um with 0.2, 0.3 and 0.4 mm dielectrics and the Dk given.
+    fn layered(dks: [Option<f64>; 3]) -> pcb::LayerStack {
+        let cu = |n| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let diel = |i: usize, t| pcb::StackLayer { layer: None, name: format!("D{i}"), kind: pcb::StackKind::Dielectric, thickness: t, material: String::new(), dielectric_constant: dks[i], ply: None, altium: None };
+        pcb::LayerStack { layers: vec![cu(0), diel(0, mm(0.2)), cu(1), diel(1, mm(0.3)), cu(2), diel(2, mm(0.4)), cu(3)] }
+    }
+
+    /// The time of a height in mm through one dielectric with Dk `dk`, in ps.
+    fn ps(height_mm: f64, dk: f64) -> f64 {
+        height_mm * dk.sqrt() / 0.299_792_458
+    }
+
+    fn nets(items: Vec<(NetId, pcb::Kind)>, stack: pcb::LayerStack) -> Board {
+        let mut b = Board { nets: vec![pcb::Net { name: "A".into() }, pcb::Net { name: "B".into() }], stack, ..Default::default() };
+        b.items = items.into_iter().enumerate().map(|(i, (net, kind))| Item { id: Id(i as u64 + 1), origin: None, net: Some(net), kind }.into()).collect();
+        b
+    }
+
     #[test]
-    fn a_delay_follows_the_same_copper_without_the_height_of_vias() {
+    fn a_delay_follows_the_same_copper_and_counts_the_time_through_vias() {
         let mut stack = two_layers();
         stack.layers[1].dielectric_constant = Some(4.2);
         let of = |items| {
@@ -794,13 +934,89 @@ pub(crate) mod tests {
             (length_of(&b, N), net_delays(&b, [N]).unwrap()[0])
         };
         let (len, plain) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.0, 0.0), (10.0, 0.0))]);
-        assert!(len == plain.routed && plain.ps > 50.0 && plain.ps < 65.0, "{plain:?}");
+        assert!(len == plain.routed && plain.ps > 50.0 && plain.ps < 65.0 && (plain.copper_ps - plain.ps).abs() < 1e-9, "{plain:?}");
         // A loose end, a track drawn twice and ones that stop short of the middle of the pads.
         let (_, messy) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.3, 0.0), (9.7, 0.0)), track(0, (0.3, 0.0), (9.7, 0.0)), track(0, (5.0, 0.0), (5.0, 3.0))]);
         assert!((messy.ps - plain.ps).abs() < 1e-6, "{messy:?} {plain:?}");
-        // Half of it on the other side: the length has the via's height, the delay does not.
+        // Half of it on the other side: the length and the delay both have the via's height.
         let via = pcb::Kind::Via(Via { at: pt(mm(5.0), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() });
         let (len, down) = of(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (5.0, 0.0)), via, track(1, (5.0, 0.0), (10.0, 0.0))]);
-        assert!((len - down.routed - 1_535_000.0).abs() < 1.0 && (down.ps - plain.ps).abs() < 1e-3, "{len} {down:?}");
+        // 1.535 mm between the middles of the two copper layers, at Dk 4.2.
+        let via_ps = ps(1.535, 4.2);
+        assert!((len - down.routed - 1_535_000.0).abs() < 1.0 && (down.ps - plain.ps - via_ps).abs() < 1e-6, "{len} {down:?} {plain:?}");
+        assert!((down.copper_ps - plain.ps).abs() < 1e-6, "{down:?}");
+    }
+
+    #[test]
+    fn equal_tracks_with_unequal_vias_take_different_times() {
+        let mut stack = two_layers();
+        stack.layers[1].dielectric_constant = Some(4.2);
+        let b = nets(
+            vec![
+                (NetId(0), pad(0.0, 0.0, TOP)),
+                (NetId(0), pad(10.0, 0.0, TOP)),
+                (NetId(0), track(0, (0.0, 0.0), (10.0, 0.0))),
+                (NetId(1), pad(0.0, 5.0, TOP)),
+                (NetId(1), pad(10.0, 5.0, Layer::Copper(1))),
+                (NetId(1), track(0, (0.0, 5.0), (5.0, 5.0))),
+                (NetId(1), pcb::Kind::Via(Via { at: pt(mm(5.0), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() })),
+                (NetId(1), track(1, (5.0, 5.0), (10.0, 5.0))),
+            ],
+            stack,
+        );
+        let d = net_delays(&b, [NetId(0), NetId(1)]).unwrap();
+        assert!((net_length(&b, NetId(0)) as f64 - 10_000_000.0).abs() < 1.0 && (net_length(&b, NetId(1)) as f64 - 11_535_000.0).abs() < 1.0);
+        assert!((d[1].ps - d[0].ps - ps(1.535, 4.2)).abs() < 1e-6, "{d:?}");
+        assert!((d[0].routed - 10_000_000.0).abs() < 1.0 && (d[1].routed - 10_000_000.0).abs() < 1.0, "{d:?}");
+    }
+
+    #[test]
+    fn a_via_counts_only_between_the_layers_it_is_used_on() {
+        let stack = layered([Some(4.2), Some(4.4), Some(4.6)]);
+        let via = |to| pcb::Kind::Via(Via { at: pt(mm(5.0), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to, mask: Default::default() });
+        let of = |to| {
+            let mut b = board(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (5.0, 0.0)), via(to), track(1, (5.0, 0.0), (10.0, 0.0))]);
+            b.stack = stack.clone();
+            (length_of(&b, N), net_delays(&b, [N]).unwrap()[0])
+        };
+        let (full_len, full) = of(Layer::Copper(3));
+        let (part_len, part) = of(Layer::Copper(1));
+        assert!((full_len - part_len).abs() < 1e-9 && (full.ps - part.ps).abs() < 1e-9 && (full.routed - part.routed).abs() < 1e-9, "{full:?} {part:?}");
+        let mut plain = board(vec![track(0, (0.0, 0.0), (5.0, 0.0)), track(1, (5.0, 0.0), (10.0, 0.0))]);
+        plain.stack = stack;
+        let base = net_delays(&plain, [N]).unwrap()[0];
+        // Only the first dielectric: 0.2 mm with the two 17.5 um copper halves, at Dk 4.2.
+        assert!((part.ps - base.ps - ps(0.235, 4.2)).abs() < 1e-6, "{part:?} {base:?}");
+    }
+
+    #[test]
+    fn a_through_hole_pad_counts_its_barrel_like_a_via() {
+        let mut stack = two_layers();
+        stack.layers[1].dielectric_constant = Some(4.2);
+        let through = |x: f64| pcb::Kind::Pad(Pad { name: "TH".into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }), net: None });
+        let via = |x: f64| pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() });
+        let of = |mid| {
+            let mut b = board(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (5.0, 0.0)), mid, track(1, (5.0, 0.0), (10.0, 0.0))]);
+            b.stack = stack.clone();
+            (net_length(&b, N), net_delays(&b, [N]).unwrap()[0])
+        };
+        let (pad_len, with_pad) = of(through(5.0));
+        let (via_len, with_via) = of(via(5.0));
+        let mut plain = board(vec![track(0, (0.0, 0.0), (5.0, 0.0)), track(1, (5.0, 0.0), (10.0, 0.0))]);
+        plain.stack = stack.clone();
+        let base = net_delays(&plain, [N]).unwrap()[0];
+        assert_eq!(pad_len, mm(11.535));
+        assert!(pad_len == via_len && (with_pad.ps - with_via.ps).abs() < 1e-9 && (with_pad.routed - with_via.routed).abs() < 1e-9, "{with_pad:?} {with_via:?}");
+        assert!((with_pad.ps - base.ps - ps(1.535, 4.2)).abs() < 1e-6, "{with_pad:?} {base:?}");
+    }
+
+    #[test]
+    fn a_via_without_a_dielectric_dk_is_refused_like_a_track() {
+        let stack = layered([Some(4.2), None, Some(4.6)]);
+        let via = pcb::Kind::Via(Via { at: pt(mm(5.0), 0), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(2), mask: Default::default() });
+        let mut b = board(vec![pad(0.0, 0.0, TOP), pad(5.0, 0.0, Layer::Copper(2)), track(0, (0.0, 0.0), (5.0, 0.0)), via]);
+        b.stack = stack;
+        let err = net_delays(&b, [N]).unwrap_err();
+        assert!(err.contains("dielectric \"D1\" has no Dk: set it with pcb.stackup.layer") && err.contains("pcb.stackup.layer"), "{err}");
     }
 }

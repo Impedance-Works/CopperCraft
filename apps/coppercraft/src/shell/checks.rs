@@ -95,10 +95,8 @@ pub(super) struct DrcMarker {
 }
 
 fn parse_point(q: &serde_json::Value) -> Option<Point> {
-    if let Some([x, y]) = q.as_array().map(Vec::as_slice) {
-        return Some(Point { x: x.as_i64()?, y: y.as_i64()? });
-    }
-    Some(Point { x: q["x"].as_i64()?, y: q["y"].as_i64()? })
+    let [x, y] = q.as_array()?.as_slice() else { return None };
+    Some(Point { x: x.as_i64()?, y: y.as_i64()? })
 }
 
 fn parse_area(v: &serde_json::Value) -> Vec<Vec<Point>> {
@@ -194,9 +192,6 @@ fn group_marks(points: &[(Pos2, usize)]) -> Vec<MarkGroup> {
 /// with the polygon, and only lines that can cross `clip` are made.
 fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
     let mut out = Vec::new();
-    if poly.len() < 3 {
-        return out;
-    }
     let r = Rect::from_points(poly).intersect(clip);
     let (min_x, max_x, min_y, max_y) = (r.left(), r.right(), r.top(), r.bottom());
     if min_x > max_x || min_y > max_y {
@@ -233,9 +228,6 @@ fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
 
 fn is_convex(poly: &[Pos2]) -> bool {
     let n = poly.len();
-    if n < 3 {
-        return false;
-    }
     let mut turn = 0.0_f32;
     for (i, &a) in poly.iter().enumerate() {
         let b = poly[(i + 1) % n];
@@ -277,20 +269,19 @@ fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
     // What the hatching stands on: the copper under it, shaded on a dark board and faded on a light one.
     let [r, g, b, _] = dark.to_array();
     let fill = palette.or_classic(Color32::from_rgba_unmultiplied(r, g, b, 120), Color32::from_rgba_unmultiplied(0, 0, 0, 120));
-    let good: Vec<&[Pos2]> = polys.iter().map(Vec::as_slice).filter(|poly| poly.len() >= 3).collect();
-    for poly in good.iter().copied() {
+    for poly in polys {
         if is_convex(poly) {
-            p.add(Shape::convex_polygon(poly.to_vec(), fill, Stroke::NONE));
+            p.add(Shape::convex_polygon(poly.clone(), fill, Stroke::NONE));
         }
     }
-    for poly in good.iter().copied() {
+    for poly in polys {
         for [a, b] in hatch_lines(poly, clip) {
             p.line_segment([a, b], Stroke::new(1.2, green));
         }
     }
     for (width, color) in [(4.0, dark), (1.8, view::on_board(Color32::WHITE))] {
-        for poly in &good {
-            p.add(Shape::closed_line(Vec::from(*poly), Stroke::new(width, color)));
+        for poly in polys {
+            p.add(Shape::closed_line(poly.clone(), Stroke::new(width, color)));
         }
     }
 }
@@ -476,13 +467,16 @@ impl Shell {
             *per_rule.entry(class.clone()).or_default() += 1;
             // In plain words, with what the check wrote in full under it.
             let full = x["message"].as_str().unwrap_or_default();
-            let m = self.messages.note(sev, Kind::Drc, &class, words.get(full).cloned().unwrap_or_else(|| full.into()));
+            let said = self.for_people(&words.get(full).cloned().unwrap_or_else(|| full.into()));
+            let detail = self.for_people(full);
+            let m = self.messages.note(sev, Kind::Drc, &class, said);
             m.at = Some((board, at));
-            m.detail = full.into();
+            m.detail = detail;
+            m.violation = Some(json!({"kind": x["kind"], "items": x["items"], "message": x["message"]}));
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let checked = coppercraft_engine::commands::drc_report::evaluated(v).map_or(per_rule.len(), |c| c.len());
+        let checked = coppercraft_engine::commands::drc_report::checked_count(v);
         // A capped list: the counts are the true ones, and the text says it stopped.
         let listed: usize = per_rule.values().sum();
         for (class, n) in coppercraft_engine::commands::drc_report::totals(v) {
@@ -490,7 +484,7 @@ impl Shell {
         }
         let count: usize = per_rule.values().sum();
         let stopped = (listed < count).then(|| format!("DRC stopped listing early: {listed}+ violation(s) ({count} found), showing {listed} of {count}. Board Options sets the limit; the report file lists all."));
-        let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
+        let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {checked} rules", per_rule.len()) };
         let mut text = stopped.unwrap_or(text);
         if let Some(note) = v["stale_note"].as_str() {
             text = format!("{text}. {note}");
@@ -528,13 +522,13 @@ impl Shell {
         self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default()
     }
 
-    /// Fix text from the engine with command ids turned into menu paths (or titles).
+    /// Engine text with command ids turned into menu paths (and shortcuts). A command with no menu item is named by its title; an unknown id stays.
     pub(super) fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {
             let menu = super::summary::menu_id(id);
             let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
             // The shortest shortcut too, as Getting Started shows them: "Place > Wire (P,W)".
-            let chord = self.keys.map.bindings.iter().filter(|b| b.command == menu).map(|b| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")).min_by_key(|k| (k.contains(','), k.len()));
+            let chord = self.keys.map.bindings.iter().filter(|b| b.command == menu).map(|b| super::keys::shortcut_text(&b.keys, super::keys::mac())).min_by_key(|k| (k.contains(','), k.len()));
             let name = path.map(|p| p.join(" > ")).or_else(|| self.session.command(id).map(|c| c.title.to_string()))?;
             Some(match chord {
                 Some(k) => format!("{name} ({k})"),
@@ -555,7 +549,7 @@ impl Shell {
 
     fn check_done(&mut self, board: usize, v: &serde_json::Value) {
         let doc = self.board_doc(board);
-        self.messages.check_again("Check Design for Fabrication", Some(&doc));
+        self.messages.check_again("Check Design for Fabrication", None);
         let from = self.messages.len();
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
@@ -564,24 +558,30 @@ impl Shell {
         let text = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {blocking} blocking check(s) fail") };
         self.messages.note(if ready { Sev::Info } else { Sev::Error }, Kind::Drc, "", text).source = "Check Design for Fabrication".into();
         for c in failing {
-            let warn = if c["blocking"] == true { "" } else { " (warning)" };
-            let fix = self.for_people(c["fix"].as_str().unwrap_or(""));
             let name = c["name"].as_str().unwrap_or("?").to_string();
-            let sev = if warn.is_empty() { Sev::Error } else { Sev::Warning };
-            let m = self.messages.note(sev, Kind::Drc, &name, format!("{name}: {} problem(s)", c["count"]));
-            m.detail = format!("Fix: {fix}");
+            let sev = if c["blocking"] == true { Sev::Error } else { Sev::Warning };
+            let title = c["title"].as_str().filter(|s| !s.is_empty()).map_or_else(|| format!("{name}: {} problem(s)", c["count"]), str::to_string);
+            let advice = c["advice"].as_str().filter(|s| !s.is_empty()).or_else(|| c["fix"].as_str()).unwrap_or("");
+            let advice = self.for_people(advice);
+            let text = if advice.is_empty() { self.for_people(&title) } else { format!("{} {}", self.for_people(&title), advice) };
+            let m = self.messages.note(sev, Kind::Drc, &name, text);
+            m.detail = if advice.is_empty() { String::new() } else { format!("Fix: {advice}") };
             m.source = "Check Design for Fabrication".into();
-            let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
-            for d in details.iter().take(10) {
-                let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
-                let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
-                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().or(d.as_str()).unwrap_or("").to_string());
-                (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
-            }
-            // The check lists only the first of many: `count` is all of them.
-            let count = c["count"].as_u64().unwrap_or(0) as usize;
-            if count > 10 {
-                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
+            // Details that are only part names are already in the sentence above.
+            if !matches!(name.as_str(), "mpn" | "lcsc" | "value" | "annotated") {
+                let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
+                for d in details.iter().take(10) {
+                    let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
+                    let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
+                    let text = self.for_people(d["message"].as_str().or(d.as_str()).unwrap_or(""));
+                    let m = self.messages.note(sev, Kind::Drc, &name, text);
+                    (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
+                }
+                // The check lists only the first of many: `count` is all of them.
+                let count = c["count"].as_u64().unwrap_or(0) as usize;
+                if count > 10 {
+                    self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
+                }
             }
         }
         self.messages.set_doc_from(from, &doc);
@@ -620,7 +620,7 @@ impl Shell {
             let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
             let rule = x["title"].as_str().map_or_else(|| super::keys::humanize(x["kind"].as_str().unwrap_or("?")), String::from);
             let target = erc_target(&self.session.project, x);
-            let message = coppercraft_engine::commands::drc_report::erc_message(x);
+            let message = self.for_people(&coppercraft_engine::commands::drc_report::erc_message(x));
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
@@ -647,18 +647,21 @@ impl Shell {
         self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
 
-    /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
-    /// into the output folder (Preferences > Outputs) of the saved project, or a folder you pick if it is not saved.
+    /// The project's output folder (Preferences > Outputs), or a folder you pick if the project
+    /// is not saved yet.
+    fn output_folder(&mut self) -> Option<std::path::PathBuf> {
+        match &self.session.path {
+            // The project is a folder, or a .ccprj inside one: outputs go in that folder.
+            Some(p) => Some(super::prefs::output_dir(p)),
+            None => crate::shell::dialog::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder(),
+        }
+    }
+
+    /// File > Fabrication Outputs > Gerber Files: the default job (Gerbers, drill, job file, BOM,
+    /// pick and place and the drawings) into the project's output folder.
     pub(super) fn fab_outputs(&mut self, board: usize) {
         let from = self.messages.len();
-        let dir = match &self.session.path {
-            // The project is a folder, or a .ccprj inside one: outputs go in that folder.
-            Some(p) => super::prefs::output_dir(p),
-            None => match crate::shell::dialog::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder() {
-                Some(d) => d,
-                None => return,
-            },
-        };
+        let Some(dir) = self.output_folder() else { return };
         self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
             Some(v) => shell.fab_outputs_done(board, from, &v),
             // Not in `engine`, because the Export Set tab shows its own runs' errors.
@@ -682,6 +685,13 @@ impl Shell {
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
+    /// File > Fabrication Outputs > Gerber X2 Files: the board's Gerber X2 and drill files only,
+    /// ahead of writing them in the export window, into the project's output folder.
+    pub(super) fn gerber_x2_files(&mut self, board: usize) {
+        let Some(dir) = self.output_folder() else { return };
+        self.export_open_x2(&super::export_window::KINDS[1], json!({"board": board}), dir);
+    }
+
     /// Show the schematic sheet with `at` in the middle, reopening its tab if needed.
     pub(super) fn go_to_sheet(&mut self, id: Id, at: Point) {
         let Some(sheet) = self.session.project.sheets.iter().position(|sheet| sheet.id == id) else {
@@ -695,11 +705,14 @@ impl Shell {
         d.fit = None;
     }
 
-    /// Show board `board` centred on `at`, zoomed in enough to see the spot.
+    /// Show board `board` centred on `at`, zoomed in enough to see the spot, reopening its tab if needed.
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
-        let Some(i) = self.docs.iter().position(|d| d.board() == Some(board)) else { return };
-        self.active = i;
-        let d = &mut self.docs[i];
+        if self.session.project.boards.get(board).is_none() {
+            self.messages.push("The DRC result refers to a removed board. Run DRC again.".into());
+            return;
+        }
+        self.pn_open_doc(DocKind::Pcb, board);
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.board() == Some(board)) else { return };
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
@@ -832,6 +845,22 @@ mod tests {
     }
 
     #[test]
+    fn a_board_go_to_reopens_its_closed_tab_and_centres_it() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let board = s.session.project.boards.len();
+        s.session.run("pcb.board.add", json!({"name": "Report target"})).unwrap();
+        s.rebuild_docs();
+        s.pn_close_doc(DocKind::Pcb, board);
+        assert!(!s.docs.iter().any(|d| d.board() == Some(board)));
+        let at = Point { x: 2_000_000, y: 3_000_000 };
+        s.go_to(board, at);
+        let doc = &s.docs[s.active];
+        assert_eq!(doc.board(), Some(board));
+        assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
+        assert!(doc.zoom >= 3.0 && doc.fit.is_none());
+    }
+
+    #[test]
     fn rule_markers_group_when_near_and_keep_the_total_count() {
         let points = [(pos2(0.0, 0.0), 1), (pos2(10.0, 0.0), 2), (pos2(100.0, 100.0), 3), (pos2(105.0, 100.0), 1)];
         let groups = group_marks(&points);
@@ -902,12 +931,12 @@ mod tests {
     fn rule_areas_are_read_and_bad_polygons_dropped() {
         let findings = json!({"violations": [
             {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Too close", "area": [
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}],
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}],
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": "bad", "y": 10}],
+                [[0, 0], [10, 0], [10, 10]],
+                [[0, 0], [10, 0]],
+                [[0, 0], [10, 0], ["bad", 10]],
                 "not a polygon"
             ]},
-            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Also close", "area": [[{"x": 5, "y": 5}, {"x": 6, "y": 5}, {"x": 6, "y": 6}]]},
+            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Also close", "area": [[[5, 5], [6, 5], [6, 6]]]},
             {"kind": "clearance", "at": {"x": 30, "y": 40}, "message": "No area"}
         ]});
         let marks = drc_markers(&findings);
@@ -919,4 +948,49 @@ mod tests {
         assert!(marks[1].area.is_empty());
         assert_eq!(marks[1].messages, ["No area"]);
     }
+    #[test]
+    fn a_design_check_sentence_names_parts_and_a_new_run_replaces_the_old_rows() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.board.add", json!({"name": "One"})).unwrap();
+        shell.session.run("pcb.board.add", json!({"name": "Two"})).unwrap();
+        let v = json!({"ready": false, "checks": [{
+            "name": "mpn", "ok": false, "blocking": false, "count": 2, "details": ["C1", "C10"], "fix": "sch.set_param {}",
+            "title": "2 parts have no MPN, so the assembler can't buy them: C1, C10",
+            "advice": "Open the BOM and fill in the MPN column, or set the part to Do Not Fit."
+        }]});
+        // Board 0 is the one a new project starts with.
+        shell.check_done(1, &v);
+        let rows: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
+        assert!(rows.iter().any(|m| m.text.starts_with("2 parts have no MPN, so the assembler can't buy them: C1, C10") && m.text.contains("Open the BOM")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
+        assert!(rows.iter().any(|m| m.detail.contains("Open the BOM") && m.detail.contains("MPN")), "{:?}", rows.iter().map(|m| &m.detail).collect::<Vec<_>>());
+        assert!(!rows.iter().any(|m| m.text == "C1" || m.text == "mpn: 2 problem(s)" || m.text.starts_with("and ")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
+        let first = rows.len();
+        shell.check_done(2, &v);
+        let now: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
+        assert_eq!(now.len(), first, "the old run's rows are gone");
+        assert!(now.iter().all(|m| m.doc == "Two"), "{:?}", now.iter().map(|m| &m.doc).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn engine_command_ids_read_as_menu_paths_or_titles() {
+        let shell = Shell::new(&egui::Context::default(), None);
+        let mut seen = 0;
+        for c in shell.session.commands() {
+            let id = c.id;
+            let menu = super::super::summary::menu_id(id);
+            let path = super::super::guide::menu_path(&shell.ui.pcb_menus, menu).or_else(|| super::super::guide::menu_path(&shell.ui.sch_menus, menu));
+            let text = format!("use {id} now");
+            let said = shell.for_people(&text);
+            match path {
+                Some(p) => assert!(said.starts_with(&format!("use {}", p.join(" > "))), "{id}: {said}"),
+                None => assert!(said.starts_with(&format!("use {}", c.title)), "{id} has no menu item, so its title: {said}"),
+            }
+            seen += 1;
+        }
+        assert!(seen > 200, "{seen}");
+        assert!(shell.for_people("move one of them (pcb.move)").starts_with("move one of them (Edit > Move > Move"));
+        assert!(shell.for_people("set it (sch.set_param {\"name\": \"MPN\"})").starts_with("set it (Edit > Properties"));
+        assert_eq!(shell.for_people("unknown.cmd stays"), "unknown.cmd stays");
+    }
+
 }

@@ -7,7 +7,8 @@
 
 Written here: logo.svg (the tile), logo-mono.svg (black, for paper), wordmark.svg (mark and name),
 png/logo-<size>.png (window, splash, Home, Linux and Windows icons), png/name.png (splash and
-Home; white, so the app can tint it) and Coppercraft.icns. For sheets:
+Home; white, so the app can tint it), Coppercraft.icns and Staging.icns (the blueprint icon of dev
+builds on a Mac; scripts/stamp_icon.py adds the date). For sheets:
 templates/sheets/logo-mono-256.png. For the README: docs/images/header.svg. The "Designed in" badge:
 images/designed-in.svg for the README of any board, and crates/coppercraft-parts/src/badge.txt, its
 letters as polygons for the badge parts. The document icons are made by scripts/doctype_icons.py
@@ -47,6 +48,23 @@ def tile(size=96, margin=0.0, radius=20 / 96, scale=1.0):
     m = size * margin
     return (f'<rect x="{m:g}" y="{m:g}" width="{side:g}" height="{side:g}" rx="{side * radius:g}" fill="{COPPER}"/>'
             f'<g transform="translate({x:g} {y:g}) scale({k:g})">{mark()}</g>')
+
+
+def blueprint(margin, small):
+    """The Mac icon of a dev build, 96 by 96: the mark in white and light blue on blueprint paper. Large ones
+    leave room under the mark for the date; small ones have no fine lines and a larger mark."""
+    side, m, radius = 96 * (1 - 2 * margin), 96 * margin, 185.4 / 824
+    grid = "".join(f'<path d="M{p} 0V96M0 {p}H96" stroke="#bfe3ff" stroke-opacity="{0.45 if p % 16 == 0 else 0.2}" '
+                   f'stroke-width="{0.45 if p % 16 == 0 else 0.25}"/>' for p in range(4, 96, 4))
+    x, y, k = ((96 - WIDTH * 1.14) / 2, (96 - HEIGHT * 1.14) / 2, 1.14) if small else (13.5, 10, 0.93)
+    return (f'<defs><linearGradient id="paper" x2="0" y2="1"><stop stop-color="#1f62b5"/><stop offset="1" stop-color="#123f80"/></linearGradient>'
+            f'<clipPath id="tile"><rect width="96" height="96" rx="{96 * radius:g}"/></clipPath></defs>'
+            f'<g transform="translate({m:g} {m:g}) scale({side / 96:g})"><g clip-path="url(#tile)"><rect width="96" height="96" fill="url(#paper)"/>'
+            f'{"" if small else grid}</g><g transform="translate({x:g} {y:g}) scale({k:g})">{mark("#fff", "#7cc8ff")}</g></g>')
+
+
+def copper(margin, small):
+    return tile(margin=margin, radius=185.4 / 824, scale=1.14 if small else 1.0)
 
 
 def words_path(ttf, words="CopperCraft", weight=800, width=112, spacing=-20):
@@ -164,16 +182,17 @@ def main():
         png(files["logo-mono.svg"], os.path.join(ROOT, "templates/sheets/logo-mono-256.png"), 296, 256)
 
         # Apple's icon grid: a tile of 824 on 1024 with 185.4 corners, so it sits level with other Dock icons.
-        iconset = os.path.join(tempfile.mkdtemp(), "Coppercraft.iconset")
-        os.makedirs(iconset)
-        for s in (16, 32, 128, 256, 512):
-            for k in (1, 2):
-                px = s * k
-                small = px <= 32
-                text = svg(96, 96, tile(margin=1 / 16 if small else 100 / 1024, radius=185.4 / 824, scale=1.14 if small else 1.0), "")
-                png(text, os.path.join(iconset, f"icon_{s}x{s}{'@2x' if k == 2 else ''}.png"), px)
-        subprocess.run(["iconutil", "-c", "icns", iconset, "-o", path("Coppercraft.icns")], check=True)
-        shutil.rmtree(os.path.dirname(iconset))
+        for name, draw in (("Coppercraft", copper), ("Staging", blueprint)):
+            iconset = os.path.join(tempfile.mkdtemp(), f"{name}.iconset")
+            os.makedirs(iconset)
+            for s in (16, 32, 128, 256, 512):
+                for k in (1, 2):
+                    px = s * k
+                    small = px <= 32
+                    text = svg(96, 96, draw(1 / 16 if small else 100 / 1024, small), "")
+                    png(text, os.path.join(iconset, f"icon_{s}x{s}{'@2x' if k == 2 else ''}.png"), px)
+            subprocess.run(["iconutil", "-c", "icns", iconset, "-o", path(f"{name}.icns")], check=True)
+            shutil.rmtree(os.path.dirname(iconset))
 
 
 if __name__ == "__main__":

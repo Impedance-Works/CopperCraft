@@ -65,16 +65,60 @@ impl BoardPaste {
         self.count.trim().parse().unwrap_or(0)
     }
 
-    /// Degrees between copies of a circular array: blank shares the full circle.
-    fn step_angle(&self) -> f64 {
-        self.angle.trim().trim_end_matches('°').parse().unwrap_or(360.0 / self.count().max(1) as f64)
+    /// Degrees between copies of a circular array: blank shares the full circle, and unreadable
+    /// text is refused rather than replaced.
+    fn step_angle(&self) -> Result<f64, String> {
+        let t = self.angle.trim().trim_end_matches('°').trim();
+        if t.is_empty() {
+            return Ok(360.0 / self.count().max(1) as f64);
+        }
+        t.parse::<f64>().ok().filter(|a| a.is_finite()).ok_or_else(|| format!("Spacing `{}` is not a number of degrees; enter degrees such as 22.5", self.angle.trim()))
+    }
+
+    /// How far names that end in a number step per copy: blank is 1, and unreadable text is
+    /// refused rather than replaced.
+    fn increment(&self) -> Result<i64, String> {
+        let t = self.increment.trim();
+        if t.is_empty() {
+            return Ok(1);
+        }
+        t.parse::<i64>().map_err(|_| format!("Text increment `{t}` is not a whole number; enter a whole number such as 1, or leave it blank for 1"))
+    }
+
+    /// Why the Paste Array dialog cannot be accepted, if a field is not readable.
+    fn array_error(&self) -> Option<String> {
+        if !(1..=500).contains(&self.count()) {
+            return Some("Copies must be 1 to 500".into());
+        }
+        if self.circular && let Err(e) = self.step_angle() {
+            return Some(e);
+        }
+        self.increment().err()
+    }
+
+    /// The `edit.paste_array` parameters, or why the settings are not readable.
+    fn array_params(&self, clip: &Value, at: Point, center: Option<Point>, board: Option<usize>) -> Result<Value, String> {
+        let increment = self.increment()?;
+        let mut p = json!({"clipboard": clip, "at": [at.x, at.y], "count": self.count(), "increment": increment, "board": board});
+        match center {
+            Some(c) => {
+                p["center"] = json!([c.x, c.y]);
+                p["angle"] = json!(self.step_angle()?);
+                p["rotate"] = json!(self.rotate);
+            }
+            None => p["step"] = json!([self.dx, self.dy]),
+        }
+        Ok(p)
     }
 
     /// Where each copy's reference point lands, for the preview.
     fn spots(&self, first: Point, center: Option<Point>) -> Vec<Point> {
         let n = self.count().min(500);
         match center {
-            Some(c) => (0..n).map(|k| c + (first - c).rotated(self.step_angle() * k as f64)).collect(),
+            Some(c) => {
+                let step = self.step_angle().unwrap_or(360.0 / self.count().max(1) as f64);
+                (0..n).map(|k| c + (first - c).rotated(step * k as f64)).collect()
+            }
             None => {
                 let (dx, dy) = (len(&self.dx).unwrap_or(0), len(&self.dy).unwrap_or(0));
                 (0..n).map(|k| first + pt(dx * k as Coord, dy * k as Coord)).collect()
@@ -118,6 +162,10 @@ impl Shell {
     /// Copy, Cut, Paste Special and Paste Array on a board. False elsewhere, so the schematic
     /// keeps its own clipboard handling.
     pub(super) fn board_clip_command(&mut self, command: &str) -> bool {
+        // An ordinary paste starts without any Paste Special options left from a cancelled one.
+        if matches!(command, "edit.paste" | "edit.rubber_stamp") {
+            self.bpaste.special = None;
+        }
         if self.kind() != DocKind::Pcb {
             return false;
         }
@@ -133,7 +181,10 @@ impl Shell {
             },
             "edit.paste_special" | "edit.paste_array" => match self.board_clip() {
                 Some(_) => self.bpaste.win = Some(if command == "edit.paste_special" { Win::Special } else { Win::Array }),
-                None => self.messages.push("Paste: copy something on the board first (select it and press Ctrl+C)".into()),
+                None => {
+                    let copy = self.keys.shortcut_or("edit.copy", self.context(), "Ctrl+C");
+                    self.messages.push(format!("Paste: copy something on the board first (select it and press {copy})"));
+                }
             },
             _ => return false,
         }
@@ -186,8 +237,8 @@ impl Shell {
     /// paste both ask this, so the preview shows what the click commits.
     pub(super) fn paste_keeps_designators(&self, clip: &Value) -> bool {
         match &self.bpaste.special {
-            Some(o) => o["keep_designators"] == true,
-            None => clip["kind"] != "board" && !super::prefs::reset_designators(),
+            Some(o) if clip["kind"] == "board" => o["keep_designators"] == true,
+            _ => clip["kind"] != "board" && !super::prefs::reset_designators(),
         }
     }
 
@@ -208,7 +259,7 @@ impl Shell {
     pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
         let keep = self.paste_keeps_designators(&clip);
         let at = self.paste_point(&clip, at);
-        match self.bpaste.special.take() {
+        match self.bpaste.special.take().filter(|_| clip["kind"] == "board") {
             Some(mut opts) => {
                 opts["clipboard"] = clip;
                 opts["at"] = json!([at.x, at.y]);
@@ -241,25 +292,20 @@ impl Shell {
             }
             return true;
         }
+        let board = self.board_index();
         match &mut self.tool {
             Tool::Array { center, .. } if self.bpaste.circular && center.is_none() => {
                 *center = Some(at);
                 self.messages.push("Paste Array: now click where the first copy goes".into());
             }
             Tool::Array { clip, center } => {
-                let (clip, center) = (clip.clone(), *center);
-                let b = &self.bpaste;
-                let mut p = json!({"clipboard": clip, "at": [at.x, at.y], "count": b.count(), "increment": b.increment.trim().parse::<i64>().unwrap_or(1), "board": self.board_index()});
-                match center {
-                    Some(c) => {
-                        p["center"] = json!([c.x, c.y]);
-                        p["angle"] = json!(b.step_angle());
-                        p["rotate"] = json!(b.rotate);
+                match self.bpaste.array_params(clip, at, *center, board) {
+                    Ok(p) => {
+                        self.engine_start("edit.paste_array", p);
+                        self.tool = Tool::Select;
                     }
-                    None => p["step"] = json!([b.dx, b.dy]),
+                    Err(e) => self.messages.push(format!("Paste Array: {e}")),
                 }
-                self.engine_start("edit.paste_array", p);
-                self.tool = Tool::Select;
             }
             _ => return false,
         }
@@ -335,7 +381,8 @@ impl Shell {
         let layer = self.layers.get(self.active_layer).map(|l| (l.name, l.id));
         let (mut go, mut cancel) = (false, false);
         let b = &mut self.bpaste;
-        let can = win == Win::Special || (1..=500).contains(&b.count());
+        let array_err = if win == Win::Array { b.array_error() } else { None };
+        let can = array_err.is_none();
         let title = if win == Win::Special { "Paste Special" } else { "Paste Array" };
         let shown = Popup { id: "board_paste", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
             Part::Body => match win {
@@ -384,8 +431,8 @@ impl Shell {
                 cancel |= button(ui, "Cancel").clicked();
             }
             Part::Status => {
-                if win == Win::Array && !can {
-                    problem(ui, "Copies must be 1 to 500");
+                if let Some(msg) = &array_err {
+                    problem(ui, msg);
                 }
             }
         });
@@ -422,6 +469,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell};
+    use super::Win;
     use coppercraft_model::{geom::pt, sch};
     use serde_json::json;
 
@@ -589,6 +637,103 @@ mod tests {
         assert!(ids.iter().zip(&before).all(|(&id, p)| pos(&s, id).y == p.y), "only x moves");
         s.dispatch("edit.undo");
         assert_eq!(ids.iter().map(|&id| pos(&s, id)).collect::<Vec<_>>(), before, "one undo puts them back");
+    }
+
+    /// Cancelling Paste Special after pressing Paste does not pass its options to the next paste.
+    #[test]
+    fn cancelled_paste_special_options_do_not_apply_to_the_next_board_paste() {
+        use super::super::tools::{Click, Tool};
+        use coppercraft_engine::Sel;
+        let mut s = board_shell();
+        let id = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        s.session.selection = vec![Sel::Board { board: 0, id }];
+        s.dispatch("edit.copy");
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        s.dispatch("edit.paste_special");
+        assert_eq!(s.bpaste.win, Some(super::Win::Special));
+        s.bpaste.keep_designators = true;
+        assert!(s.bpaste_dev("paste:ok"));
+        assert!(matches!(s.tool, Tool::Paste { .. }));
+        s.dispatch("app.cancel");
+        assert_eq!(s.tool, Tool::Select);
+        s.dispatch("edit.paste");
+        assert!(matches!(s.tool, Tool::Paste { .. }));
+        s.tool_click(pt(40_000_000, 40_000_000), Click::Left, 1_000);
+        let names: Vec<&str> = s.session.project.boards[0].components.iter().map(|c| c.designator.as_str()).collect();
+        assert_eq!(names, ["R1", "R?"], "an ordinary paste resets designators instead of keeping Paste Special's choice");
+    }
+
+    /// The same on a sheet: a cancelled board Paste Special leaves its choices out of a sheet paste.
+    #[test]
+    fn cancelled_paste_special_options_do_not_apply_to_a_sheet_paste() {
+        use super::super::tools::{Click, Tool};
+        use coppercraft_engine::Sel;
+        let mut s = board_shell();
+        let id = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        s.session.selection = vec![Sel::Board { board: 0, id }];
+        s.dispatch("edit.copy");
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        s.dispatch("edit.paste_special");
+        s.bpaste.on_layer = true;
+        assert!(s.bpaste_dev("paste:ok"));
+        s.dispatch("app.cancel");
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R5"})).unwrap();
+        let id = s.session.project.sheets[0].items.iter().rev().find_map(|i| match &i.kind { sch::Kind::Component(_) => Some(i.id.0), _ => None }).unwrap();
+        let before = s.session.project.sheets[0].items.len();
+        s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+        s.dispatch("edit.copy");
+        s.dispatch("edit.paste");
+        assert!(matches!(s.tool, Tool::Paste { .. }));
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        assert_eq!(s.session.project.sheets[0].items.len(), before + 1, "the sheet paste lands instead of taking a board layer option: {}", s.messages.last().map_or("", String::as_str));
+    }
+
+    /// Paste Array refuses unreadable spacing and text increment instead of quietly using a default.
+    #[test]
+    fn paste_array_refuses_unreadable_spacing_and_increment() {
+        use super::super::tools::{Click, Tool};
+        use coppercraft_engine::Sel;
+        let mut s = board_shell();
+        let id = s.session.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        s.session.selection = vec![Sel::Board { board: 0, id }];
+        s.dispatch("edit.copy");
+        let clip = s.keys.clip.clone().unwrap();
+        let before = s.session.project.boards[0].items.len();
+        // A decimal comma in the spacing must not fall back to 360/count.
+        s.bpaste.circular = true;
+        s.bpaste.count = "4".into();
+        s.bpaste.angle = "22,5".into();
+        s.bpaste.increment = "1".into();
+        assert!(s.bpaste.array_error().is_some());
+        s.bpaste.win = Some(Win::Array);
+        s.bpaste_go(Win::Array);
+        assert!(matches!(s.tool, Tool::Array { .. }));
+        s.tool_click(pt(20_000_000, 10_000_000), Click::Left, 1_000);
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        assert_eq!(s.session.project.boards[0].items.len(), before, "an unreadable angle places nothing");
+        assert!(matches!(s.tool, Tool::Array { .. }), "the array stays in hand to fix");
+        assert!(s.messages.last().is_some_and(|m| m.contains("22,5") && m.contains("degrees")), "{:?}", s.messages.last());
+        // A text increment that is not a whole number is refused too.
+        s.bpaste.circular = false;
+        s.bpaste.angle.clear();
+        s.bpaste.increment = "two".into();
+        assert!(s.bpaste.array_error().is_some());
+        s.tool = Tool::Array { clip: clip.clone(), center: None };
+        s.tool_click(pt(30_000_000, 10_000_000), Click::Left, 1_000);
+        assert_eq!(s.session.project.boards[0].items.len(), before, "an unreadable increment places nothing");
+        assert!(s.messages.last().is_some_and(|m| m.contains("two") && m.contains("whole number")), "{:?}", s.messages.last());
+        // Blank means the shared circle and an increment of one.
+        s.bpaste.count = "4".into();
+        s.bpaste.circular = true;
+        s.bpaste.angle.clear();
+        s.bpaste.increment.clear();
+        assert!(s.bpaste.array_error().is_none());
+        s.bpaste.win = Some(Win::Array);
+        s.bpaste_go(Win::Array);
+        s.tool_click(pt(20_000_000, 10_000_000), Click::Left, 1_000);
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        assert!(s.session.project.boards[0].items.len() > before, "blank settings still paste");
     }
 
     /// #1212: a reference object in the selection stays put; Esc, right click and a new command cancel.

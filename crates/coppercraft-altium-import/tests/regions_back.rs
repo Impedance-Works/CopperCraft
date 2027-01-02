@@ -18,9 +18,8 @@ fn square(x: i64, y: i64, side: i64) -> Vec<Point> {
 
 /// A board with a filled region that has a hole, a pour cutout, a keepout region and one more
 /// filled region, as read from the Altium file at the path.
-fn board(name: &str) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-regions-back-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn board(name: &str) -> (Project, PathBuf, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let mut holed = Polygon::new(square(0, 0, 10));
     holed.holes.push(square(3, 3, 2));
@@ -30,11 +29,11 @@ fn board(name: &str) -> (Project, PathBuf) {
     }
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("B.PcbDoc");
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
     let p = import(&src).unwrap().project;
     assert_eq!(regions(&p).len(), 4);
-    (p, src)
+    (p, src, dir)
 }
 
 fn regions(p: &Project) -> Vec<(Layer, Polygon, RegionKind)> {
@@ -49,14 +48,13 @@ fn written(p: &Project, src: &Path) -> (PcbDoc, Report) {
 
 /// The regions of the file after `edit`, read back, and that both copies say the same.
 fn edited(name: &str, edit: impl Fn(&mut Project)) -> (Vec<(Layer, Polygon, RegionKind)>, PcbDoc, Report) {
-    let (mut p, src) = board(name);
+    let (mut p, src, _dir) = board(name);
     edit(&mut p);
     let want = regions(&p);
     let (d, r) = written(&p, &src);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     d.to_compound().write(&src).unwrap();
     let got = regions(&import(&src).unwrap().project);
-    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
     same(&got, &want);
     assert_eq!(d.regions().len(), d.shape_regions().len());
     for (a, b) in d.regions().iter().zip(d.shape_regions()) {
@@ -123,6 +121,27 @@ fn a_deleted_region_is_gone_from_both_places() {
     }
     let (_, d, _) = edited("all", |p| p.boards[0].items.clear());
     assert!(d.regions().is_empty() && d.shape_regions().is_empty());
+}
+
+/// A region the file keeps only in ShapeBasedRegions6 is edited and deleted there.
+#[test]
+fn a_shape_only_region_is_edited_and_deleted_in_its_file() {
+    let (_, src, _dir) = board("shape-only");
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.regions_mut().clear();
+    doc.to_compound().write(&src).unwrap();
+    let mut p = import(&src).unwrap().project;
+    assert_eq!(p.boards[0].items.len(), 4);
+    assert!(p.boards[0].items.iter().all(|i| i.origin.as_ref().is_some_and(|o| o.stream == "ShapeBasedRegions6")));
+    let Kind::Region { polygon, .. } = &mut p.boards[0].items[0].kind else { unreachable!() };
+    polygon.outline.iter_mut().for_each(|q| *q = *q + pt(MM, MM));
+    let (d, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!((d.regions().len(), d.shape_regions().len(), r.changed.get("ShapeBasedRegions6")), (0, 4, Some(&1)));
+    p.boards[0].items.remove(0);
+    let (d, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!((d.regions().len(), d.shape_regions().len(), r.deleted.get("ShapeBasedRegions6")), (0, 3, Some(&1)));
 }
 
 /// The free regions of real boards: every third moved, every third reshaped, every third deleted.

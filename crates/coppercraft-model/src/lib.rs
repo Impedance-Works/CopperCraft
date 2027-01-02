@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod altium_link;
+mod anchor;
 pub mod bare;
 pub mod change_order;
 mod classes;
@@ -17,6 +18,7 @@ mod field;
 pub mod file;
 pub mod flip;
 pub mod frame;
+pub mod harness_look;
 pub mod impedance;
 pub mod kicad_link;
 pub mod layer_name;
@@ -29,6 +31,7 @@ pub mod part_text;
 pub mod pcb;
 pub mod planning;
 pub mod progress;
+pub mod review;
 pub mod rooms;
 pub mod sch;
 pub mod sch_look;
@@ -91,13 +94,20 @@ pub fn designator_key(d: &str) -> (String, u64, String) {
     (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
 }
 
-/// A variant by designator, as one board or the sheets see it: which are not fitted, and parameter
-/// overrides. The project stores [`StoredVariant`].
+/// A variant by designator, as one board or the sheets see it: which are not fitted, which are not
+/// in the bill of materials or the position files or not on the board, and parameter overrides. The
+/// project stores [`StoredVariant`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Variant {
     pub name: String,
     #[serde(default)]
     pub not_fitted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_bom: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_pos_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_on_board: Vec<String>,
     #[serde(default)]
     pub overrides: Vec<(String, Param)>,
     /// The variant the editors show and the BOM and pick and place build when none is named.
@@ -247,6 +257,14 @@ impl PartialEq for StepHash {
     }
 }
 
+/// A net of several names, of which the board of an imported design has another than the one
+/// CopperCraft chooses. It only counts while `board` is still a name the sheets give that net.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct NetName {
+    pub sheets: String,
+    pub board: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
@@ -263,6 +281,9 @@ pub struct Project {
     /// Signal harness types (SPI, I2C...) schematic harness connectors can carry.
     #[serde(default)]
     pub harness_types: Vec<sch::HarnessType>,
+    /// What the imported board calls the nets that CopperCraft would name otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_names: Vec<NetName>,
     #[serde(default)]
     pub models: Shared<Vec<Model>>,
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
@@ -271,6 +292,10 @@ pub struct Project {
     /// It has a logo whose file was not there when it was opened: a save keeps naming it.
     #[serde(skip)]
     pub logo_missing: bool,
+    /// Board name and keepout id of the kinds an old file had that opening it could not give an
+    /// owner ([`pcb::Board::own_keepout_kinds`]): `project.open` warns.
+    #[serde(skip)]
+    pub unowned_kinds: Vec<(String, Id)>,
     /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
     #[serde(skip)]
     pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,
@@ -325,6 +350,12 @@ impl Project {
         self.next_id = self.next_id.max(1);
         self.next_id += 1;
         Id(self.next_id - 1)
+    }
+
+    /// Give the items of a footprint that goes on a board ids of their own: from the library they
+    /// have those of there, which other objects of the design can have too.
+    pub fn own_items(&mut self, footprint: &mut pcb::Footprint) {
+        footprint.items.iter_mut().for_each(|i| i.id = self.new_id());
     }
 
     /// The active variant, if one is chosen.

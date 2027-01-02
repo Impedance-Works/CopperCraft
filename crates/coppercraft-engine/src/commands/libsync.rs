@@ -23,6 +23,9 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
                 if o.at != n.at || o.length != n.length || o.angle != n.angle { what.push("moved".to_string()) }
                 if o.electrical != n.electrical { what.push(format!("type {:?} -> {:?}", o.electrical, n.electrical)) }
                 if o.hidden != n.hidden { what.push("visibility".to_string()) }
+                if o.hide_number != n.hide_number { what.push("number visibility".to_string()) }
+                if o.hide_name != n.hide_name { what.push("name visibility".to_string()) }
+                if what.is_empty() { what.push("other".to_string()) }
                 changed.push(json!({"pin": n.number, "changes": what}));
             }
             _ => {}
@@ -33,7 +36,7 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
             removed.push(json!(format!("{} ({})", o.number, o.name)));
         }
     }
-    let graphics = old.shapes != new.shapes;
+    let graphics = !same_content(&old.shapes, new.shapes.clone());
     if added.is_empty() && removed.is_empty() && changed.is_empty() && !graphics {
         return None;
     }
@@ -41,22 +44,45 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
 }
 
 /// The silk, courtyard, copper shapes and text of a footprint, without nets. The designator and
-/// comment texts are left out: they are the component's, and move and rename with it.
-fn graphics(f: &pcb::Footprint, c: &pcb::Component) -> Vec<pcb::Kind> {
+/// comment texts are left out: they are the component's, and move and rename with it. `skip` names
+/// the items that are the component's own callout lines, which a reload keeps.
+fn graphics(f: &pcb::Footprint, c: &pcb::Component, skip: &[coppercraft_model::Id]) -> Vec<pcb::Kind> {
     let own = |t: &str| {
         t.eq_ignore_ascii_case(".Designator") || t.eq_ignore_ascii_case(".Comment") || t == c.designator
             || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == t)
     };
-    f.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(_) => None,
-        pcb::Kind::Text(t) if own(&t.text) => None,
-        pcb::Kind::Pour(p) => Some(pcb::Kind::Pour(pcb::Pour { net: None, ..p.clone() })),
-        k => Some(k.clone()),
+    f.items.iter().filter_map(|i| {
+        if skip.contains(&i.id) { return None }
+        match &i.kind {
+            pcb::Kind::Pad(_) => None,
+            pcb::Kind::Text(t) if own(&t.text) => None,
+            pcb::Kind::Pour(p) => Some(pcb::Kind::Pour(pcb::Pour { net: None, fill: Default::default(), poured: 0, ..p.clone() })),
+            k => Some(k.clone()),
+        }
     }).collect()
 }
 
-/// Do the two hold the same shapes, in any order?
-fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
+/// "paste expansion 0.05 to -0.1 mm" from one change of `fp_saving::pad_changes`.
+fn change_text((what, was, now): &(&'static str, Option<String>, String)) -> String {
+    let tidy = |text: &str| -> String {
+        if let Some(v) = text.strip_suffix(" mm").and_then(|x| x.trim().parse::<f64>().ok()) {
+            return format!("{} mm", if v == 0.0 { 0.0 } else { v });
+        }
+        text.to_string()
+    };
+    let now = tidy(now);
+    match was {
+        Some(was) => {
+            let was = tidy(was);
+            let was = if now.ends_with(" mm") { was.strip_suffix(" mm").unwrap_or(was.as_str()).to_string() } else { was };
+            format!("{what} {was} to {now}")
+        }
+        None => format!("{what} {now}"),
+    }
+}
+
+/// Do the two hold the same content, in any order?
+fn same_content<T: PartialEq>(a: &[T], mut b: Vec<T>) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
 }
 
@@ -102,20 +128,21 @@ pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppe
         if !count && new_only.is_empty() {
             continue;
         }
-        let mut what = vec![];
+        let mut what: Vec<String> = vec![];
+        let mut details: Vec<String> = vec![];
         if let (Some(n), Some(o)) = (new_only.first(), was.first()) {
-            if o.at != n.at || o.angle != n.angle { what.push("moved") }
-            if o.shape != n.shape || o.size != n.size { what.push("shape or size") }
-            if o.hole != n.hole { what.push("hole") }
-            if o.layer != n.layer { what.push("layer") }
-            if what.is_empty() { what.push("other") }
+            if o.size != n.size { what.push("shape or size".into()) }
+            details.extend(super::fp_saving::pad_changes(o, n).iter().map(change_text));
+            if what.is_empty() { what.extend(details.iter().cloned()); }
+            if what.is_empty() { what.push("other".into()) }
         }
-        if count { what.push("count") }
-        changed.push(json!({"pad": first.name, "changes": what}));
+        if count { what.push("count".into()) }
+        changed.push(json!({"pad": first.name, "changes": what, "details": details}));
     }
-    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b.file.clear(); b }).collect::<Vec<_>>();
+    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b.file.clear(); b.origin = None; b }).collect::<Vec<_>>();
     let bodies = strip(old) != strip(new);
-    let drawn = !same_shapes(&graphics(old, c), graphics(new, c));
+    let callouts: Vec<coppercraft_model::Id> = super::silk::callout::lines(c).map(|i| i.id).collect();
+    let drawn = !same_content(&graphics(old, c, &callouts), graphics(new, c, &[]));
     if added.is_empty() && removed.is_empty() && changed.is_empty() && !drawn && !bodies && !model_to_embed {
         return None;
     }
@@ -137,26 +164,30 @@ pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Foot
 }
 
 /// Pin numbers that sit in each other's places on the sheet and in the library, as after a pin
-/// swap carried back from the board. A place is a pin's side and its order along that side among
-/// the pins both symbols have, so a resized symbol still matches.
+/// swap carried back from the board. A swap changes a pin's number, name and type but not where
+/// it sits, so places are matched by position, length and angle; pins a redraw moved, turned or
+/// mirrored are not swaps.
 fn swapped_pins(old: &sch::Symbol, new: &sch::Symbol) -> Vec<String> {
-    let places = |s: &sch::Symbol, other: &sch::Symbol| {
-        let mut pins: Vec<&sch::Pin> = s.pins.iter().filter(|p| other.pins.iter().any(|o| o.number == p.number)).collect();
-        pins.sort_by_key(|p| (p.angle.round() as i64, p.at.x, p.at.y, p.number.clone()));
-        let mut out = std::collections::BTreeMap::new();
-        let (mut side, mut k) = (i64::MIN, 0);
-        for p in pins {
-            let a = p.angle.round() as i64;
-            (side, k) = (a, if a == side { k + 1 } else { 0 });
-            out.insert((a, k), p.number.clone());
+    let place = |p: &sch::Pin| (p.at.x, p.at.y, p.length, p.angle.to_bits());
+    let (mut po, mut pn) = (std::collections::BTreeMap::<_, Vec<&sch::Pin>>::new(), std::collections::BTreeMap::<_, Vec<&sch::Pin>>::new());
+    for p in &old.pins {
+        po.entry(place(p)).or_default().push(p);
+    }
+    for p in &new.pins {
+        pn.entry(place(p)).or_default().push(p);
+    }
+    let mut moved: Vec<(&str, &str)> = vec![];
+    for (key, o) in &po {
+        let Some(n) = pn.get(key) else { continue };
+        if let ([a], [b]) = (o.as_slice(), n.as_slice())
+            && a.number != b.number
+        {
+            moved.push((a.number.as_str(), b.number.as_str()));
         }
-        out
-    };
-    let (po, pn) = (places(old, new), places(new, old));
-    let moved: Vec<(&String, &String)> = po.iter().filter_map(|(k, a)| pn.get(k).filter(|b| *b != a).map(|b| (a, b))).collect();
-    // Only an exchange of numbers, not pins that moved to another side.
-    let mut was: Vec<String> = moved.iter().map(|m| m.0.clone()).collect();
-    let mut is: Vec<String> = moved.iter().map(|m| m.1.clone()).collect();
+    }
+    // Only an exchange of numbers, not pins that were added, removed or moved.
+    let mut was: Vec<String> = moved.iter().map(|m| m.0.to_string()).collect();
+    let mut is: Vec<String> = moved.iter().map(|m| m.1.to_string()).collect();
     was.sort();
     is.sort();
     if was == is { was } else { vec![] }
@@ -171,7 +202,7 @@ struct U {
     allow_pin_changes: bool,
 }
 
-cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
+cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins have exchanged places against the library (as after sch.update_from_pcb carries back a board pin swap; a moved, turned or mirrored pin is not a swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
     example: json!({"designators": ["R1"], "apply": false}),
     run: |s, v| {
         let a: U = params("library.update_symbols", v)?;
@@ -208,8 +239,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
                 e["description_changed"] = json!(c.description != part.description);
                 e["units_changed"] = json!(c.part_count != part.unit_count());
                 e["sheet"] = json!(sh.name);
-                if let Some(h) = e.get("pins_changed").and_then(Value::as_array).filter(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
-                    let _ = h;
+                if e.get("pins_changed").and_then(Value::as_array).is_some_and(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
                     e["note"] = json!("a moved pin leaves its wire where it was; check the wiring after applying");
                 }
                 report.push(e);
@@ -260,11 +290,11 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for it in &sh.items {
                 let sch::Kind::Component(c) = &it.kind else { continue };
                 let hit = match &part {
-                    Some(p) => c.lib_ref.eq_ignore_ascii_case(&p.id),
+                    Some(p) => s.library.refers_to(&c.lib_ref, &p.id),
                     None => c.footprints.iter().any(|f| f.eq_ignore_ascii_case(&fp_name)),
                 };
                 if !hit { continue }
-                let current = s.library.get(&c.lib_ref).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count());
+                let current = s.library.get(&c.lib_ref).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count() && c.description == p.description);
                 sheets.push(json!({"designator": c.designator, "sheet": sh.name, "lib_ref": c.lib_ref, "symbol_current": current}));
                 designators.push((c.designator.clone(), c.unique_id.clone()));
             }
@@ -322,11 +352,49 @@ mod tests {
                 p.size.x += 100_000;
             }
             let d = super::footprint_changes(&board, &c, &part).unwrap();
-            assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["shape or size"]}]), "{d}");
+            assert_eq!(d["pads_changed"][0]["pad"], json!("2"), "{d}");
+            assert_eq!(d["pads_changed"][0]["changes"], json!(["shape or size"]), "{d}");
+            assert_eq!(d["pads_changed"][0]["details"].as_array().unwrap().len(), 1, "{d}");
             c.footprint.items.remove(i);
             let d = super::footprint_changes(&board, &c, &part).unwrap();
-            assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["count"]}]), "{d}");
+            assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["count"], "details": []}]), "{d}");
         }
+    }
+
+    #[test]
+    fn footprint_comparison_ignores_ids_order_and_import_origins() {
+        let s = placed();
+        let mut part = s.library.get("RES-0603").unwrap().clone();
+        let board = s.project.boards[0].clone();
+        let mut c = board.components[0].clone();
+        c.footprint.items.reverse();
+        for (i, item) in c.footprint.items.iter_mut().enumerate() {
+            item.id = coppercraft_model::Id(9000 + i as u64);
+        }
+        assert_eq!(super::footprint_changes(&board, &c, &part), None, "item ids and pad order are not differences");
+        let body = coppercraft_model::pcb::Body::for_model(
+            vec![coppercraft_model::geom::pt(0, 0), coppercraft_model::geom::pt(1_000_000, 0), coppercraft_model::geom::pt(0, 1_000_000)],
+            None,
+        );
+        part.footprint.bodies.push(body.clone());
+        let mut placed_body = body;
+        placed_body.origin = Some(coppercraft_model::Origin { file: "Board.PcbDoc".into(), stream: "Body".into(), index: 3 });
+        c.footprint.bodies.push(placed_body);
+        assert_eq!(super::footprint_changes(&board, &c, &part), None, "an import origin is not a body difference");
+        let mut changed = c.clone();
+        changed.footprint.bodies[0].height = 1_000_000;
+        assert_eq!(super::footprint_changes(&board, &changed, &part).unwrap()["bodies_changed"], json!(true));
+    }
+
+    #[test]
+    fn symbol_comparison_ignores_shape_order() {
+        let s = placed();
+        let mut sym = s.project.sch_components().next().unwrap().1.symbol.clone();
+        let line = |a, b| coppercraft_model::sch::Shape::Line { a: coppercraft_model::geom::pt(a, 0), b: coppercraft_model::geom::pt(b, 0), width: 10 };
+        sym.shapes = vec![line(0, 2), line(1, 3)];
+        let mut swapped = sym.clone();
+        swapped.shapes.reverse();
+        assert_eq!(super::symbol_changes(&sym, &swapped), None);
     }
 
     #[test]
@@ -405,6 +473,8 @@ mod tests {
         let mut s = placed();
         let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
         lib.description = "another".into();
+        let w = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((&w["schematic"][0]["symbol_current"], &w["out_of_date"]), (&json!(false), &json!(1)), "{w}");
         let (before, undo) = (s.project.clone(), s.undo.len());
         let p = s.run("library.update_symbols", json!({})).unwrap();
         assert_eq!((&s.project, s.undo.len()), (&before, undo), "a preview changes nothing");
@@ -413,8 +483,22 @@ mod tests {
         let a = s.run("library.update_symbols", json!({"apply": true})).unwrap();
         assert_eq!(a["changes"], p["changes"]);
         assert_eq!(s.undo.len(), undo + 1);
+        let w = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((&w["schematic"][0]["symbol_current"], &w["out_of_date"]), (&json!(true), &json!(0)), "{w}");
         s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_pin_display_change_is_reported_with_a_reason() {
+        let mut s = placed();
+        let number = {
+            let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+            lib.symbol.pins[0].hide_number ^= true;
+            lib.symbol.pins[0].number.clone()
+        };
+        let p = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!(p["changes"][0]["pins_changed"], json!([{"pin": number, "changes": ["number visibility"]}]), "{p}");
     }
 
     #[test]
@@ -426,5 +510,182 @@ mod tests {
         assert!(e.contains("R1 loses pin"), "{e}");
         assert!(s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).is_ok());
         assert!(s.run("library.where_used", json!({})).is_err());
+    }
+
+    fn symbol_with(pins: &[(&str, i64, i64, f64)]) -> coppercraft_model::sch::Symbol {
+        let base = crate::session();
+        let template = base.library.get("RES-0603").unwrap().symbol.pins[0].clone();
+        let mut s = coppercraft_model::sch::Symbol::default();
+        for &(number, x, y, angle) in pins {
+            s.pins.push(coppercraft_model::sch::Pin {
+                number: number.into(),
+                name: number.into(),
+                at: coppercraft_model::geom::pt(x, y),
+                length: 1_000_000,
+                angle,
+                ..template.clone()
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn a_symbol_moved_turned_mirrored_or_renamed_is_not_a_pin_swap() {
+        let old = symbol_with(&[("1", 3, 0, 0.0), ("2", 0, 2, 90.0), ("3", -1, 0, 180.0), ("4", 0, -4, 270.0)]);
+        let mut turned = old.clone();
+        for p in &mut turned.pins {
+            p.at = coppercraft_model::geom::pt(-p.at.y, p.at.x);
+            p.angle = (p.angle + 90.0).rem_euclid(360.0);
+        }
+        assert_eq!(super::swapped_pins(&old, &turned), Vec::<String>::new());
+        let mut mirrored = old.clone();
+        for p in &mut mirrored.pins {
+            p.at = coppercraft_model::geom::pt(-p.at.x, p.at.y);
+            p.angle = (180.0 - p.angle).rem_euclid(360.0);
+        }
+        assert_eq!(super::swapped_pins(&old, &mirrored), Vec::<String>::new());
+        let mut moved = old.clone();
+        moved.pins[0].at.y = 5;
+        assert_eq!(super::swapped_pins(&old, &moved), Vec::<String>::new());
+        let mut renamed = old.clone();
+        renamed.pins[0].name = "SIG".into();
+        assert_eq!(super::swapped_pins(&old, &renamed), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pins_that_exchanged_places_are_still_a_pin_swap() {
+        let library = symbol_with(&[("1", 3, 0, 0.0), ("2", -1, 0, 180.0)]);
+        let mut placed = library.clone();
+        placed.pins[0].number = "2".into();
+        placed.pins[1].number = "1".into();
+        assert_eq!(super::swapped_pins(&placed, &library), vec!["1".to_string(), "2".to_string()]);
+    }
+
+    #[test]
+    fn moving_pins_in_a_redrawn_symbol_is_not_a_pin_swap() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-RECEPTACLE-16P", "at": ["600mil", "2100mil"], "designator": "J1"})).unwrap();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "USB-C-RECEPTACLE-16P").unwrap();
+        let min = lib.symbol.pins.iter().filter(|p| p.angle == 180.0).map(|p| p.at.y).min().unwrap();
+        let moved = lib.symbol.pins.iter_mut().find(|p| p.angle == 180.0).unwrap();
+        moved.at.y = min - 123_456;
+        let p = s.run("library.update_symbols", json!({"designators": ["J1"]})).unwrap();
+        assert_eq!(p["count"], 1, "{p}");
+        assert!(p["changes"][0].get("pins_swapped").is_none(), "{p}");
+    }
+
+    #[test]
+    fn pad_differences_are_named_with_old_and_new_values() {
+        use coppercraft_model::pcb;
+        let s = placed();
+        let board = s.project.boards[0].clone();
+        let base = s.library.get("RES-0603").unwrap().clone();
+        let change = |edit: &dyn Fn(&mut pcb::Pad)| {
+            let mut part = base.clone();
+            for i in &mut part.footprint.items {
+                if let pcb::Kind::Pad(pad) = &mut i.kind && pad.name == "1" {
+                    (*edit)(pad);
+                }
+            }
+            let d = super::footprint_changes(&board, &board.components[0], &part).unwrap();
+            let changed = d["pads_changed"].as_array().unwrap();
+            assert_eq!(changed.len(), 1, "{d}");
+            assert_eq!(changed[0]["pad"], json!("1"), "{d}");
+            let details: Vec<String> = changed[0]["details"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            assert_eq!(details.len(), 1, "{d}");
+            details[0].clone()
+        };
+        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.paste = Some(-100_000)), "paste expansion by the rule to -0.1 mm");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.at.x += 2_000), "position moved 0.002 mm right");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.mask = Some(-50_000)), "solder mask expansion by the rule to -0.05 mm");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.shape = pcb::PadShape::RoundRect(50)), "corner radius 25% to 50%");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.hole = Some(pcb::Hole { diameter: 800_000, slot: None, plated: true })), "hole diameter none to 0.8 mm");
+        // Plating on its own: the board and the library have the same hole but for that.
+        let mut board_hole = board.clone();
+        let mut part_hole = base.clone();
+        for (f, plated) in [(&mut board_hole.components[0].footprint, true), (&mut part_hole.footprint, false)] {
+            for i in &mut f.items {
+                if let pcb::Kind::Pad(pad) = &mut i.kind && pad.name == "1" {
+                    pad.hole = Some(pcb::Hole { diameter: 800_000, slot: None, plated });
+                }
+            }
+        }
+        let d = super::footprint_changes(&board_hole, &board_hole.components[0], &part_hole).unwrap();
+        assert_eq!(d["pads_changed"][0]["details"], json!(["plating plated to not plated"]), "{d}");
+    }
+
+    #[test]
+    fn every_built_in_part_matches_the_board_after_an_update() {
+        for p in coppercraft_parts::builtin() {
+            let mut s = crate::session();
+            s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+            if s.run("sch.place.part", json!({"sheet": 0, "part": p.id.clone(), "at": ["600mil", "2100mil"], "designator": "X1"})).is_err() {
+                continue;
+            }
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+            s.run("pcb.update_from_schematic", json!({})).unwrap();
+            if s.project.boards[0].components.is_empty() {
+                continue;
+            }
+            let ask = |s: &mut Session| s.run("pcb.tools.update_from_library", json!({})).unwrap()["count"].as_u64().unwrap();
+            assert_eq!(ask(&mut s), 0, "{} right after Update PCB", p.id);
+            let _ = s.run("pcb.tools.update_from_library", json!({"apply": true})).unwrap();
+            let d = s.project.boards[0].components[0].designator.clone();
+            s.run("pcb.tools.update_footprint_from_library", json!({"designators": [d]})).unwrap();
+            assert_eq!(ask(&mut s), 0, "{} after reloading it", p.id);
+        }
+    }
+
+    #[test]
+    fn a_placed_resistor_stays_current_when_turned_flipped_or_its_text_moved() {
+        for (layer, rotation, move_text) in [("top", 0.0, false), ("bottom", 0.0, false), ("top", 90.0, false), ("top", 45.0, false), ("top", 0.0, true)] {
+            let mut s = placed();
+            s.run("pcb.component.set", json!({"designator": "R1", "layer": layer, "rotation": rotation})).unwrap();
+            if move_text {
+                s.run("pcb.text.move", json!({"designator": "R1", "dx": "1mm"})).unwrap();
+            }
+            let ask = |s: &mut Session| s.run("pcb.tools.update_from_library", json!({})).unwrap()["count"].as_u64().unwrap();
+            assert_eq!(ask(&mut s), 0, "{layer} {rotation} {move_text}");
+            let _ = s.run("pcb.tools.update_from_library", json!({"apply": true})).unwrap();
+            s.run("pcb.tools.update_footprint_from_library", json!({"designators": ["R1"]})).unwrap();
+            assert_eq!(ask(&mut s), 0, "{layer} {rotation} {move_text} after reloading");
+        }
+    }
+
+    #[test]
+    fn callout_lines_stay_with_the_part_and_are_not_a_library_change() {
+        use coppercraft_model::pcb;
+        let s = placed();
+        let board = s.project.boards[0].clone();
+        let mut c = board.components[0].clone();
+        let id = coppercraft_model::Id(9001);
+        c.footprint.items.push(pcb::Item {
+            id,
+            origin: None,
+            net: None,
+            kind: pcb::Kind::Track { layer: pcb::Layer::TopOverlay, a: coppercraft_model::geom::pt(0, 0), b: coppercraft_model::geom::pt(1_000_000, 0), width: 150_000 },
+        });
+        c.params.push(coppercraft_model::Param { name: "_SilkCallouts".into(), value: serde_json::to_string(&json!([{"lines": [id.0], "texts": []}])).unwrap() });
+        let part = s.library.get("RES-0603").unwrap().clone();
+        assert_eq!(super::footprint_changes(&board, &c, &part), None);
+    }
+
+    #[test]
+    fn a_multi_unit_part_does_not_report_pin_swaps_when_a_pin_moves() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        for x in ["1000mil", "3000mil"] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"], "designator": "U1"})).unwrap();
+        }
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "OPAMP-DUAL-SOIC8").unwrap();
+        let min = lib.units[0].pins.iter().filter(|p| p.angle == 180.0).map(|p| p.at.y).min().unwrap();
+        let moved = lib.units[0].pins.iter_mut().filter(|p| p.angle == 180.0).find(|p| p.at.y != min).unwrap();
+        moved.at.y = min - 123_456;
+        let p = s.run("library.update_symbols", json!({"designators": ["U1"]})).unwrap();
+        let ch = p["changes"].as_array().unwrap();
+        assert!(!ch.is_empty(), "{p}");
+        assert!(ch.iter().all(|e| e.get("pins_swapped").is_none()), "{p}");
     }
 }

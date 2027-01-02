@@ -137,7 +137,12 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         // editor's storage holds the maximised window, which would put the run back on screen at
         // full size (and make every shot a slow 6000 px PNG). A file of its own never holds any.
         let persistence_path = Some(headless_state(std::process::id()));
-        return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path, event_loop_builder, ..Default::default() };
+        let mut options = eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path, event_loop_builder, ..Default::default() };
+        // A timing run must not wait for the screen: a frame would never take less than its refresh.
+        if std::env::var_os("COPPERCRAFT_FPS").is_some() {
+            options.wgpu_options.surface.present_mode = eframe::egui_wgpu::wgpu::PresentMode::AutoNoVsync;
+        }
+        return options;
     }
     let viewport = egui::ViewportBuilder::default().with_title("CopperCraft").with_icon(icon());
     let viewport = if splash {
@@ -192,9 +197,9 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     p.image(art.name.id(), name, uv, SILK);
     let line = |y: f32, text: &str, size: f32, color: Color32| p.text(pos2(left, name.bottom() + y * s), Align2::LEFT_TOP, text, font(size), color);
     line(17.0, "Schematic capture and PCB design", 18.0, SILK);
-    line(46.0, &format!("Version {}", crate::version_label()), 14.0, quiet);
-    if let Some(built_at) = crate::build_time_label() {
-        line(66.0, &built_at, 14.0, quiet);
+    line(46.0, &format!("Version {}", crate::version::label()), 14.0, quiet);
+    if let Some(built) = crate::version::built_line() {
+        line(66.0, &built, 14.0, quiet);
     }
 
     // Status and copyright along the bottom.
@@ -543,7 +548,7 @@ impl eframe::App for Boot {
                     // A start without the splash: its first frames, for COPPERCRAFT_TIMING.
                     self.shell_frame(ui, frame, "first");
                 } else if let Some(shell) = &mut self.shell {
-                    shell.ui(ui, frame);
+                    shell.timed_ui(ui, frame);
                 }
             }
         }

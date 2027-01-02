@@ -5,18 +5,19 @@ use crate::pcb::capsule;
 use coppercraft_altium::pcb::{PcbDoc, Primitive, Record, Region};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, pt};
 use coppercraft_model::outline::fill_ring;
-use coppercraft_model::pcb::{Board, Item, KeepOutKinds, KeptOut, Kind, Layer, RegionKind};
+use coppercraft_model::pcb::{Board, Item, KeepOutKinds, KeepOutOwner, KeptOut, Kind, Layer, RegionKind};
 
 pub(crate) use coppercraft_model::pcb::KEEPOUT_REV;
 
 /// Every kind of object a keepout can keep out: via, track, copper, SMD pad, through-hole pad.
 pub(crate) const ALL: i64 = 0b11111;
 
-/// `kind` as the keepout it is, when its record is `flagged` and it is on a copper layer.
-pub(crate) fn read(kind: Kind, flagged: bool) -> Kind {
+/// `kind` as the keepout it is, when its record is `flagged` and it is on a copper layer. `band`
+/// is whether an arc's region has the extra room of an import from [`crate::pcb::KEEPOUT_ARC_REV`].
+pub(crate) fn read(kind: Kind, flagged: bool, band: bool) -> Kind {
     let (layer, polygon) = match kind {
         Kind::Track { layer, a, b, width } if flagged && layer.is_copper() => (layer, capsule(a, b, width)),
-        Kind::Arc { layer, arc, width } if flagged && layer.is_copper() => (layer, thick(arc, width)),
+        Kind::Arc { layer, arc, width } if flagged && layer.is_copper() => (layer, thick(arc, width, band)),
         Kind::Fill { layer, a, b, angle } if flagged && layer.is_copper() => (layer, Polygon::new(fill_ring(a, b, angle))),
         kind => return kind,
     };
@@ -25,7 +26,7 @@ pub(crate) fn read(kind: Kind, flagged: bool) -> Kind {
 
 /// The object of `stream` a keepout `region` on `layer` was read from, the opposite of [`read`].
 /// `None` for a region, and when the shape was edited into one that object cannot have.
-pub(crate) fn drawn(stream: &str, layer: Layer, region: &Polygon) -> Option<Kind> {
+pub(crate) fn drawn(stream: &str, layer: Layer, region: &Polygon, band: bool) -> Option<Kind> {
     let p = &region.outline;
     let mid = |a: Point, b: Point| pt((a.x + b.x) / 2, (a.y + b.y) / 2);
     let kind = match (stream, p.len()) {
@@ -35,10 +36,10 @@ pub(crate) fn drawn(stream: &str, layer: Layer, region: &Polygon) -> Option<Kind
             let half = pt((p[0].distance(p[1]) / 2.0).round() as Coord, (p[1].distance(p[2]) / 2.0).round() as Coord);
             Kind::Fill { layer, a: c - half, b: c + half, angle: (side.y as f64).atan2(side.x as f64).to_degrees() }
         }
-        ("Arcs6", _) => middle(p).map(|(arc, width)| Kind::Arc { layer, arc, width })?,
+        ("Arcs6", _) => middle(p, band).map(|(arc, width)| Kind::Arc { layer, arc, width })?,
         _ => return None,
     };
-    let Kind::Region { polygon, .. } = read(kind.clone(), true) else { return None };
+    let Kind::Region { polygon, .. } = read(kind.clone(), true, band) else { return None };
     // A mirrored part turns the ring round, so any order will do.
     let on = |a: &[Point], b: &[Point]| a.iter().all(|p| b.iter().any(|q| p.distance(*q) <= NEAR));
     (region.holes.is_empty() && on(p, &polygon.outline) && on(&polygon.outline, p)).then_some(kind)
@@ -47,9 +48,12 @@ pub(crate) fn drawn(stream: &str, layer: Layer, region: &Polygon) -> Option<Kind
 /// How far rounding to Altium's units and turning with a part can move a point.
 const NEAR: f64 = 20.0;
 
+/// Extra room round the true arc in [`thick`], so a chord never cuts into it.
+const BAND_ERR: Coord = 1_002;
+
 /// The arc and width that [`thick`] made `ring` from. The ring begins with the outer side, so
 /// the longest run of points on one circle from its start is that.
-fn middle(ring: &[Point]) -> Option<(Arc, Coord)> {
+fn middle(ring: &[Point], band: bool) -> Option<(Arc, Coord)> {
     let first = *ring.first()?;
     let (centre, end) = (2..ring.len()).rev().find_map(|e| {
         let c = centre(first, ring[e / 2], ring[e])?;
@@ -61,7 +65,8 @@ fn middle(ring: &[Point]) -> Option<(Arc, Coord)> {
     let end = if ring.get(end + 1) == Some(&first) { end + 1 } else { end };
     let sweep: f64 = ring[..=end].windows(2).map(|w| (angle(w[1]) - angle(w[0]) + 180.0).rem_euclid(360.0) - 180.0).sum();
     let inner = ring.iter().map(|p| p.distance(centre)).fold(outer, f64::min);
-    Some((Arc { centre, radius: ((outer + inner) / 2.0).round() as Coord, start: angle(first), sweep }, (outer - inner).round() as Coord))
+    let width = (outer - inner - if band { 2.0 * BAND_ERR as f64 } else { 0.0 }).round() as Coord;
+    Some((Arc { centre, radius: ((outer + inner) / 2.0).round() as Coord, start: angle(first), sweep }, width))
 }
 
 /// The centre of the circle through three points.
@@ -75,24 +80,26 @@ fn centre(a: Point, b: Point, c: Point) -> Option<Point> {
 
 /// What an arc `width` wide with round ends covers, as one ring: a full circle is cut open where
 /// it starts, and one as wide as its radius is the whole disc.
-fn thick(arc: Arc, width: Coord) -> Polygon {
+fn thick(arc: Arc, width: Coord, band: bool) -> Polygon {
     const ERR: Coord = 1_000;
+    let e = if band { BAND_ERR } else { 0 };
     let half = width / 2;
-    let side = |radius: Coord| Arc { radius, ..arc }.flatten(ERR);
-    let (outer, mut inner) = (side(arc.radius + half), if arc.radius > half { side(arc.radius - half) } else { vec![] });
+    let side = |radius: Coord| Arc { radius: radius + e, ..arc }.flatten(ERR);
+    let inner_radius = arc.radius - half - e;
+    let (outer, mut inner) = (side(arc.radius + half), if arc.radius > half + e { Arc { radius: inner_radius, ..arc }.flatten(ERR) } else { vec![] });
     inner.reverse();
     // The ends of a nearly full circle run into each other: closed, it covers the gap too.
     let gap = (360.0 - arc.sweep.abs()).max(0.0).to_radians() * arc.radius as f64;
     if inner.is_empty() || gap <= width as f64 {
         let full = |radius: Coord| Arc { radius, sweep: 360.0, ..arc }.flatten(ERR);
-        let mut ring = full(arc.radius + half);
+        let mut ring = full(arc.radius + half + e);
         if !inner.is_empty() {
-            ring.extend(full(arc.radius - half).into_iter().rev());
+            ring.extend(full(inner_radius).into_iter().rev());
         }
         return Polygon::new(ring);
     }
     let turn = 180.0_f64.copysign(arc.sweep);
-    let cap = |centre: Point, start: f64| Arc { centre, radius: half, start, sweep: turn }.flatten(ERR);
+    let cap = |centre: Point, start: f64| Arc { centre, radius: half + e, start, sweep: turn }.flatten(ERR);
     let mut ring = [outer, cap(arc.end_point(), arc.end_angle()), inner, cap(arc.start_point(), arc.start + 180.0)].concat();
     ring.dedup();
     Polygon::new(ring)
@@ -105,6 +112,7 @@ pub(crate) fn flagged(doc: &PcbDoc, stream: &str, i: usize) -> bool {
         "Arcs6" => doc.arcs().get(i).is_some_and(Primitive::is_keepout),
         "Fills6" => doc.fills().get(i).is_some_and(Primitive::is_keepout),
         "Regions6" => doc.regions().get(i).is_some_and(Primitive::is_keepout),
+        "ShapeBasedRegions6" => doc.shape_regions().get(i).is_some_and(Primitive::is_keepout),
         _ => false,
     }
 }
@@ -131,7 +139,7 @@ fn only<P: Primitive>(p: &P, at: usize) -> Option<Vec<KeptOut>> {
 /// The keepouts of `b`, just read from `doc`, that keep out only some kinds of object.
 pub(crate) fn kinds(doc: &PcbDoc, b: &Board) -> Vec<KeepOutKinds> {
     let region = |r: &Region| r.props().get_i64(RESTRICTIONS).filter(|_| r.is_keepout()).and_then(some);
-    let of = |it: &Item| {
+    let of = |(owner, it): (KeepOutOwner, &Item)| {
         let o = it.origin.as_ref()?;
         let i = o.index as usize;
         let kinds = match o.stream.as_str() {
@@ -139,11 +147,13 @@ pub(crate) fn kinds(doc: &PcbDoc, b: &Board) -> Vec<KeepOutKinds> {
             "Arcs6" => only(doc.arcs().get(i)?, ARC),
             "Fills6" => only(doc.fills().get(i)?, FILL),
             "Regions6" => region(doc.regions().get(i)?),
+            "ShapeBasedRegions6" => region(doc.shape_regions().get(i)?),
             _ => None,
         };
-        Some(KeepOutKinds { id: it.id, kinds: kinds? })
+        Some(KeepOutKinds { id: it.id, kinds: kinds?, owner })
     };
-    b.components.iter().flat_map(|c| &c.footprint.items).chain(b.items.iter().map(|i| &**i)).filter_map(of).collect()
+    let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (KeepOutOwner::Component(c.id), i)));
+    parts.chain(b.items.iter().map(|i| (KeepOutOwner::Board, &**i))).filter_map(of).collect()
 }
 
 /// The property of a region that says what its keepout keeps out.

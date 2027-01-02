@@ -1,7 +1,7 @@
 //! Show or hide one parameter's text on many schematic parts in one step, as editing the
 //! Parameter Manager or the Properties panel would do part by part.
 
-use super::comp_params::set_visible;
+use super::comp_params::{owned, set_visible};
 use crate::{Command, Error, Sel, params};
 use coppercraft_model::sch;
 use serde::Deserialize;
@@ -33,17 +33,21 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
         if let Some(i) = a.sheet.filter(|&i| i >= s.project.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", s.project.sheets.len())));
         }
+        super::comp_params::check_designators(s, a.designators.as_deref())?;
         let selected: Vec<(usize, u64)> = if a.selection {
             s.selection.iter().filter_map(|x| if let Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None }).collect()
         } else {
             vec![]
         };
-        let (mut changed, mut already, mut without) = (0usize, 0usize, 0usize);
+        let (mut changed, mut already, mut without, mut matched) = (0usize, 0usize, 0usize, 0usize);
         let (mut ids, mut names) = (vec![], Vec::<String>::new());
         for (si, sheet) in s.project.sheets.iter_mut().enumerate() {
             if a.sheet.is_some_and(|x| x != si) {
                 continue;
             }
+            sheet.items.iter_mut().for_each(|i| {
+                owned(i);
+            });
             let room = sch::LabelRoom::new(sheet);
             for it in &mut sheet.items {
                 let id = it.id.0;
@@ -54,6 +58,7 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
                 if a.selection && !selected.contains(&(si, id)) {
                     continue;
                 }
+                matched += 1;
                 for p in &c.params {
                     if !p.name.starts_with('_') && names.len() < 10 && !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
                         names.push(p.name.clone());
@@ -79,6 +84,22 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
             }
         }
         if changed + already == 0 {
+            if matched == 0 {
+                let ask = if let Some(ds) = &a.designators {
+                    if ds.is_empty() {
+                        "no designators were given: give at least one, or leave `designators` out for every part".to_string()
+                    } else {
+                        format!("no part matches the designators {}: check them, or leave `designators` out for every part", ds.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(", "))
+                    }
+                } else if a.selection {
+                    "no selected part matches: select one or more parts on the schematic, or use `designators` or `sheet`".to_string()
+                } else if let Some(i) = a.sheet {
+                    format!("no part on sheet {i} matches: choose another sheet, or leave `sheet` out for every part")
+                } else {
+                    "no part matches: the project has no parts (place one with sch.place.part)".to_string()
+                };
+                return Err(Error::Refused(ask));
+            }
             let list = if names.is_empty() { "none".to_string() } else { names.join(", ") };
             return Err(Error::Refused(format!("no part has `{name}`; the parts have {list}")));
         }
@@ -153,5 +174,34 @@ mod tests {
         let r = s.run("sch.parameters.show", json!({"name": "Tolerance", "visible": true, "sheet": 0})).unwrap();
         assert_eq!((r["changed"].as_u64(), r["already"].as_u64(), r["without"].as_u64()), (Some(2), Some(0), Some(1)), "{r}");
         assert!(has_text(&s, "R1") && has_text(&s, "R2"));
+    }
+
+    #[test]
+    fn a_filter_that_matches_no_part_says_so() {
+        let mut s = three_parts();
+        s.run("sch.sheet.add", json!({"name": "Empty"})).unwrap();
+        let before = (has_text(&s, "R1"), has_text(&s, "R2"));
+        for (params, want) in [
+            (json!({"name": "Tolerance", "visible": false, "designators": ["R9"]}), "R9"),
+            (json!({"name": "Tolerance", "visible": false, "selection": true}), "no selected part"),
+            (json!({"name": "Tolerance", "visible": false, "sheet": 1}), "sheet 1"),
+            (json!({"name": "Tolerance", "visible": false, "designators": []}), "no designators"),
+        ] {
+            let e = s.run("sch.parameters.show", params).unwrap_err().to_string();
+            assert!(e.contains(want) && !e.contains("no part has `Tolerance`"), "{e}");
+        }
+        assert!(s.selection.is_empty());
+        assert_eq!((has_text(&s, "R1"), has_text(&s, "R2")), before);
+    }
+
+    #[test]
+    fn bad_designators_are_refused() {
+        let mut s = three_parts();
+        let before = s.project.clone();
+        for ds in [json!([]), json!(["R9"])] {
+            let e = s.run("sch.parameters.show", json!({"name": "Tolerance", "visible": false, "designators": ds})).unwrap_err().to_string();
+            assert!(e.contains("empty") || e.contains("R9"), "{ds}: {e}");
+            assert_eq!(s.project, before);
+        }
     }
 }

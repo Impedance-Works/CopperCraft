@@ -5,7 +5,7 @@ use super::board_mut;
 use super::netedit::{At, copper};
 use super::selmore::pieces;
 use crate::{Command, Error, Result, Sel, Session, params};
-use coppercraft_model::pcb;
+use coppercraft_model::{Id, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -29,6 +29,15 @@ fn is_routing(k: &pcb::Kind) -> bool {
 }
 
 fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
+    let was = s.selection.clone();
+    let out = re_route_item(s, v, cmd);
+    if out.is_err() {
+        s.selection = was;
+    }
+    out
+}
+
+fn re_route_item(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     let a: A = params(cmd, v)?;
     let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
     let item = match a.item {
@@ -48,19 +57,24 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     // The part pads the run touches; it must join exactly two.
     let (ps, at) = (pieces(b, a.board), copper(b));
     let mut pads = BTreeSet::new();
+    let mut shown = std::collections::BTreeMap::new();
     for (k, (p, d)) in ps.iter().enumerate() {
         let (Some(_), Some(At::Pad(ci, ii))) = (p.pad, at.get(k).copied()) else { continue };
         let touched = ps.iter().any(|(q, _)| matches!(q.sel, Some(Sel::Board { id, .. }) if run.contains(&id)) && q.touches(p));
         if let (true, pcb::Kind::Pad(pd)) = (touched, &b.components[ci].footprint.items[ii].kind) {
-            pads.insert(format!("{d}.{}", pd.name));
+            let key = format!("{d}.{}", pd.name);
+            shown.insert(key.clone(), coppercraft_drc::names::pad_name(d.as_str(), &pd.name));
+            pads.insert(key);
         }
     }
     let pads: Vec<String> = pads.into_iter().collect();
     let [from, to] = pads.as_slice() else {
-        return Err(Error::Refused(format!("the copper run touches {} part pads ({}): re-route works on a run between two pads", pads.len(), if pads.is_empty() { "none".to_string() } else { pads.join(", ") })));
+        let labels: Vec<String> = pads.iter().map(|p| shown.get(p).cloned().unwrap_or_else(|| p.clone())).collect();
+        return Err(Error::Refused(format!("the copper run touches {} part pads ({}): re-route works on a run between two pads", pads.len(), if pads.is_empty() { "none".to_string() } else { labels.join(", ") })));
     };
     let (from, to) = (from.clone(), to.clone());
-    b.items.retain(|i| !run.contains(&i.id.0));
+    let drops = coppercraft_route::teardrops_gone(b, &run.iter().map(|id| Id(*id)).collect());
+    b.items.retain(|i| !run.contains(&i.id.0) && !drops.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { id, .. } if run.contains(id)));
     let mut p = json!({"board": a.board, "from": from, "to": to, "layer": l, "width": width});
     if !a.through.is_empty() {
@@ -82,7 +96,7 @@ cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route (Auto)", "Route a connection agai
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
+    use crate::{Sel, Session};
     use serde_json::json;
 
     #[test]
@@ -104,10 +118,20 @@ mod tests {
         assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("R1.2"), Some("R2.1")));
         let new = tracks(&s);
         assert!(!new.is_empty() && new.iter().all(|i| !old.contains(i)));
-        // A track touching no pads is refused and left alone.
+        // A track touching no pads is refused and left alone, and the selection stays as it was.
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "25mm"], ["15mm", "25mm"]], "width": "0.25mm"})).unwrap();
         let lone = *tracks(&s).last().unwrap();
+        let chosen = vec![Sel::Board { board: 0, id: new[0] }];
+        s.selection = chosen.clone();
         assert!(s.run("pcb.route.re_route", json!({"item": lone})).unwrap_err().to_string().contains("0 part pads"));
         assert!(tracks(&s).contains(&lone));
+        assert_eq!(s.selection, chosen);
+        // A failed pcb.route does not leave the run removed from the selection either.
+        let lone_sel = vec![Sel::Board { board: 0, id: lone }];
+        s.selection = lone_sel.clone();
+        let e = s.run("pcb.route.re_route", json!({"item": new[0], "through": ["nowhere"]})).unwrap_err().to_string();
+        assert!(e.contains("through"), "{e}");
+        assert_eq!(s.selection, lone_sel);
+        assert!(tracks(&s).contains(&new[0]));
     }
 }

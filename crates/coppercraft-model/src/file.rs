@@ -7,6 +7,8 @@
 //! Main.ccsch            a schematic sheet (like .SchDoc)
 //! LED Board.ccpcb       a board (like .PcbDoc)
 //! models/<sha256>.step  3D model bytes, named by content
+//! altium-originals/     compressed copies of the Altium files it was imported from, written by
+//!                       the engine's save, not here
 //! ```
 //!
 //! Documents may live anywhere the project's relative paths point. A new sheet or board is
@@ -60,9 +62,9 @@ pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 /// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
 /// all it holds: see [`format`].
-pub const PROJECT_FORMAT: &str = "ccprj 3";
-pub const SHEET_FORMAT: &str = "ccsch 3";
-pub const BOARD_FORMAT: &str = "ccpcb 5";
+pub const PROJECT_FORMAT: &str = "ccprj 4";
+pub const SHEET_FORMAT: &str = "ccsch 4";
+pub const BOARD_FORMAT: &str = "ccpcb 6";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -119,6 +121,7 @@ enum ProjectLine {
     Variant(StoredVariant),
     Library(LibraryPin),
     HarnessType(crate::sch::HarnessType),
+    NetName(crate::NetName),
     Sheet(DocRef),
     Board(DocRef),
     Model(ModelRef),
@@ -249,6 +252,8 @@ struct BoardHeader {
     layer_pairs: Vec<(u8, u8)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     not_held: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    silk_over_mask: bool,
 }
 
 #[derive(Deserialize)]
@@ -318,19 +323,20 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: format::of_sheet(sheet).into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone(), display_unit: sheet.display_unit })?;
+    let format = format::of_sheet(sheet);
+    doc.header(&SheetHeader { format: format.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone(), display_unit: sheet.display_unit })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
     for item in items {
         doc.line("item", &item)?;
     }
-    Ok(format::for_fonts(doc.0, SHEET_FORMAT))
+    Ok(format::for_fonts(doc.0, format::of_sheet(sheet).max("ccsch 3")))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: format::of_board(board).into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone(), layer_pairs: board.layer_pairs.clone(), not_held: board.not_held.clone() })?;
+    doc.header(&BoardHeader { format: format::of_board(board).into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone(), layer_pairs: board.layer_pairs.clone(), not_held: board.not_held.clone(), silk_over_mask: board.silk_over_mask })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -401,7 +407,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
         doc.line("stripped", x)?;
     }
     let mut kinds: Vec<&pcb::KeepOutKinds> = board.keepout_kinds.iter().collect();
-    kinds.sort_by_key(|k| k.id);
+    kinds.sort_by_key(|k| (k.id, k.owner));
     for k in kinds {
         doc.line("keepout_kinds", k)?;
     }
@@ -596,6 +602,9 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     for t in &project.harness_types {
         head.line("harness_type", t)?;
     }
+    for n in &project.net_names {
+        head.line("net_name", n)?;
+    }
     let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
     let keeps = prev.keeps(dir);
@@ -738,8 +747,13 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
+    Ok(parse_board_noting(text, path)?.0)
+}
+
+/// The board, and the ids [`pcb::Board::own_keepout_kinds`] dropped.
+fn parse_board_noting(text: &str, path: &str) -> Result<(pcb::Board, Vec<Id>), Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, layer_pairs: h.layer_pairs, not_held: h.not_held, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, layer_pairs: h.layer_pairs, not_held: h.not_held, silk_over_mask: h.silk_over_mask, ..Default::default() };
     let mut old_rooms = vec![];
     for l in lines {
         match l {
@@ -789,6 +803,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         let mut fit = fit.into_iter();
         b.tunings.retain(|_| fit.next() == Some(true));
     }
+    let dropped = b.own_keepout_kinds();
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
         let cu: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
@@ -797,7 +812,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         }
         b.stripped.retain(|s| !s.layers.is_empty());
     }
-    Ok(b)
+    Ok((b, dropped))
 }
 
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
@@ -813,6 +828,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Variant(v) => p.variants.push(v),
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
+            ProjectLine::NetName(v) => p.net_names.push(v),
             ProjectLine::Sheet(r) => match read_text_if_present(read, dir, &r.path)? {
                 Some(text) => {
                     let (sheet, was) = parse_merged_sheet(&text, &r.path)?;
@@ -825,7 +841,8 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             },
             ProjectLine::Board(r) => match read_text_if_present(read, dir, &r.path)? {
                 Some(text) => {
-                    let board = parse_board(&text, &r.path)?;
+                    let (board, dropped) = parse_board_noting(&text, &r.path)?;
+                    p.unowned_kinds.extend(dropped.into_iter().map(|id| (board.name.clone(), id)));
                     listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
                     p.boards.push(board.into());
                     found += 1;
@@ -986,7 +1003,7 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 /// The largest Id in use, so a project opened from one hands out fresh ids.
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
-    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
+    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
         .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
@@ -1290,7 +1307,11 @@ pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut p = match tag.split_once(' ').map(|(k, _)| k) {
         Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?.into()], ..Default::default() },
-        Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?.into()], ..Default::default() },
+        Some("ccpcb") => {
+            let (board, dropped) = parse_board_noting(&text, &name)?;
+            let unowned_kinds = dropped.into_iter().map(|id| (board.name.clone(), id)).collect();
+            Project { name: stem, boards: vec![board.into()], unowned_kinds, ..Default::default() }
+        }
         _ => {
             let mut p = parse_project(read, &dir_of(file), &text, &name)?;
             // One that cannot be read does not keep the design from opening: `project.open` warns.

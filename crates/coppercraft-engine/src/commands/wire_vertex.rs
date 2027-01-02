@@ -55,7 +55,7 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
                 (None, None) => return Err(Error::Refused("say where the point goes: `to` a point or `by` an offset".into())),
             };
             points[i] = to;
-            if matches!(&item.kind, sch::Kind::Shape(sch::Shape::Polygon { .. }) | sch::Kind::Blanket(_)) && different(&points) < 3 {
+            if matches!(&item.kind, sch::Kind::Shape(sch::Shape::Polygon { .. }) | sch::Kind::Blanket(_)) && points.iter().collect::<std::collections::HashSet<_>>().len() < 3 {
                 return Err(Error::Refused(format!("#{} would have fewer than three different points after moving that point", a.id)));
             }
             set_points(&mut item.kind, &points);
@@ -152,17 +152,6 @@ fn set_points(kind: &mut sch::Kind, new: &[Point]) {
     }
 }
 
-/// How many different points `points` holds.
-fn different(points: &[Point]) -> usize {
-    let mut seen: Vec<Point> = vec![];
-    for &p in points {
-        if !seen.contains(&p) {
-            seen.push(p);
-        }
-    }
-    seen.len()
-}
-
 /// Check fixed attachment points using the same geometry as netlist and harness compilation.
 fn changes_connections<'a>(
     kind: LineKind, old: &[Point], moved: &[Point], items: impl Iterator<Item = &'a sch::Item>,
@@ -178,7 +167,7 @@ fn changes_connections<'a>(
         sch::Kind::Component(component) if kind == LineKind::Wire => component.symbol.pins.iter()
             .filter(|pin| pin.part == 0 || pin.part == component.part)
             .map(|pin| component.placement.apply(pin.hot()))
-            .any(|point| old.contains(&point) != moved.contains(&point)),
+            .any(changed),
         sch::Kind::Port(port) => coppercraft_connect::port_ends(port).into_iter().any(changed),
         sch::Kind::PowerPort(port) if kind == LineKind::Wire => changed(port.at),
         sch::Kind::NetLabel(label) if kind != LineKind::Bus => changed(label.at),
@@ -267,6 +256,23 @@ mod tests {
         assert!(s.run("sch.wire.vertex", request).unwrap_err().to_string().contains("would disconnect"));
         let after = coppercraft_connect::netlist(&s.project);
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_segment_drag_keeps_a_pin_joined_along_the_wires_side() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
+        let pin = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Component(c) => c.symbol.pins.first().map(|p| c.placement.apply(p.hot())),
+            _ => None,
+        }).expect("R1 has a pin");
+        let wire = s.run("sch.place.wire", json!({"sheet": 0, "points": [[pin.x - mil(5.0), pin.y], [pin.x + mil(5.0), pin.y]]})).unwrap();
+        let before = coppercraft_connect::netlist(&s.project);
+        let request = json!({"sheet": 0, "id": wire["id"], "segment": true, "index": 0, "by": [0, "1mm"]});
+        let e = s.run("sch.wire.vertex", request).unwrap_err().to_string();
+        assert!(e.contains("would disconnect"), "{e}");
+        assert_eq!(coppercraft_connect::netlist(&s.project), before);
     }
 
     #[test]

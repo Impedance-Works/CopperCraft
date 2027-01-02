@@ -12,14 +12,17 @@ pub fn all() -> Vec<&'static Command> {
     vec![&MANAGEMENT, &FOOTPRINT_REPORT]
 }
 
-/// The components by designator, a part of several units once (its first unit speaks for it).
-fn parts(s: &Session) -> BTreeMap<&str, Vec<(usize, u64, &sch::Component)>> {
-    let mut out: BTreeMap<&str, Vec<(usize, u64, &sch::Component)>> = BTreeMap::new();
+/// Each part's places, as sheet, item id and component, by its two-part key.
+type Places<'a> = BTreeMap<(&'a str, &'a str), Vec<(usize, u64, &'a sch::Component)>>;
+
+/// The components by designator and library part, a part of several units once (its first unit speaks for it).
+fn parts(s: &Session) -> Places<'_> {
+    let mut out = Places::new();
     for (si, sheet) in s.project.sheets.iter().enumerate() {
         for item in &sheet.items {
             if let sch::Kind::Component(c) = &item.kind {
                 // Parts not numbered yet share `R?`: the id keeps them apart below.
-                out.entry(&c.designator).or_default().push((si, item.id.0, c));
+                out.entry((c.designator.as_str(), c.lib_ref.as_str())).or_default().push((si, item.id.0, c));
             }
         }
     }
@@ -49,7 +52,7 @@ cmd!(MANAGEMENT, "sch.tools.component_management", "Component Management", "The 
         }
         let mut rows: Vec<Value> = vec![];
         let mut counts: BTreeMap<&str, usize> = STATES.iter().map(|w| (*w, 0)).collect();
-        for (designator, units) in parts(s) {
+        for ((designator, _), units) in parts(s) {
             // Unnumbered parts are separate parts; the units of a numbered one are one part.
             let single = designator.ends_with('?');
             for part in units.chunks(if single { 1 } else { units.len() }) {
@@ -77,7 +80,7 @@ cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprin
         no_params("sch.tools.generate_footprint_report", v)?;
         let mut by: BTreeMap<String, (String, BTreeSet<&str>)> = BTreeMap::new();
         let mut none: BTreeSet<&str> = BTreeSet::new();
-        for (designator, units) in parts(s) {
+        for ((designator, _), units) in parts(s) {
             for (_, _, c) in units {
                 let name = c.footprints.first().map(String::as_str).filter(|n| !n.is_empty()).or_else(|| s.library.get(&c.lib_ref).map(|p| p.footprint.name.as_str())).unwrap_or("");
                 if name.is_empty() {
@@ -94,3 +97,22 @@ cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprin
         }).collect();
         Ok(json!({"count": rows.len(), "footprints": rows, "none": none}))
     });
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn two_parts_with_one_designator_get_a_row_each() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["2000mil", "1000mil"], "designator": "R1"})).unwrap();
+        let r = s.run("sch.tools.component_management", json!({})).unwrap();
+        let rows = r["rows"].as_array().unwrap();
+        let mut parts: Vec<&str> = rows.iter().map(|x| x["part"].as_str().unwrap()).collect();
+        parts.sort();
+        assert_eq!((rows.len(), parts), (2, vec!["CAP-0603", "RES-0603"]), "{r}");
+        assert_eq!((&r["current"], &r["out_of_date"]), (&json!(2), &json!(0)), "{r}");
+    }
+}
