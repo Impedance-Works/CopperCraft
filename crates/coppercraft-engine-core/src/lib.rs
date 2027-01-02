@@ -762,7 +762,9 @@ impl Session {
     /// List the project's own library, at `path`, in the project.
     pub fn list_project_lib(&mut self, path: &std::path::Path) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
+        if let Some(pin) = self.project.libraries.iter_mut().find(|l| l.name == "project" && l.url.is_empty()) {
+            pin.path = name;
+        } else {
             self.project.libraries.push(coppercraft_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });
         }
     }
