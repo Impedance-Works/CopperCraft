@@ -45,7 +45,7 @@ fn active_low_names_are_reported_on_every_kind_of_name_and_fixed_with_a_bar() {
 #[test]
 fn good_names_and_differential_pairs_stay_silent() {
     let mut s = session();
-    for (i, name) in ["~{RESET}", "/F/A/U/L/T", "F\\A\\U\\L\\T", "NC", "NET", "NMOS", "N1", "neg", "nand", "node", "USB_D_P", "USB_D_N", "USB_D+", "USB_D-", "RESET_P", "RESET_N"].iter().enumerate() {
+    for (i, name) in ["~{RESET}", "/F/A/U/L/T", "F\\A\\U\\L\\T", "NC", "NET", "NMOS", "N1", "neg", "nand", "node", "USB_D_P", "USB_D_N", "USB_D+", "USB_D-", "RESET_P", "RESET_N", "TXp", "TXn"].iter().enumerate() {
         let at = format!("{}mil", 1000 + 200 * i);
         s.run("sch.place.net_label", json!({"sheet": 0, "at": [at, "1000mil"], "text": name})).unwrap();
     }
@@ -123,8 +123,13 @@ fn voltage_supply_names_ask_for_a_plus() {
     let mut fixes: Vec<String> = f.iter().map(|x| x["fix"].as_str().unwrap().to_string()).collect();
     fixes.sort();
     assert_eq!(fixes, ["+3V3", "+3V3", "+5V0", "+5V0"]);
+    for (name, want) in [("1.25V", "+1V25"), ("1V05", "+1V05"), ("+12V", "+12V0"), ("3.30V", "+3V3")] {
+        let mut one = session();
+        one.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": name})).unwrap();
+        assert_eq!(findings(&mut one, "supply_name")[0]["fix"], want);
+    }
     let mut good = session();
-    for (i, name) in ["+5V0", "+3V3", "+1V1", "VBUS", "VIN", "VBAT", "GND"].iter().enumerate() {
+    for (i, name) in ["+5V0", "+3V3", "+1V1", "+1V05", "+1V25", "VBUS", "VIN", "VBAT", "GND"].iter().enumerate() {
         let at = format!("{}mil", 1000 + 200 * i);
         good.run("sch.place.net_label", json!({"sheet": 0, "at": [at, "1000mil"], "text": name})).unwrap();
     }

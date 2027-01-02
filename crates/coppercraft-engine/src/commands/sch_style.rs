@@ -97,7 +97,7 @@ impl Style {
                 }
             }
             sch::Kind::Component(c) => {
-                if let Some(at) = pin_ends(c).find(|p| !on_grid(*p, GRID)) {
+                if let Some(at) = pin_ends(c).find(|p| !on_grid(*p, GRID)) && one_move_fixes(pin_ends(c)) {
                     self.off_grid(si, sheet, &coppercraft_model::frame::item_name(item), item.id.0, at);
                 }
             }
@@ -140,7 +140,7 @@ impl Style {
             } else {
                 format!("{} {iface} {what} on {} ({}) could be carried by a harness", group.len(), sheet.name, listed.join(", "))
             };
-            let fix = format!("define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
+            let fix = format!("see sch.harness.types for a built-in type, or define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
             self.add("interface_without_harness", si, first.id, first.at, message, fix);
         }
     }
@@ -237,6 +237,13 @@ impl Style {
     }
 }
 
+/// Whether all `pins` are off the grid by the same amount, so moving the part puts them on it.
+fn one_move_fixes(mut pins: impl Iterator<Item = Point>) -> bool {
+    let off = |p: Point| (p.x.rem_euclid(GRID), p.y.rem_euclid(GRID));
+    let Some(first) = pins.next().map(off) else { return false };
+    pins.all(|p| off(p) == first)
+}
+
 struct PartUse {
     si: usize,
     id: u64,
@@ -290,7 +297,8 @@ fn active_low_fix(name: &str, names: &HashSet<String>) -> Option<String> {
         return Some(format!("~{{{base}}}"));
     }
     if let Some(base) = text.strip_suffix('n').filter(|b| b.chars().last().is_some_and(|c| c.is_ascii_uppercase())) {
-        return Some(format!("~{{{base}}}"));
+        // TXn beside TXp is half of a pair.
+        return if names.contains(&format!("{base}p").to_ascii_lowercase()) { None } else { Some(format!("~{{{base}}}")) };
     }
     if let Some(base) = text.strip_suffix("_N").filter(|b| !b.is_empty() && !b.ends_with('_')) {
         let pair = format!("{}_P", base).to_ascii_lowercase();
@@ -330,16 +338,22 @@ fn supply_fix(name: &str) -> Option<String> {
         if left.is_empty() || right.is_empty() || !left.chars().all(|c| c.is_ascii_digit()) || !right.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        (left, right.chars().next()?.to_string())
+        (left, decimals(right))
     } else {
         let (left, right) = body.split_once('V')?;
         if left.is_empty() || !left.chars().all(|c| c.is_ascii_digit()) || !right.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        (left, if right.is_empty() { "0".to_string() } else { right.chars().next()?.to_string() })
+        (left, decimals(right))
     };
     let form = format!("+{major}V{frac}");
     (t != form.as_str()).then_some(form)
+}
+
+/// The digits after the V: all that count, and at least one.
+fn decimals(right: &str) -> String {
+    let t = right.trim_end_matches('0');
+    if t.is_empty() { "0".into() } else { t.into() }
 }
 
 fn first_word(name: &str) -> &str {
