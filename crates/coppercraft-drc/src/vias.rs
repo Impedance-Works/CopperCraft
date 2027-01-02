@@ -52,20 +52,19 @@ impl Ctx<'_> {
         if of_kind(self.rules, &RuleKind::MaximumViaCount).is_empty() {
             return;
         }
-        let mut per_net: Vec<(NetId, Vec<usize>)> = vec![];
+        let mut per_net: HashMap<NetId, Vec<usize>> = HashMap::new();
         let mut counted: HashSet<usize> = HashSet::new();
         for (i, o) in self.objs.iter().enumerate() {
             let (Some(net), ObjectKind::Via) = (o.net, self.infos[o.info].kind) else { continue };
             if !counted.insert(o.owner) {
                 continue;
             }
-            match per_net.iter_mut().find(|(n, _)| *n == net) {
-                Some((_, list)) => list.push(i),
-                None => per_net.push((net, vec![i])),
-            }
+            per_net.entry(net).or_default().push(i);
         }
+        let mut nets: Vec<(NetId, Vec<usize>)> = per_net.into_iter().collect();
+        nets.sort_by_key(|(_, list)| list[0]);
         let mut found = vec![];
-        for (net, list) in per_net {
+        for (net, list) in nets {
             let first = &self.objs[list[0]];
             let Some(rule) = applicable(self.rules, &RuleKind::MaximumViaCount, &self.infos[first.info], None) else { continue };
             // unverified key: no corpus sample
@@ -174,6 +173,23 @@ mod tests {
         let v = found(&b, Kind::ViaUnderSmd);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("Pad IC1-1"), "{}", v[0]);
+    }
+
+    #[test]
+    fn vias_are_grouped_and_reported_by_net_in_board_order() {
+        let mut rule = Rule::new(RuleKind::MaximumViaCount, "MaximumViaCount", 1);
+        rule.set("LIMIT", "1");
+        let mut b = board(vec![rule]);
+        b.nets = ["A", "B", "C"].map(|n| Net { name: n.into() }).to_vec();
+        let on_net = |id, x, net| {
+            let mut v = via(id, x, 3.0);
+            v.net = Some(NetId(net));
+            v
+        };
+        b.items = vec![on_net(1, 2.0, 2), on_net(2, 4.0, 1), on_net(3, 6.0, 2), on_net(4, 8.0, 0), on_net(5, 10.0, 1), on_net(6, 12.0, 0)].into_iter().map(Into::into).collect();
+        let v = found(&b, Kind::ViaCount);
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v[0].contains("net C has 2 vias") && v[1].contains("net B has 2 vias") && v[2].contains("net A has 2 vias"), "{v:?}");
     }
 
     #[test]
