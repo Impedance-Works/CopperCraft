@@ -566,6 +566,16 @@ mod tests {
         assert!(kinds(&b).is_empty());
     }
 
+    /// Two parts that share a designator have holes with the same reference, but they are still
+    /// two holes to compare.
+    #[test]
+    fn duplicate_part_designators_do_not_hide_a_hole_pair() {
+        let mut b = Board::default();
+        b.components.push(part("R?", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
+        b.components.push(part("R?", pt(mm(0.6), 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
+        assert_eq!(kinds(&b), vec![Kind::HoleToHole]);
+    }
+
     #[test]
     fn hole_to_hole_and_mask_sliver_default_to_ten_mil_without_a_rule() {
         let mut b = Board::default();
