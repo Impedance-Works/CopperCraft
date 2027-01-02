@@ -207,8 +207,8 @@ fn segs(board: &Board, ix: &Index, net: NetId) -> Vec<Seg> {
         .items
         .iter()
         .enumerate()
-        // The legs of a pattern are its own.
-        .filter(|(_, i)| i.net == Some(net) && board.tuning_of(i.id).is_none())
+        // The legs of a pattern are its own, and locked copper stays as it is.
+        .filter(|(_, i)| i.net == Some(net) && board.tuning_of(i.id).is_none() && !board.is_locked(i.id))
         .filter_map(|(at, i)| match i.kind {
             pcb::Kind::Track { layer, a, b, width } if a != b => Some(Seg { id: i.id, at, layer: ix.world.layer_pos(layer)?, a, b, width }),
             _ => None,

@@ -108,14 +108,14 @@ impl<'a> BoardItems<'a> {
             Kind::Pad(p) => out.push(free_pad(lm, nets, p, it.net, i + 1, s, &(self.removed)(it.id, p.at, None))),
             Kind::Fill { layer, a, b: e, angle } => {
                 let p: Vec<_> = fill_corners(*a, *e, *angle).iter().map(|&q| frame_pt(q)).collect();
-                out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
+                out.push(lock(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer))));
             }
             Kind::Region { layer, polygon, kind } => {
                 match kind {
                     RegionKind::Copper | RegionKind::Teardrop => {
                         // Holes are cut out of the fill: filling them in could short nets.
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
-                        out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
+                        out.push(lock(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer))));
                     }
                     RegionKind::Cutout | RegionKind::KeepOut => {
                         let kept = lm.kept_out(None, it.id, *kind);

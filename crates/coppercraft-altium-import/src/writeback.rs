@@ -722,8 +722,10 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         let stream = key.0.as_str();
-        let lock_now = board.imported >= crate::pcb::LOCK_REV && matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6" | "Polygons6");
-        let lock_changed = lock_now && locked.contains(&it.id) != was_locked.contains(&was.id);
+        let lockable = matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6" | "Polygons6");
+        let (lock, had_lock) = (locked.contains(&it.id), was_locked.contains(&was.id));
+        // A board imported before locks were read lacks the file's: only a lock made here is written.
+        let lock_changed = lockable && lock != had_lock && (lock || board.imported >= crate::pcb::LOCK_REV);
         if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl && !lock_changed {
             continue;
         }

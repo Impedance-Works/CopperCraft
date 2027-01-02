@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, LOCK_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
 pub use tuning::TUNING_REV;
 pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 

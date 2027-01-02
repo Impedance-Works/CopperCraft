@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, LOCK_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -582,6 +582,15 @@ fn give_teardrops(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the locks of tracks, arcs, vias, fills and polygons.
+fn give_locks(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.locked.is_empty()) else { continue };
+        let ids: Vec<Id> = from.locked.iter().map(|l| l.id).collect();
+        b.set_locked_all(&ids, true);
+    }
+}
+
 /// [`give_islands`] for the copper of shape based and hatched pours, and the regions kept only in
 /// ShapeBasedRegions6.
 fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
@@ -753,6 +762,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
     let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
     let (part_params, shape_pour, plain) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV), older(TEARDROP_REV));
+    let unlocked = older(LOCK_REV);
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -814,6 +824,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_part_params(&mut ours, &base, &part_params);
     give_shape_pour(&mut ours, &base, &shape_pour);
     give_teardrops(&mut ours, &base, &plain);
+    give_locks(&mut ours, &base, &unlocked);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {

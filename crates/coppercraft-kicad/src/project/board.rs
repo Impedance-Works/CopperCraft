@@ -228,6 +228,9 @@ impl Cx<'_> {
                     None if names(n).contains(&"Edge.Cuts") => out.edges.extend(edges(n, &|p| frame.local(p))),
                     None => {
                         let made = self.shape(n, &frame, uuid, "");
+                        if child_text(n, "locked") == Some("yes") {
+                            self.locked.extend(made.iter().map(|i| i.id));
+                        }
                         self.items.extend(made);
                     }
                 },

@@ -550,6 +550,12 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
+/// `why` tuning was refused, naming a locked track of `nets` that it left as it is.
+fn held_note(b: &pcb::Board, nets: &[pcb::NetId], why: String) -> String {
+    let held = b.items.iter().find(|i| matches!(i.kind, pcb::Kind::Track { .. }) && i.net.is_some_and(|n| nets.contains(&n)) && b.is_locked(i.id));
+    held.map_or_else(|| why.clone(), |i| format!("{why}. {}", super::locked_item_error(b, i.id)))
+}
+
 cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). A `target` read from the MatchedLengths rules can be given with `target_from: \"rules\"`, so a net already on it within rounding is left alone; without it a `target` is a typed length and is always reached. `amplitude` is how far a bump stands out (default four track widths, ten for a trombone), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only; a trombone is one wide U). A MatchedLengths rule that could not be checked (a scope CopperCraft cannot evaluate, or a delay rule without a Dk) is named in `unchecked_lengths` with its reason and fix; without a target the refusal does too.", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
@@ -599,6 +605,9 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             let (pcb::Kind::Track { a: ta, b: tb, .. }, Some(n)) = (&it.kind, it.net) else {
                 return Err(Error::Refused(format!("item {i} is not a track on a net (tuning puts bumps in a straight track)")));
             };
+            if b.is_locked(Id(i)) {
+                return Err(super::locked_item_error(b, Id(i)));
+            }
             item_net = Some(n);
             along = Some(coppercraft_route::Along { track: Id(i), from: a.from.map_or(*ta, P::pt), to: a.to.map_or(*tb, P::pt), side });
         }
@@ -640,7 +649,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 let out = json!({"tuned": [], "pair": pair_skew(&s.project.boards[a.board], &pr)});
                 return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
             }
-            let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(Error::Refused)?;
+            let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(|e| Error::Refused(held_note(b, &[pr.pos, pr.neg], e)))?;
             let done = apply_tuned(s, a.board, &t, &opts(target), &form, (from, size))?;
             let out = json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)});
             return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
@@ -716,7 +725,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 }
             }
             let b = &s.project.boards[a.board];
-            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted_with(b, net, &opts(target), &form) } else { coppercraft_route::tune_length_with(b, net, &opts(target), &form).map(|t| (t, opts(target))) }.map_err(Error::Refused)?;
+            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted_with(b, net, &opts(target), &form) } else { coppercraft_route::tune_length_with(b, net, &opts(target), &form).map(|t| (t, opts(target))) }.map_err(|e| Error::Refused(held_note(b, &[net], e)))?;
             done.extend(apply_tuned(s, a.board, &[t], &used, &form, (from, size))?);
         }
         let b = &s.project.boards[a.board];

@@ -1409,7 +1409,8 @@ impl Board {
         if self.locked.is_empty() {
             return vec![];
         }
-        let here: HashSet<Id> = self.items.iter().chain(&self.shelved).map(|i| i.id).collect();
+        let placed = self.components.iter().flat_map(|c| &c.footprint.items);
+        let here: HashSet<Id> = self.items.iter().chain(&self.shelved).map(|i| i.id).chain(placed.map(|i| i.id)).collect();
         let mut live: Vec<Locked> = self.locked.iter().filter(|l| here.contains(&l.id)).cloned().collect();
         live.sort_by_key(|l| l.id);
         live
