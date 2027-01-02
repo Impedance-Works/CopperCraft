@@ -244,7 +244,7 @@ const CAUSES: [Cause; 15] = [
     (&["every other part deleted", "part fields"], &[PART, FITTED], &["kind"], When::Always, "only the footprint said it, and it is gone or renamed"),
     (&["every other object deleted", "one end", "the first of each kind deleted"], &[UNIONS], &[], When::Always, "a zone drawn anew leaves its group"),
     (&["parts to the other side"], &["A text is not the same in the KiCad file"], &["place"], When::Always, "KiCad turns a text of several lines as one"),
-    (&["parts copied", "parts turned", "parts to the other side", "part objects moved", "every other part object deleted"], &["The board shape is not the same in the KiCad file", "An opening in the board is not in the KiCad file", "An opening in the board was deleted here and is still in the KiCad file"], &[], When::Opening, "an opening of a part"),
+    (&["parts copied", "parts turned", "parts to the other side", "part objects moved", "every other part object deleted"], &["The board shape is not the same in the KiCad file", "An opening in the board is not in the KiCad file", "An opening in the board was deleted here and is still in the KiCad file"], &[], When::Opening, "an opening or edge drawn in a part"),
     (&["objects moved"], &[REGION], &["shape"], When::IdTwice, "an id is used twice in the file"),
     (&["every other object deleted", "the first of each kind deleted"], &[REGION_LEFT, PIECE, "Keepouts do not keep out the same things in the KiCad file"], &[], When::IdTwice, "an id is used twice in the file"),
     (&["part objects moved"], &[PAD, REGION], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
@@ -264,6 +264,8 @@ fn when(board: &Path, p: &Project) -> Vec<When> {
     let mut ids = std::collections::HashSet::new();
     let twice = text.split("(uuid \"").skip(1).filter_map(|t| t.split('"').next()).any(|u| !ids.insert(u));
     let opening = p.boards[0].components.iter().flat_map(|c| &c.footprint.items).any(|i| matches!(i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. }));
+    // Edge lines drawn in a part are openings, or finish the board's own outline.
+    let opening = opening || text.split("\n\t(footprint ").skip(1).any(|f| f.split("\n\t)").next().is_some_and(|f| f.contains("(layer \"Edge.Cuts\")")));
     let custom = std::fs::read_to_string(board.with_extension("kicad_dru")).is_ok_and(|t| t.contains("(rule "));
     [(When::Always, true), (When::SetupRules, !custom), (When::IdTwice, twice), (When::Opening, opening)].into_iter().filter(|w| w.1).map(|w| w.0).collect()
 }

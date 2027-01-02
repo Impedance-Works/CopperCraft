@@ -87,11 +87,8 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
             .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])))
             .collect();
     }
-    let segs: Vec<(Point, Point)> = text_lines(t)
-        .into_iter()
-        .flat_map(|(line, off)| strokes_sized(&line, t.height, t.wide(), t.mirror, t.font.altium_spacing()).into_iter().map(move |(a, b)| (a + off, b + off)))
-        .collect();
-    let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
+    let segs = line_strokes(t);
+    let flip = upright(t);
     let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
 }
@@ -147,16 +144,8 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
         return Vec::new();
     };
-    let polys: Vec<coppercraft_geom::Polygon> = text_lines(t)
-        .into_iter()
-        .flat_map(|(line, off)| {
-            crate::ttf::outlines_sized(&line, family, *bold, *italic, t.height, t.wide(), t.mirror).into_iter().map(move |p| coppercraft_geom::Polygon {
-                outline: p.outline.iter().map(|&q| q + off).collect(),
-                holes: p.holes.iter().map(|h| h.iter().map(|&q| q + off).collect()).collect(),
-            })
-        })
-        .collect();
-    let flip = upright(t, polys.iter().flat_map(|p| p.outline.iter().copied()));
+    let polys = line_outlines(t, family, *bold, *italic);
+    let flip = upright(t);
     let from = cell_corner(t);
     let at = |p: &Point| from + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
     polys
@@ -165,13 +154,45 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
         .collect()
 }
 
-/// When the text would read upside down from the side it faces: twice its middle (local
-/// coordinates of `pts`), to turn it 180 degrees about.
-fn upright(t: &coppercraft_model::pcb::Text, pts: impl Iterator<Item = Point>) -> Option<Point> {
-    upside_down(t).then(|| {
-        let r: coppercraft_geom::Rect = pts.collect();
-        r.min + r.max
-    })
+/// The strokes of every line of `t` as they lie from its point, before any turn.
+fn line_strokes(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
+    text_lines(t)
+        .into_iter()
+        .flat_map(|(line, off)| strokes_sized(&line, t.height, t.wide(), t.mirror, t.font.altium_spacing()).into_iter().map(move |(a, b)| (a + off, b + off)))
+        .collect()
+}
+
+/// The filled outlines of every line of `t` as they lie from its cell corner, before any turn.
+fn line_outlines(t: &coppercraft_model::pcb::Text, family: &str, bold: bool, italic: bool) -> Vec<coppercraft_geom::Polygon> {
+    text_lines(t)
+        .into_iter()
+        .flat_map(|(line, off)| {
+            crate::ttf::outlines_sized(&line, family, bold, italic, t.height, t.wide(), t.mirror).into_iter().map(move |p| coppercraft_geom::Polygon {
+                outline: p.outline.iter().map(|&q| q + off).collect(),
+                holes: p.holes.iter().map(|h| h.iter().map(|&q| q + off).collect()).collect(),
+            })
+        })
+        .collect()
+}
+
+/// Twice the middle of the marks of `t` as they lie from its cell corner, before any turn. Words
+/// that make no marks count as a box their width and height.
+pub fn twice_middle(t: &coppercraft_model::pcb::Text) -> Point {
+    let pts: Vec<Point> = match &t.font {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => line_outlines(t, family, *bold, *italic).into_iter().flat_map(|p| p.outline).collect(),
+        _ => line_strokes(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
+    };
+    if pts.is_empty() {
+        return pt(coppercraft_model::stroke_font::width(&t.text, t.height) * if t.mirror { -1 } else { 1 }, t.height);
+    }
+    let r: coppercraft_geom::Rect = pts.into_iter().collect();
+    r.min + r.max
+}
+
+/// When the text would read upside down from the side it faces: [`twice_middle`], to turn it 180
+/// degrees about.
+fn upright(t: &coppercraft_model::pcb::Text) -> Option<Point> {
+    upside_down(t).then(|| twice_middle(t))
 }
 
 #[cfg(test)]

@@ -223,7 +223,7 @@ fn a_board_is_not_held_to_limits_kicad_does_not_set() {
 }
 
 #[test]
-fn parts_keep_their_side_and_a_text_upside_down_is_told() {
+fn parts_keep_their_side_and_text_keeps_its_direction() {
     let part = "(footprint \"lib:X\" (layer \"B.Cu\") (uuid \"00000000-0000-4000-9000-000000000001\") (at 10 5 90) (property \"Reference\" \"R1\" (at 0 0 90) (layer \"B.SilkS\") (uuid \"00000000-0000-4000-9000-000000000002\") (effects (font (size 1 1)) (justify mirror))) (attr smd dnp) (pad \"1\" smd rect (at 2 0 90) (size 1 2) (layers \"B.Cu\" \"B.Mask\") (net \"A\") (uuid \"00000000-0000-4000-9000-000000000003\")))";
     let text = "(gr_text \"UP\" (at 5 5 180) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000009\") (effects (font (size 1 1) (thickness 0.15))))";
     let r = one(&format!("{part}{text}"));
@@ -234,8 +234,19 @@ fn parts_keep_their_side_and_a_text_upside_down_is_told() {
     let pad = c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
     // Two along the part's X, turned a quarter: up the page.
     assert_eq!((place.p(pad.at), pad.layer), (pt(10_000_000, -3_000_000), Layer::Copper(0)));
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).collect();
+    assert!(texts.len() == 1 && texts[0].text == "UP" && texts[0].angle == 180.0, "{texts:?}");
     assert!(warned(&r, "upside down"), "{:?}", r.warnings);
     assert_eq!(r.project.variants.iter().map(|v| v.not_fitted.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn a_part_text_keeps_its_direction() {
+    let part = r#"(footprint "lib:X" (layer "F.Cu") (uuid "00000000-0000-4000-9000-000000000001") (at 10 5) (fp_text user "SIDE" (at 0 1 180) (layer "F.SilkS") (uuid "00000000-0000-4000-9000-000000000002") (effects (font (size 1 1) (thickness 0.15)) (justify left))) (pad "1" smd rect (at 0 0) (size 1 2) (layers "F.Cu" "F.Mask") (net "A") (uuid "00000000-0000-4000-9000-000000000003")))"#;
+    let r = one(part);
+    let t = r.project.boards[0].components[0].footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.angle), ("SIDE", 180.0));
+    assert!(!warned(&r, "upside down"), "{:?}", r.warnings);
 }
 
 #[test]
@@ -253,6 +264,114 @@ fn a_part_left_out_of_kicads_position_files_is_left_out_here() {
     }
     assert!(of("R1").in_pick_and_place());
     assert!(!warned(&r, "position files"), "{:?}", r.warnings);
+}
+
+#[test]
+fn dimensions_in_a_part_are_drawn() {
+    // KiCad keeps a dimension where it is on the board, also in a part.
+    let part = |d: &str, side: &str, at: &str, layer: &str, n: u32, ends: &str| {
+        let u = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!(r#"(footprint "lib:X" (layer "{side}.Cu") (uuid "{}") (at {at}) (property "Reference" "{d}" (at 0 0 0) (layer "{side}.SilkS") (uuid "{}") (effects (font (size 1 1) (thickness 0.15))))
+         (dimension (type aligned) (layer "{layer}") (uuid "{}") (pts {ends}) (height 1)
+          (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
+          (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0.5) (keep_text_aligned yes))
+          (gr_text "4 mm" (at 1 1 0) (layer "{layer}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
+         (pad "1" smd rect (at -1 0) (size 1 1) (layers "{side}.Cu" "{side}.Mask") (uuid "{}")))"#, u(0), u(1), u(2), u(3), u(4))
+    };
+    let r = one(&format!("{}{}", part("U1", "F", "20 10 90", "Dwgs.User", 1, "(xy 20 11) (xy 20 7)"), part("U2", "B", "30 10", "B.SilkS", 2, "(xy 29 10) (xy 33 10)")));
+    assert!(!warned(&r, "dimensions drawn in a part are left out"), "{:?}", r.warnings);
+    let b = &r.project.boards[0];
+    let dims = |d: &str| {
+        let c = b.components.iter().find(|c| c.designator == d).unwrap();
+        let d = c.footprint.items.iter().find_map(|i| if let Kind::Dimension(d) = &i.kind { Some(d.clone()) } else { None }).unwrap();
+        let place = coppercraft_shapes::Place::of(c);
+        (d, c, place)
+    };
+    let (d, _, place) = dims("U1");
+    assert_eq!((d.kind, d.layer, d.offset, d.precision), (coppercraft_model::dimension::DimKind::Aligned, Layer::Mechanical(17), -mm(1.0), 4));
+    assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
+    // Laid on the board, the ends turn and move with the part: 90 degrees from (20, 10).
+    assert_eq!((place.p(d.points[0]), place.p(d.points[1])), (pt(mm(20.0), mm(-11.0)), pt(mm(20.0), mm(-7.0))));
+    let (d, c, _) = dims("U2");
+    assert!(c.placement.mirror && d.layer == Layer::TopOverlay, "on a bottom part the drawing layer is kept opposite, as its shapes are");
+    assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
+    assert_eq!(d.offset, mm(1.0), "on a bottom part the height is on the other side of the points");
+    let mut drawn = d.clone();
+    drawn.transform(&c.placement.xf());
+    // Laid on the board, the line is below the ends, as KiCad draws it.
+    assert_eq!((drawn.offset, drawn.points[0], drawn.points[1]), (-mm(1.0), pt(mm(29.0), mm(-10.0)), pt(mm(33.0), mm(-10.0))));
+}
+
+/// The texts of a footprint stay where the board shows them when its KiCad files are written:
+/// its own texts and the text its dimension draws, on a part turned a quarter, turned at random
+/// and on the other side.
+#[test]
+fn footprint_texts_keep_their_place_when_the_board_is_written() {
+    let part = |n: u32, side: &str, (x, y): (f64, f64), turn: f64, len: f64| {
+        let (cu, mask, silk) = if side == "B" { ("B.Cu", "B.Mask", "B.SilkS") } else { ("F.Cu", "F.Mask", "F.SilkS") };
+        let u = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!(r#"(footprint "t:P" (layer "{cu}") (uuid "{}") (at {x} {y} {turn})
+         (property "Reference" "U{n}" (at 0 -3 0) (layer "{silk}") (hide yes) (uuid "{}") (effects (font (size 1 1) (thickness 0.15))))
+         (fp_text user "T{n}" (at 1 2 30) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)) (justify left)))
+         (fp_text user "S{n}" (at -2 1 180) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)) (justify right top)))
+         (dimension (type aligned) (layer "{silk}") (uuid "{}") (pts (xy {} {}) (xy {} {})) (height 1)
+          (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
+          (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.5) (extension_offset 0.5) (keep_text_aligned yes))
+          (gr_text "D" (at {} {} 0) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
+         (attr smd) (pad "1" smd rect (at 0 0) (size 1 1) (layers "{cu}" "{mask}") (uuid "{}")))"#,
+            u(0), u(1), u(2), u(3), u(4), x + 2.0, y, x + 2.0 + len, y, x + 2.0 + len / 2.0, y - 1.0, u(5), u(6))
+    };
+    let body = [part(1, "F", (6.0, 5.0), 90.0, 4.0), part(2, "F", (17.0, 5.0), 37.0, 5.0), part(3, "B", (6.0, 13.0), 0.0, 6.0)].concat();
+    let r = one(&body);
+    let places = |r: &Imported| {
+        let b = &r.project.boards[0];
+        let flip = b.flip();
+        let mut out = std::collections::BTreeMap::new();
+        {
+            let mut add = |t: &coppercraft_model::pcb::Text| {
+                let (mut min, mut max) = (pt(i64::MAX, i64::MAX), pt(i64::MIN, i64::MIN));
+                for (a, z) in coppercraft_shapes::font::board_text(t) {
+                    for p in [a, z] {
+                        min = pt(min.x.min(p.x), min.y.min(p.y));
+                        max = pt(max.x.max(p.x), max.y.max(p.y));
+                    }
+                }
+                if min.x <= max.x {
+                    out.insert(t.text.clone(), pt((min.x + max.x) / 2, (min.y + max.y) / 2));
+                }
+            };
+            for c in &b.components {
+                let place = coppercraft_shapes::Place::of(c);
+                for it in &c.footprint.items {
+                    match &it.kind {
+                        Kind::Text(t) => {
+                            let placed = place.text(t);
+                            add(&placed);
+                        }
+                        Kind::Dimension(d) => {
+                            for kind in d.placed(&c.placement.xf(), flip).shapes() {
+                                if let Kind::Text(t) = kind {
+                                    add(&t);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
+    };
+    let before = places(&r);
+    let d = dir();
+    let files = crate::write_project(&r.project, d.path(), "out").unwrap();
+    let back = import_project(&files.project).unwrap();
+    let after = places(&back);
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>(), "texts: {before:?} vs {after:?}");
+    for (text, p) in &before {
+        let q = after[text];
+        assert!(p.distance(q) <= 150_000.0, "{text} was at {p:?} and is written at {q:?}");
+    }
 }
 
 #[test]
@@ -393,6 +512,151 @@ fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
     // It reads leftward from the top right.
     let t = make(0, "B.SilkS", "left top mirror");
     assert!(t.at.x > mm(28.0) && t.at.y > mm(-12.5) && t.mirror, "{t:?}");
+}
+
+#[test]
+fn a_reference_picture_adds_nothing_to_the_board_and_is_said() {
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNgYGD4z4AE/gMADwMB/5OV1yAAAAAASUVORK5CYII=";
+    let image = format!(r#"(image (at 10 20) (scale 10) (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000001") (data "{data}"))"#);
+    let part = format!(r#"(footprint "L:P" (layer "F.Cu") (uuid "f1") (at 5 5) (property "Reference" "U1" (at 0 0) (layer "F.SilkS") (hide yes) (uuid "r1")) {image})"#);
+    for body in [image.clone(), part] {
+        let r = one(&body);
+        assert!(!r.project.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Region { .. })), "{body}");
+        assert!(r.info.iter().any(|i| i.starts_with("Reference pictures on the board are not drawn (1)")), "{:?}", r.info);
+        assert!(!warned(&r, "picture"), "{:?}", r.warnings);
+    }
+}
+
+#[test]
+fn barcodes_are_drawn_where_they_are_on_their_layer() {
+    for kind in ["code39", "code128"] {
+        let body = format!(r#"(barcode (at 20 10 0) (layer "F.SilkS") (size 10 4) (text "ABC") (text_height 1.27) (type {kind}) (hide no) (knockout no) (margins 1 1) (uuid "00000000-0000-4000-8000-000000000002"))"#);
+        let r = one(&body);
+        assert!(!warned(&r, "barcode"), "{kind}: {:?}", r.warnings);
+        let b = &r.project.boards[0];
+        let found: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Region { layer, polygon, .. } = &i.kind { Some((*layer, polygon.bbox())) } else { None }).collect();
+        assert!(found.len() > 2, "{kind}: {:?}", found.len());
+        assert!(found.iter().all(|(l, _)| *l == Layer::TopOverlay), "{kind}");
+        let bb = found.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)).unwrap();
+        assert_eq!((bb.min, bb.max), (pt(mm(15.0), mm(-12.0)), pt(mm(25.0), mm(-8.0))), "{kind}: {bb:?}");
+        let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+        assert_eq!((t.text.as_str(), t.layer, t.height), ("ABC", Layer::TopOverlay, mm(1.27)), "{kind}");
+    }
+}
+
+fn coded(kind: &str, text: &str) -> String {
+    format!(r#"(barcode (at 20 10 0) (layer "F.SilkS") (size 10 4) (text "{text}") (text_height 1.27) (type {kind}) (hide no) (knockout no) (margins 1 1) (uuid "00000000-0000-4000-8000-000000000002"))"#)
+}
+
+#[test]
+fn a_barcode_that_would_not_scan_is_left_out_and_said() {
+    for (kind, text, why) in [("qr", "ABC", "QR"), ("microqr", "ABC", "QR"), ("datamatrix", "ABC", "QR"), ("code39", "A_B", "cannot hold"), ("code128", "5 \u{b5}F", "cannot hold")] {
+        let r = one(&coded(kind, text));
+        assert!(warned(&r, why) && warned(&r, &format!("the {kind} barcode at 20, 10 mm is left out")), "{kind}: {:?}", r.warnings);
+        assert!(r.project.boards[0].items.iter().all(|i| !matches!(i.kind, Kind::Region { .. } | Kind::Text(_))), "{kind}");
+    }
+}
+
+/// The widths in modules along a line through the middle of the bars [`coded`] draws, from the
+/// first bar to the last. Ten modules of nothing have to lie on each side.
+fn scanned(r: &Imported) -> Vec<i64> {
+    let bars: Vec<_> = r.project.boards[0].items.iter().filter_map(|i| if let Kind::Region { polygon, .. } = &i.kind { Some(polygon.bbox()) } else { None }).collect();
+    let mut bars: Vec<(i64, i64)> = bars.iter().inspect(|b| assert!(b.min.y < mm(-10.0) && b.max.y > mm(-10.0), "{b:?}")).map(|b| (b.min.x, b.max.x)).collect();
+    bars.sort_unstable();
+    let module = bars.iter().map(|(a, b)| b - a).min().unwrap() as f64;
+    let in_modules = |nm: i64| {
+        let n = (nm as f64 / module).round();
+        assert!((nm as f64 / module - n).abs() < 0.001 && n > 0.0, "{nm} of {module}");
+        n as i64
+    };
+    // The text the import adds lies below the bars, so the line meets nothing but them.
+    let text_top = r.project.boards[0].items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.at.y + t.height) } else { None });
+    assert!(text_top.into_iter().all(|y| y < mm(-10.0)));
+    let mut widths = vec![];
+    for (i, &(a, b)) in bars.iter().enumerate() {
+        if i > 0 {
+            widths.push(in_modules(a - bars[i - 1].1));
+        }
+        widths.push(in_modules(b - a));
+    }
+    widths
+}
+
+/// Code 39 read by its own rule, not by a table of patterns: in each character the two wide bars
+/// add up, with weights 1 2 4 7 0, to a place in the row of ten that the wide space picks.
+fn read_code39(widths: &[i64]) -> String {
+    assert_eq!(widths.len() % 10, 9);
+    let mut out = String::new();
+    for c in widths.chunks(10) {
+        assert!(c.iter().all(|&w| w == 1 || w == 2), "{c:?}");
+        assert!(c.len() == 9 || c[9] == 1, "a narrow gap: {c:?}");
+        let bars: Vec<usize> = (0..5).filter(|i| c[2 * i] == 2).collect();
+        let spaces: Vec<usize> = (0..4).filter(|i| c[2 * i + 1] == 2).collect();
+        out.push(match (bars.len(), spaces.as_slice()) {
+            (2, &[space]) => {
+                let n = bars.iter().map(|&i| [1, 2, 4, 7, 0][i]).sum::<usize>();
+                let row = ["UVWXYZ-. *", "1234567890", "ABCDEFGHIJ", "KLMNOPQRST"][space];
+                row.chars().nth(if n == 11 { 9 } else { n - 1 }).unwrap()
+            }
+            (0, &[0, 1, 2]) => '$',
+            (0, &[0, 1, 3]) => '/',
+            (0, &[0, 2, 3]) => '+',
+            (0, &[1, 2, 3]) => '%',
+            _ => panic!("no Code 39 character: {c:?}"),
+        });
+    }
+    out.strip_prefix('*').and_then(|t| t.strip_suffix('*')).expect("start and stop").into()
+}
+
+/// The widths of the Code 128 symbols 0 to 105, as ISO/IEC 15417 lists them.
+const WIDTHS128: &str = "212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232";
+
+/// Code 128 in set B, with its check symbol and stop.
+fn read_code128(widths: &[i64]) -> String {
+    let (body, stop) = widths.split_at(widths.len() - 7);
+    assert_eq!(stop, [2, 3, 3, 1, 1, 1, 2], "stop");
+    let values: Vec<usize> = body.chunks(6).map(|c| {
+        let w: String = c.iter().map(ToString::to_string).collect();
+        WIDTHS128.split(' ').position(|p| p == w).unwrap_or_else(|| panic!("no Code 128 symbol: {w}"))
+    }).collect();
+    let (&check, data) = values.split_last().unwrap();
+    assert_eq!(check, (data[0] + data.iter().enumerate().map(|(i, v)| i * v).sum::<usize>()) % 103, "check symbol");
+    // Set C holds two digits a symbol; 99 and 100 change the set.
+    let mut pairs = data[0] == 105;
+    assert!(pairs || data[0] == 104, "start B or C");
+    data[1..].iter().map(|&v| match (pairs, v) {
+        (false, 99) | (true, 100) => {
+            pairs = !pairs;
+            String::new()
+        }
+        (true, v) => format!("{v:02}"),
+        (false, v) => {
+            assert!(v < 95, "{v}");
+            char::from(32 + u8::try_from(v).unwrap()).to_string()
+        }
+    }).collect()
+}
+
+#[test]
+fn the_drawn_bars_read_back_as_the_text() {
+    for text in ["0123456789", "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-. ", "$/+%", "a1 b2"] {
+        let r = one(&coded("code39", text));
+        assert_eq!(read_code39(&scanned(&r)), text.to_uppercase());
+    }
+    let all: Vec<char> = (32u8..127).map(char::from).filter(|c| !matches!(c, '"' | '\\' | '$')).collect();
+    for text in all.chunks(12).map(String::from_iter).chain(["$".into()]) {
+        let r = one(&coded("code128", &text));
+        assert_eq!(read_code128(&scanned(&r)), text);
+    }
+}
+
+#[test]
+fn what_is_still_left_out_is_said_once() {
+    let body = "(target plus (at 1 1) (size 1))".repeat(3) + &"(gr_bbox (start 0 0) (end 1 1) (layer \"F.SilkS\"))".repeat(2);
+    let r = one(&body);
+    let count = |what: &str| r.warnings.iter().filter(|w| w.contains(what)).count();
+    assert_eq!((count("alignment target"), count("drawn frame")), (1, 1), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("(3 of them)")), "{:?}", r.warnings);
 }
 
 const MINI_BOARD: &str = "(kicad_pcb (version 20260206)\n (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\"))\n)\n";

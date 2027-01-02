@@ -29,13 +29,15 @@ pub(crate) fn inset(height: i64, width: i64, stroke: i64, up: i64) -> Point {
 pub(super) struct Style {
     pub height: i64,
     pub width: i64,
-    stroke: i64,
+    pub stroke: i64,
     pub font: TextFont,
     /// -1 left, 0 centred, 1 right.
     pub across: i64,
     /// 1 above the point, 0 centred, -1 below.
     pub up: i64,
     pub mirror: bool,
+    /// The direction the file gives when placement is turned for KiCad's readable part text.
+    pub keep: Option<f64>,
 }
 
 pub(super) fn yes(n: &Node, name: &str) -> bool {
@@ -62,6 +64,7 @@ pub(super) fn style(n: &Node) -> Style {
         across: i64::from(has("right")) - i64::from(has("left")),
         up: i64::from(has("bottom")) - i64::from(has("top")),
         mirror: has("mirror"),
+        keep: None,
     }
 }
 
@@ -113,6 +116,12 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
     (!knockout && !out.is_empty()).then_some(out)
 }
 
+/// [`coppercraft_shapes::font::twice_middle`] of a line set as `s` says.
+fn middle(text: &str, s: &Style) -> Point {
+    let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None, on_baseline: false };
+    coppercraft_shapes::font::twice_middle(&t)
+}
+
 impl Cx<'_> {
     /// `text` with the variables of the part being read and of the board filled in.
     pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
@@ -121,7 +130,7 @@ impl Cx<'_> {
 
     pub(super) fn note_upside_down(&mut self, s: &Style, angle: f64, who: &str) {
         if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
-            self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
+            self.notes.note("a text that KiCad prints upside down is turned to read on screen and in fabrication files; its direction is kept", who);
         }
     }
 
@@ -146,15 +155,15 @@ impl Cx<'_> {
             self.notes.note(&format!("texts on the KiCad layer {name}, which has no layer here, are left out"), who);
             return vec![];
         };
-        let s = style(n);
+        let mut s = style(n);
         if n.find("layer").is_some_and(|l| yes(l, "knockout")) {
             self.notes.fab("a knockout text is drawn as plain text", who);
         }
         let at = n.find("at");
         let mut angle = at.map_or(0.0, |a| num(a, 2)).rem_euclid(360.0);
-        let upside_down = angle > 90.0 && angle <= 270.0;
-        if upside_down && frame.part && !yes(n, "unlocked") {
-            // KiCad keeps the texts of parts readable, turned about their point.
+        if angle > 90.0 && angle <= 270.0 && frame.part && !yes(n, "unlocked") {
+            // KiCad turns a part's text to read on the board; its place is where that draws it.
+            s.keep = Some(angle);
             angle = (angle + 180.0).rem_euclid(360.0);
         } else {
             self.note_upside_down(&s, angle, who);
@@ -188,12 +197,16 @@ impl Cx<'_> {
         } + raised;
         let turn = frame.place.xf().rotation;
         let mirror = s.mirror != frame.place.mirror;
-        let local = if frame.place.mirror { turn - angle } else { angle - turn };
+        let stored = s.keep.unwrap_or(angle);
+        let local = if frame.place.mirror { turn - stored } else { stored - turn };
         let mut out = vec![];
         for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let width = stroke_font::width_spaced(shown.unwrap_or(line), s.width, false);
             let along = (-width * (s.across + 1) / 2 - s.across * indent) * if s.mirror { -1 } else { 1 };
-            let at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
+            let mut at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
+            if s.keep.is_some() {
+                at = at + middle(shown.unwrap_or(line), s).rotated(angle);
+            }
             let t = Text {
                 layer: frame.layer(layer),
                 at: frame.place.unapply(at),

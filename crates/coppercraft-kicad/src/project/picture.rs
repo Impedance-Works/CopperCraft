@@ -15,10 +15,10 @@ const MAX_SIDE: u32 = 20_000;
 const MAX_PIXELS: u64 = 100_000_000;
 
 /// The bytes that `text` (base64) stands for; None when it is something else.
-fn bytes(text: &str) -> Option<Vec<u8>> {
+pub(super) fn bytes(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0);
-    for c in text.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=' && *c != b'|') {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
