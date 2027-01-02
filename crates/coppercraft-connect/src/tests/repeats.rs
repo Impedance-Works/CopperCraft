@@ -151,6 +151,22 @@ fn repeated_sheets_do_not_drop_the_same_warning_from_another_sheet() {
 }
 
 #[test]
+fn a_long_chain_reaches_its_bus_without_repeated_passes() {
+    let n = 1000i64;
+    let step = 2_540_000i64;
+    let mut s = named("Chain");
+    for i in 0..n {
+        push(&mut s, Kind::Wire { points: vec![pt(i * step, 0), pt((i + 1) * step, 0)], style: Default::default() });
+    }
+    let end = n * step;
+    push(&mut s, Kind::Bus { points: vec![pt(end, 0), pt(end, 1_000_000)], style: Default::default() });
+    label(&mut s, "D[1..2]", (end as f64 / 25_400.0, 0.0));
+    let started = std::time::Instant::now();
+    assert_eq!(crate::bus_names::fan_bus(&s, pt(0, 0), "D").as_deref(), Some("D[1..2]"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+#[test]
 fn repeat_names_channels_by_its_range_and_fans_a_bus_out() {
     let mut p = repeated(&[("Repeat(Ch, 2, 4)", &["Repeat(SIG)"])]);
     assert_eq!(parts(&p), ["R2.2", "R2.3", "R2.4"]);
