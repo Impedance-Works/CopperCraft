@@ -104,6 +104,9 @@ impl Way {
                 }
             }
         }
+        if let Some(l) = &mut p.kicad {
+            l.board = l.board.map(|id| new(id).unwrap_or(id));
+        }
         if p.models.iter().any(|m| new(m.id).is_some()) {
             p.models.iter_mut().for_each(|m| m.id = new(m.id).unwrap_or(m.id));
         }
@@ -222,5 +225,22 @@ impl Session {
         let (trashed, replaced): (Vec<_>, Vec<_>) = changed.into_iter().partition(|f| self.project.doomed.iter().any(|d| d.file == file::place(f)));
         let names = |files: &[std::path::PathBuf]| files.iter().filter_map(name).collect::<Vec<_>>();
         Fate { project: self.on_disk.project_changed().and_then(|f| name(&f.to_path_buf())), replaced: names(&replaced), trashed: names(&trashed), out: names(&out), kept: names(&file::kept_files(&self.project, path)), unsure: self.on_disk.unsure() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_board_stays_the_kicad_board() {
+        let old = Id(1);
+        let mut p = Project::new("Demo");
+        p.boards.push(pcb::Board::new(old, "Main").into());
+        p.kicad = Some(coppercraft_model::KicadLink { board: Some(old), ..Default::default() });
+        let way = Way { ids: [(old, Id(2))].into_iter().collect(), next_id: 3, ..Default::default() };
+        way.apply(&mut p);
+        assert_eq!(p.boards[0].id, Id(2));
+        assert_eq!(p.kicad.as_ref().and_then(|l| l.board), Some(Id(2)));
     }
 }

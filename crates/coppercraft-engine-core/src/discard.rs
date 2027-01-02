@@ -24,8 +24,8 @@ impl Doc<'_> {
 
     fn has_work(&self) -> bool {
         match self {
-            Doc::Sheet(s) => !s.items.is_empty(),
-            Doc::Board(b) => !(b.components.is_empty() && b.items.is_empty() && b.arrays.is_empty() && b.shelved.is_empty() && b.cutouts.is_empty()),
+            Doc::Sheet(s) => ***s != sch::Sheet::new(s.id, &s.name, s.file.clone()),
+            Doc::Board(b) => ***b != pcb::Board::new(b.id, &b.name),
         }
     }
 }
