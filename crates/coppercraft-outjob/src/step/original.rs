@@ -67,8 +67,10 @@ impl<'p> Originals<'p> {
                 continue;
             }
             let uses: Result<Vec<Use>, &'static str> = wanted.iter().zip(&placed).map(|((r, body), p)| {
-                if body.and_then(|b| b.placement).is_some_and(|pl| pl.scaled()) {
-                    return Err("the part stretches the model");
+                if let Some(pl) = body.and_then(|b| b.placement)
+                    && pl.scaled()
+                {
+                    return Err(if pl.scale.iter().product::<f64>() < 0.0 { "the part mirrors the model" } else { "the part stretches the model" });
                 }
                 if p.xf.flips() {
                     return Err("the part mirrors the model");

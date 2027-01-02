@@ -350,3 +350,15 @@ fn a_stretched_model_is_written_as_triangles_and_said() {
     assert!(warned(&r, &["U1", "triangles", "stretches"]), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A mirrored model stays as triangles, and the warning says it mirrors.
+#[test]
+fn a_mirrored_model_is_written_as_triangles_and_said() {
+    let dir = folder("mirror");
+    let a = Case(false, 0.0, [1.0, 2.0, 0.5], [0.0; 3], [-1.0, 1.0, 1.0], [[0.0; 3]; 4]);
+    let (mut s, _) = placed(&dir, &model(&quoted(&dir.join("box.step")), &a), false, 0.0);
+    let r = s.run("export.step", json!({"path": dir.join("m.step")})).unwrap();
+    assert_eq!(r["models"], json!({"original": 0, "triangles": 1}), "{r}");
+    assert!(warned(&r, &["U1", "triangles", "mirror"]), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
