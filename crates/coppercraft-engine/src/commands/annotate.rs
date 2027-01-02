@@ -177,7 +177,7 @@ pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
 
 fn clear_channels(s: &mut Session, o: &Opts) {
     let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
-    for (si, sheet) in s.project.sheets.iter_mut().enumerate().filter(|(si, _)| in_scope(*si)) {
+    for (_, sheet) in s.project.sheets.iter_mut().enumerate().filter(|(si, _)| in_scope(*si)) {
         for item in &mut sheet.items {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
             if locked(c) || c.attrs.channels.is_empty() {
