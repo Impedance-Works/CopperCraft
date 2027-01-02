@@ -27,7 +27,8 @@
  is Hierarchical), and repeats a sheet as channels only in such a design: `warnings` names the sheets that drop out or are
  there once, with the fix.
  Importing from Altium, each internal plane becomes one pour, and the lines, fills, regions, texts and footprint graphics
- Altium drew on the plane become voids in it. A split plane becomes one pour for each area, on that area's own net; an area inside another takes its place out of it.
+ Altium drew on the plane become voids in it. A board imported before this keeps text and footprint graphics on a plane as copper, and its fab
+ warnings say to import it again. A split plane becomes one pour for each area, on that area's own net; an area inside another takes its place out of it.
  `warnings` names regions on another net (voids here, perhaps part of a split), and a plane whose
  areas do not cover its own net: check those layers before making fab files.
  A board outline corner whose value cannot be read is left out with a warning naming the corner and value; an export keeps that value unless the outline is edited, and editing the outline replaces it with the edited shape and says so.

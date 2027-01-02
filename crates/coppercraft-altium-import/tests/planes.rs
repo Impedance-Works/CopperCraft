@@ -227,6 +227,61 @@ fn text_and_footprint_graphics_on_a_plane_are_voids_and_stay_as_they_were_in_alt
     assert!(all_records(&out.join("Board.PcbDoc")) == all_records(&src));
 }
 
+/// Free text and the copper a footprint draws on an internal plane, plus a region of that part.
+fn part_art_with_region(doc: &mut PcbDoc) {
+    text_and_part_graphics_on_plane(doc);
+    let outline: Vec<OutlineVertex> = [(2150, 2150), (2250, 2150), (2250, 2250), (2150, 2250)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
+    let mut r = build::region(39, &PropRecord::from_pairs(&[("V7_LAYER", "PLANE1")]), &outline, false);
+    r.set_component(Some(0));
+    doc.regions_mut().push(r);
+}
+
+/// Moving a part moves the Altium records of its graphics on a plane, which became cutouts here.
+#[test]
+fn moving_a_part_carries_its_graphics_on_a_plane_in_the_altium_file() {
+    let (dir, src) = synthetic("moved-art", part_art_with_region);
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let d = PcbDoc::read(&src).unwrap();
+    let at = p.boards[0].components[0].placement.at;
+    p.boards[0].components[0].placement.at = at + pt(nm(100), nm(200));
+    let out = dir.path().join("moved");
+    let r = export(&p, &src, &out).unwrap();
+    assert!(r.warnings.iter().all(|w| !w.contains("is not written back")), "{:?}", r.warnings);
+    let now = PcbDoc::read(&out.join("Board.PcbDoc")).unwrap();
+    let (dx, dy) = ((nm(100) as f64 / 2.54) as i32, (nm(200) as f64 / 2.54) as i32);
+    let near = |a: i32, b: i32, d: i32| (a - b - d).abs() <= 2;
+    let (a, b) = (d.tracks().iter().find(|x| x.component() == Some(0)).unwrap(), now.tracks().iter().find(|x| x.component() == Some(0)).unwrap());
+    assert!(near(b.x1(), a.x1(), dx) && near(b.y1(), a.y1(), dy) && near(b.x2(), a.x2(), dx) && near(b.y2(), a.y2(), dy), "the part's track on the plane moved");
+    let (a, b) = (d.arcs().iter().find(|x| x.component() == Some(0)).unwrap(), now.arcs().iter().find(|x| x.component() == Some(0)).unwrap());
+    assert!(near(b.cx(), a.cx(), dx) && near(b.cy(), a.cy(), dy), "the part's arc on the plane moved");
+    let (a, b) = (d.fills().iter().find(|x| x.component() == Some(0)).unwrap(), now.fills().iter().find(|x| x.component() == Some(0)).unwrap());
+    assert!(near(b.x1(), a.x1(), dx) && near(b.y1(), a.y1(), dy) && near(b.x2(), a.x2(), dx) && near(b.y2(), a.y2(), dy), "the part's fill on the plane moved");
+    let (a, b) = (d.texts().iter().find(|x| x.component() == Some(0)).unwrap(), now.texts().iter().find(|x| x.component() == Some(0)).unwrap());
+    assert!(near(b.x(), a.x(), dx) && near(b.y(), a.y(), dy), "the part's text on the plane moved");
+    let (a, b) = (d.texts().iter().find(|x| x.component().is_none()).unwrap(), now.texts().iter().find(|x| x.component().is_none()).unwrap());
+    assert_eq!((b.x(), b.y()), (a.x(), a.y()), "the free text did not move");
+    let (a, b) = (d.regions().iter().find(|x| x.component() == Some(0)).unwrap(), now.regions().iter().find(|x| x.component() == Some(0)).unwrap());
+    let (ra, rb) = (a.outline(false), b.outline(false));
+    assert!(ra.len() == rb.len() && ra.iter().zip(&rb).all(|(p, q)| (q.x - p.x - f64::from(dx)).abs() <= 2.0 && (q.y - p.y - f64::from(dy)).abs() <= 2.0), "the part's region on the plane moved");
+
+    let back = coppercraft_altium_import::import(&out.join("Board.PcbDoc")).unwrap().project;
+    assert!(!plane_copper(&back.boards[0], pt(nm(2350), nm(2700))), "the moved track cuts the plane where it is now");
+    assert!(plane_copper(&back.boards[0], pt(nm(2350), nm(2500))), "and not where it was");
+}
+
+/// An import from before plane graphics were gaps says to import again, when there are any.
+#[test]
+fn an_older_import_of_plane_art_says_to_import_again() {
+    let (_dir, src) = synthetic("old-art", text_and_part_graphics_on_plane);
+    let fresh = coppercraft_altium_import::import(&src).unwrap().project;
+    let why = coppercraft_altium_import::board_read_otherwise(coppercraft_altium_import::TEARDROP_REV, &fresh).unwrap();
+    assert!(why.contains("older CopperCraft") && why.contains("internal plane") && why.contains("import it again"), "{why}");
+    assert!(coppercraft_altium_import::board_read_otherwise(coppercraft_altium_import::PLANE_VOID_REV, &fresh).is_none());
+    let (_plain_dir, plain) = synthetic("old-plain", |_| {});
+    let plain = coppercraft_altium_import::import(&plain).unwrap().project;
+    assert!(coppercraft_altium_import::board_read_otherwise(coppercraft_altium_import::TEARDROP_REV, &plain).is_none());
+}
+
 #[test]
 fn moving_or_deleting_a_void_from_a_text_or_a_part_is_named_and_leaves_the_record() {
     let (dir, src) = synthetic("edited-art", text_and_part_graphics_on_plane);
