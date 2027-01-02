@@ -340,6 +340,9 @@ impl Shell {
         } else {
             self.tiles.panes.clear();
         }
+        if !docs.iter().any(|d| d.kind == DocKind::Pcb) {
+            self.board_cache.leave_graphics_card();
+        }
     }
 
     /// Window > Close Documents: tick the ones to close.

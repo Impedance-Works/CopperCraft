@@ -89,13 +89,13 @@ fn chips(sizes: &[&str]) -> impl Iterator<Item = (&'static str, &'static str, &'
     CHIPS.into_iter().filter(move |c| sizes.contains(&c.0))
 }
 
-fn chip_fp(size: &str) -> (Footprint, Value) {
+pub(crate) fn chip_fp(size: &str) -> (Footprint, Value) {
     ipc_fp("chip", &json!({"size": size}))
 }
 
 // ---- passives
 
-const E24: [u64; 24] = [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91];
+pub(crate) const E24: [u64; 24] = [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91];
 
 fn ohms_text(ohms: u64) -> String {
     match ohms {

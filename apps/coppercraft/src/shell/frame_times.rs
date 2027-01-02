@@ -239,6 +239,9 @@ impl FrameTimes {
         {
             let _ = egui::Tooltip::always_open(p.ctx().clone(), p.layer_id(), egui::Id::unique("frame_times_tip"), ptr).at_pointer().show(|ui| {
                 ui.label(HOVER);
+                if let Some(why) = coppercraft_view::gpu::plain(ui.ctx()) {
+                    ui.label(format!("Boards are drawn without the graphics card: {}.", why.why()));
+                }
             });
         }
     }
