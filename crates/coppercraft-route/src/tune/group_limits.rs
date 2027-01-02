@@ -10,11 +10,12 @@
 use super::pattern::NEAR;
 use crate::pair::max_uncoupled;
 use coppercraft_drc::world::World;
-use coppercraft_drc::{LengthGroup, length_groups, net_length};
+use coppercraft_drc::{LengthGroup, length_groups, net_lengths};
 use coppercraft_geom::Coord;
 use coppercraft_model::pairs::{Pair, scoped_pairs};
 use coppercraft_model::pcb::{self, Board, NetId};
 use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
 
 /// Inter-pair group limits and each scoped pair's own limit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,7 +111,16 @@ pub fn group_limits(board: &Board) -> GroupLimits {
     let groups = length_groups(board);
     let pairs = scoped_pairs(board);
     let inter: Vec<LengthGroup> = groups.iter().filter(|g| g.pair.is_none() && !pairs.iter().any(|p| pair_local(g, p))).cloned().collect();
-    let limits = pairs.iter().map(|pair| pair_limits(board, pair, &groups, &inter)).collect();
+    // Everything that takes a walk over the board is worked out here, once for all the pairs.
+    let mut lengths = net_lengths(board, pairs.iter().flat_map(|p| [p.pos, p.neg])).into_iter();
+    let uncoupled = Uncoupled::of(board);
+    let limits = pairs
+        .iter()
+        .map(|pair| {
+            let lengths = [lengths.next().unwrap_or(0), lengths.next().unwrap_or(0)];
+            pair_limits(board, pair, lengths, uncoupled.limit(board, pair), &groups, &inter)
+        })
+        .collect();
     GroupLimits { inter, pairs: limits }
 }
 
@@ -119,7 +129,7 @@ fn pair_local(g: &LengthGroup, pair: &Pair) -> bool {
     g.pair.is_none() && g.nets.len() == 2 && g.net(pair.pos).is_some() && g.net(pair.neg).is_some()
 }
 
-fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[LengthGroup]) -> PairLimits {
+fn pair_limits(board: &Board, pair: &Pair, [pos_length, neg_length]: [Coord; 2], max_uncoupled: Option<Coord>, groups: &[LengthGroup], inter: &[LengthGroup]) -> PairLimits {
     let intra: Vec<LengthGroup> = groups
         .iter()
         .filter(|g| match g.pair.as_deref() {
@@ -131,14 +141,14 @@ fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[Leng
     let (intra_net, intra_unresolved) = own_limits(board, &intra, pair);
     PairLimits {
         pair: pair.clone(),
-        pos_length: net_length(board, pair.pos),
-        neg_length: net_length(board, pair.neg),
+        pos_length,
+        neg_length,
         intra,
         intra_net,
         over_own_limit: intra_net.is_some(),
         intra_unresolved,
         inter_target: inter_target(board, inter, pair),
-        max_uncoupled: uncoupled_limit(board, pair),
+        max_uncoupled,
     }
 }
 
@@ -203,21 +213,32 @@ fn inter_target(board: &Board, inter: &[LengthGroup], pair: &Pair) -> Option<Res
     }
 }
 
-/// The DiffPairsRouting MaxUncoupledLength for `pair`, least over the copper layers its tracks use.
-fn uncoupled_limit(board: &Board, pair: &Pair) -> Option<Coord> {
-    let world = World::rules_only(board);
-    let mut layers: Vec<usize> = board
-        .items
-        .iter()
-        .filter(|i| i.net == Some(pair.pos) || i.net == Some(pair.neg))
-        .filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } => world.layer_pos(*layer),
-            _ => None,
-        })
-        .collect();
-    layers.sort_unstable();
-    layers.dedup();
-    layers.into_iter().filter_map(|l| max_uncoupled(&world, board, pair, l)).min()
+/// What [`Uncoupled::limit`] asks of the board, read once.
+struct Uncoupled {
+    world: World,
+    /// The copper layers each net's tracks and arcs use.
+    layers: HashMap<NetId, BTreeSet<usize>>,
+}
+
+impl Uncoupled {
+    fn of(board: &Board) -> Uncoupled {
+        let world = World::rules_only(board);
+        let mut layers: HashMap<NetId, BTreeSet<usize>> = HashMap::new();
+        for i in &board.items {
+            if let (Some(net), pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. }) = (i.net, &i.kind)
+                && let Some(l) = world.layer_pos(*layer)
+            {
+                layers.entry(net).or_default().insert(l);
+            }
+        }
+        Uncoupled { world, layers }
+    }
+
+    /// The DiffPairsRouting MaxUncoupledLength for `pair`, least over the copper layers its tracks use.
+    fn limit(&self, board: &Board, pair: &Pair) -> Option<Coord> {
+        let layers: BTreeSet<usize> = [pair.pos, pair.neg].iter().filter_map(|net| self.layers.get(net)).flatten().copied().collect();
+        layers.into_iter().filter_map(|l| max_uncoupled(&self.world, board, pair, l)).min()
+    }
 }
 
 #[cfg(test)]

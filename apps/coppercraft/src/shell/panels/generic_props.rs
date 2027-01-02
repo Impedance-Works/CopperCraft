@@ -140,7 +140,7 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut View, sel: &[Sel
                     Some(row) => row.now = CHOOSE_PINOUT.to_string(),
                     None => {
                         let section = grp.rows[at].section;
-                        grp.rows.insert(at + 1, Field { section, label: "Pinout".into(), prop: "pinout".into(), ed: Ed::From(Of::Pinout), now: CHOOSE_PINOUT.into() });
+                        grp.rows.insert(at + 1, Field { section, label: "Pinout".into(), prop: "pinout".into(), ed: Ed::From(Of::Pinout), now: CHOOSE_PINOUT.into(), choices: vec![] });
                     }
                 }
             } else {

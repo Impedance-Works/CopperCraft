@@ -1,7 +1,7 @@
 //! What Properties shows of the objects on a sheet.
 
 use super::super::Shell;
-use super::super::panels::{sch_fields, waived};
+use super::super::panels::{sch_fields_in, waived};
 use super::super::prop_rows as rows;
 use super::view::{Extra, Group, Run, View};
 use super::{Ed, Field, Lists, Look, merged};
@@ -35,7 +35,7 @@ impl Shell {
         let groups = kinds.into_iter().map(|(title, items, all)| Group {
             one: title,
             items,
-            rows: merged(all.into_iter().map(|i| sch_fields(i, mm, one))),
+            rows: merged(all.into_iter().map(|i| sch_fields_in(&self.session.project, i, mm, one))),
             run: Run::Sheet,
         }).collect();
         let mut v = View { groups, lists: Lists { waived: if marked { waived() } else { vec![] }, ..Default::default() }, ..Default::default() };
@@ -71,7 +71,7 @@ impl Shell {
     /// Properties of the sheet entry picked on a sheet symbol. False when none is.
     pub(super) fn sheet_entry_props(&mut self, ui: &mut Ui) -> bool {
         let Some((sheet, symbol, index, _, entry)) = self.selected_sheet_entry() else { return false };
-        let row = |label: &str, prop: &str, ed, now| Field { section: "General", label: label.into(), prop: prop.into(), ed, now };
+        let row = |label: &str, prop: &str, ed, now| Field { section: "General", label: label.into(), prop: prop.into(), ed, now, choices: vec![] };
         let fields = [row("Name", "name", Ed::Text, entry.name.clone()), row("I/O Type", "io", Ed::Pick(ENTRY_IO), json!(entry.io).to_string())];
         rows::header(ui, "Sheet Entry", &entry.name, None);
         let id = format!("sheet_entry:{sheet}:{symbol}:{index}");
