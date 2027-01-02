@@ -125,7 +125,7 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
 /// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
 pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
     let named = c.footprints.first().map_or("", |f| f.trim());
-    if !named.is_empty() && !named.eq_ignore_ascii_case(&alt.footprint.name) {
+    if !named.is_empty() && !alt.has_footprint(named) {
         return Some(named.to_string());
     }
     land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
@@ -136,7 +136,7 @@ pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Optio
 pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
     if chosen_id(c).is_some() { return chosen(s, c) }
     let named = c.footprints.first().map_or("", |f| f.trim());
-    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.footprint.name.eq_ignore_ascii_case(named)))
+    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.has_footprint(named)))
 }
 
 /// Has this placed component no footprint to put on a board? None was chosen for it, and its

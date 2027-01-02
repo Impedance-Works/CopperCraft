@@ -30,12 +30,12 @@ pub fn port_ends(p: &Port) -> [Point; 2] {
     if p.vertical { [p.at, pt(p.at.x, p.at.y + p.width)] } else { [p.at, pt(p.at.x + p.width, p.at.y)] }
 }
 
-/// The end of each port on `sheet` a wire meets, when it meets exactly one, by item id:
-/// `true` for its `at` end and `false` for its far end. A port with no wire, or a wire on both
-/// ends, is left out.
+/// The end of each port on `sheet` a wire, bus or signal harness meets, when only one end is met, by item
+/// id: `true` for its `at` end and `false` for its far end. A port with a line on neither end, or
+/// on both, is left out.
 pub fn port_wire_ends(sheet: &Sheet) -> HashMap<crate::Id, bool> {
     let wires: Vec<((), &[Point])> = sheet.items.iter().filter_map(|i| match &i.kind {
-        Kind::Wire { points, .. } => Some(((), points.as_slice())),
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => Some(((), points.as_slice())),
         _ => None,
     }).collect();
     if wires.is_empty() {
