@@ -370,14 +370,18 @@ fn spread(group: &[(Area, Shapes)], gap: Coord, mut start: Vec<Change>) -> Vec<b
 /// own copper follows its fill, which stays as it was until it is repoured, so nothing else would
 /// say that they need a repour too.
 pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
-    let gap = Settings::from_board(board).clearance;
+    let s = Settings::from_board(board);
+    let book = Book::of(board);
     let all = areas(board, sequence(board));
     let Some(i) = all.iter().position(|a| a.id == id) else { return };
     let now = &all[i].pour.outline;
     let changed = [geo::added(was, now), geo::added(now, was)].concat();
-    let reach: Vec<Contour> = changed.into_iter().flat_map(|outline| super::grown(&Polygon { outline, holes: vec![] }, gap)).flat_map(|g| geo::polygon(&[g.outline])).collect();
-    let reach = geo::Pieces::new(reach);
-    let old: Vec<Id> = all[i + 1..].iter().filter(|b| b.layer == all[i].layer && b.shape.iter().any(|s| reach.overlap(s))).map(|b| b.id).collect();
+    let old: Vec<Id> = all[i + 1..].iter().filter(|b| b.layer == all[i].layer).filter(|b| {
+        let gap = book.gaps(b.item, &s).to_pour(all[i].item);
+        let reach: Vec<Contour> = changed.iter().flat_map(|outline| super::grown(&Polygon { outline: outline.clone(), holes: vec![] }, gap)).flat_map(|g| geo::polygon(&[g.outline])).collect();
+        let reach = geo::Pieces::new(reach);
+        b.shape.iter().any(|s| reach.overlap(s))
+    }).map(|b| b.id).collect();
     for it in board.items.iter_mut().filter(|it| old.contains(&it.id)) {
         if let Kind::Pour(p) = &mut it.kind {
             p.poured = 0;

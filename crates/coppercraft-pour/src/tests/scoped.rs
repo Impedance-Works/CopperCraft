@@ -170,6 +170,32 @@ fn pours_keep_the_scoped_gap_from_each_other() {
     clean(&b);
 }
 
+#[test]
+fn touched_marks_a_later_pour_stale_at_its_own_gap() {
+    for own in [true, false] {
+        let mut b = plain();
+        let p = add_pour(&mut b, TOP, Some(NetId(0)), pt(0, 0), pt(mm(18.0), mm(10.0)));
+        let q = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(20.0), 0), pt(mm(30.0), mm(10.0)));
+        if own {
+            pour_mut(&mut b, q).settings.clearance = Some(mm(1.0));
+        } else {
+            b.rules = vec![clearance("Default", 2, "0.254mm", "All", "All"), clearance("Poly_to_poly", 1, "1mm", "inPoly", "inPoly")];
+        }
+        for id in [p, q] {
+            let pour = pour_mut(&mut b, id);
+            pour.remove_islands = false;
+        }
+        pour_mut(&mut b, p).order = 0;
+        pour_mut(&mut b, q).order = 1;
+        repour_all(&mut b).unwrap();
+        assert_eq!(stale(&b), [], "{own}");
+        let was = pour_mut(&mut b, p).outline.clone();
+        pour_mut(&mut b, p).outline = vec![pt(0, 0), pt(mm(19.3), 0), pt(mm(19.3), mm(10.0)), pt(0, mm(10.0))];
+        touched(&mut b, p, &was);
+        assert_eq!(stale(&b), [p, q], "{own}");
+    }
+}
+
 /// Rules by polygon class, and by whether a via goes through, hold for the pour too: two vias
 /// with one hole size but not one span keep their own gaps.
 #[test]
