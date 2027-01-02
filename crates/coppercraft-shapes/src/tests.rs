@@ -311,6 +311,21 @@ fn text_on_its_baseline_ignores_a_leading_space() {
     assert_eq!(r.min.x, at.x, "{r:?}");
 }
 
+/// Turned half round, a text on its baseline covers the same box turned about its `at`, though its
+/// letters are turned to read.
+#[test]
+fn text_on_its_baseline_turned_half_round_covers_the_same_box() {
+    let at = pt(1_000_000, 2_000_000);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let of = |angle| -> coppercraft_geom::Rect {
+        let text = Text { layer: Layer::TopOverlay, at, text: "Tg".into(), height: 1_000_000, width: None, stroke: 100_000, angle, mirror: false, font: font.clone(), text_box: None, on_baseline: true };
+        font::board_outline(&text).into_iter().flat_map(|p| p.outline).collect()
+    };
+    let (plain, turned) = (of(0.0), of(180.0));
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2;
+    assert!(near(turned.min, at + (at - plain.max)) && near(turned.max, at + (at - plain.min)), "{plain:?} {turned:?}");
+}
+
 /// Measured on the Gerbers published with the LimeSDR-USB board (myriadrf, revision 1.4s): where the
 /// ink of an unboxed Arial text lies from the point Altium keeps for it, in mils.
 #[test]

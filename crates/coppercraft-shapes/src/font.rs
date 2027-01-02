@@ -33,7 +33,7 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
 }
 
 /// Whether a text would read upside down from the side it faces, and is turned half round.
-pub fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
+fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
     let dir = pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle);
     let x = if t.mirror { -dir.x } else { dir.x };
     let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();
@@ -41,17 +41,12 @@ pub fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
 }
 
 /// The offset from a TrueType text's cell corner to where its ink starts on its baseline, before
-/// rotation: its first letter's ink edge, turned half round when the text is.
+/// rotation. A text turned to read from the side it faces covers the same box, so it is the same.
 fn baseline_offset(t: &coppercraft_model::pcb::Text) -> Option<Point> {
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
         return None;
     };
-    let ink = crate::ttf::ink_start(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
-    Some(if upside_down(t) {
-        crate::ttf::bounds_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).map_or(ink, |r| r.min + r.max - ink)
-    } else {
-        ink
-    })
+    Some(crate::ttf::ink_start(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror))
 }
 
 /// The lower left corner of a TrueType text's font cell (the lower right when mirrored), where

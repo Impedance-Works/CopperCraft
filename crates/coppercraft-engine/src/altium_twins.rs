@@ -117,9 +117,8 @@ pub fn find(ours: &Project, base: &Project, theirs: &Project, ids: &mut HashMap<
     }
 }
 
-/// The same but for what a trip through Altium's files changes: lengths move by a nanometre or two,
-/// also a coordinate at 0 when its part is turned, where any other small number is a count or a
-/// flag; and text in the plain stroke font comes back in it with Altium's spacing.
+/// The JSON of a board text with its place given as its cell corner, whichever way it is kept, so
+/// that both ways compare. `None` for anything else.
 fn cell_text(v: &Value) -> Option<Value> {
     let map = v.as_object()?;
     let tagged = map.get("type").is_some_and(|t| t == "text");
@@ -135,6 +134,9 @@ fn cell_text(v: &Value) -> Option<Value> {
     serde_json::to_value(&text).ok()
 }
 
+/// The same but for what a trip through Altium's files changes: lengths move by a nanometre or two,
+/// also a coordinate at 0 when its part is turned, where any other small number is a count or a
+/// flag; and text in the plain stroke font comes back in it with Altium's spacing.
 pub(crate) fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {

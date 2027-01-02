@@ -5,7 +5,7 @@
 //! its capitals stand lower than a Stroke text of the same height, and its anchor is the lower
 //! left corner of that cell (descenders sit on it, they do not hang below).
 
-use coppercraft_geom::{Coord, Point, Polygon, Rect, pt};
+use coppercraft_geom::{Coord, Point, Polygon, pt};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -485,34 +485,6 @@ pub fn outlines_sized(text: &str, family: &str, bold: bool, italic: bool, height
         o.add_contour(c, ShapeType::Subject);
     }
     crate::shape::polygons(o.overlay(OverlayRule::Subject, FillRule::NonZero))
-}
-
-/// The box of the filled outlines of `text`, in the frame of [`outlines_sized`].
-pub fn bounds_sized(text: &str, family: &str, bold: bool, italic: bool, height: Coord, width: Coord, mirror: bool) -> Option<Rect> {
-    let f = face(family, bold, italic);
-    let m = metrics(&f);
-    let cell = (m.ascender - m.descender).max(1.0);
-    let (sx, sy) = (width as f64 / cell, height as f64 / cell);
-    let shear = if f.synth_italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
-    let (mut lo, mut hi) = (pt(Coord::MAX, Coord::MAX), pt(Coord::MIN, Coord::MIN));
-    let mut any = false;
-    let mut x0 = 0.0;
-    for c in text.chars() {
-        if c == '\n' || c == '\r' {
-            continue;
-        }
-        let g = glyph(&f, c);
-        for &(x, y) in g.contours.iter().flatten() {
-            let y = y - m.descender;
-            let x = (x + x0 + y * shear) * sx;
-            let q = pt((if mirror { -x } else { x }).round() as Coord, (y * sy).round() as Coord);
-            lo = pt(lo.x.min(q.x), lo.y.min(q.y));
-            hi = pt(hi.x.max(q.x), hi.y.max(q.y));
-            any = true;
-        }
-        x0 += g.advance;
-    }
-    any.then(|| Rect::new(lo, hi))
 }
 
 /// Where the ink of `text` starts on its baseline, in the frame of [`outlines_sized`]: the left

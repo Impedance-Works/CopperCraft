@@ -196,9 +196,7 @@ pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
         .iter()
         .map(|q| {
             let d = *q - t.at;
-            let d = pt(if t.mirror { -d.x } else { d.x }, d.y);
-            let d = if t.on_baseline && !t.font.is_stroke() && coppercraft_shapes::font::upside_down(t) { -d } else { d };
-            t.at + d.rotated(t.angle)
+            t.at + pt(if t.mirror { -d.x } else { d.x }, d.y).rotated(t.angle)
         })
         .collect()
 }
