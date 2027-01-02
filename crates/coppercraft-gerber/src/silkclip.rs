@@ -4,7 +4,7 @@
 use crate::gbr::{Ap, Attr, Gerber, Prim};
 use crate::collect::{self, Opener};
 use crate::Options;
-use coppercraft_geom::{Point, Rect, distance_to_segment, pt, to_mm};
+use coppercraft_geom::{Coord, Point, Polygon, Rect, distance_to_segment, pt, segment_distance, to_mm};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::Board;
 use std::collections::BTreeSet;
@@ -107,8 +107,16 @@ fn touches(s: &Prim, m: &Prim) -> bool {
     let Prim::Draw(a, b, w) = s else { return true };
     match m {
         Prim::Flash(c, Ap::C(d)) => distance_to_segment(*c, *a, *b) < (d + w) as f64 / 2.0,
+        Prim::Region(poly) => stroke_hits_poly(*a, *b, *w, poly),
         _ => seg_hits_rect(*a, *b, mb.inflate(w / 2)),
     }
+}
+
+/// Whether a stroke `a`-`b` of width `w` overlaps `poly`, with its holes left open.
+fn stroke_hits_poly(a: Point, b: Point, w: Coord, poly: &Polygon) -> bool {
+    let r = w as f64 / 2.0;
+    let near = |ring: &[Point]| (0..ring.len()).any(|i| segment_distance(a, b, ring[i], ring[(i + 1) % ring.len()]) < r);
+    near(&poly.outline) || poly.holes.iter().any(|h| near(h)) || poly.contains(a)
 }
 
 /// Liang-Barsky: does segment a-b pass through (strictly inside) rectangle r?
