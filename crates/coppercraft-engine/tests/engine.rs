@@ -34,6 +34,7 @@ mod check_stale_pours;
 mod choose_footprint;
 mod cm5_placement;
 mod component_classes;
+mod connector_symbols;
 mod contribute;
 mod convert_parity;
 mod copper_text;
