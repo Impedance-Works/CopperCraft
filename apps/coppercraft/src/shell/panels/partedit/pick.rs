@@ -77,7 +77,7 @@ fn shape_line(s: &sch::Shape) -> (Vec<Point>, bool) {
         sch::Shape::Rect { a, b, .. } => (vec![*a, pt(b.x, a.y), *b, pt(a.x, b.y)], true),
         sch::Shape::RoundRect { a, b, radius, .. } => (sch::round_rect(*a, *b, *radius), true),
         sch::Shape::Arc { arc, .. } => (arc.flatten(MIL / 4), arc.is_circle()),
-        sch::Shape::Polyline { points, .. } => (points.clone(), points.len() > 3 && points.first() == points.last()),
+        sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } => (points.clone(), points.len() > 3 && points.first() == points.last()),
         sch::Shape::Polygon { points, .. } => (points.clone(), true),
         sch::Shape::Bezier { points, .. } => (sch::bezier(points), false),
         sch::Shape::Ellipse { centre, radius, .. } => {

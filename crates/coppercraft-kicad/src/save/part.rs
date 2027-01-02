@@ -39,7 +39,7 @@ impl Writer for OnPart<'_> {
     fn nodes(&self, now: bool, it: &Item) -> Vec<Node> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let frame = Frame::placed(self.place.xf());
-        let (nodes, _) = footprint_items(self.s.lm(now), &frame, c.id, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec().into());
+        let (nodes, _) = footprint_items(self.s.lm(now), &frame, Some(c), Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec().into());
         let nodes = self.s.ten(now, it, nodes);
         match &it.kind {
             Kind::Text(t) => nodes.into_iter().map(|n| faced(n, t)).collect(),
@@ -362,7 +362,7 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
             }
         }
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
-        let nodes = |i: &Item| footprint_items(s.lm(true), &Frame::placed(c.placement.xf()), c.id, None, std::slice::from_ref(i), "n", &|_| Default::default()).0.len();
+        let nodes = |i: &Item| footprint_items(s.lm(true), &Frame::placed(c.placement.xf()), Some(c), None, std::slice::from_ref(i), "n", &|_| Default::default()).0.len();
         log.within = Some(c.id);
         let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {

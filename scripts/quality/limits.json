@@ -152,6 +152,7 @@
     "coppercraft-outjob -> coppercraft-pour",
     "coppercraft-outjob -> coppercraft-render",
     "coppercraft-parts -> coppercraft-model",
+    "coppercraft-parts -> coppercraft-shapes",
     "coppercraft-pour -> coppercraft-geom",
     "coppercraft-pour -> coppercraft-model",
     "coppercraft-pour -> coppercraft-shapes",

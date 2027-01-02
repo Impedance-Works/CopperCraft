@@ -158,15 +158,14 @@ pub fn footprint_box(c: &pcb::Component) -> Rect {
     r
 }
 
-/// The corners of a board text's box. Outline fonts are taken as one text height a character.
+/// The corners of a board text's box, from the strokes or outlines it is drawn with.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing()) as f64 } else { t.wide() as f64 * t.text.chars().count() as f64 };
-    let len = wide * if t.mirror { -1.0 } else { 1.0 };
-    let (s, c) = t.angle.to_radians().sin_cos();
-    let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let above = |h: i64| coppercraft_model::geom::pt((-(h as f64) * s).round() as i64, (h as f64 * c).round() as i64);
-    let (up, low) = (above(t.height), above(if t.font.is_stroke() { -coppercraft_model::stroke_font::depth(&t.text, t.height) } else { 0 }));
-    [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
+    let r: Rect = if t.font.is_stroke() {
+        coppercraft_shapes::font::board_text(t).iter().flat_map(|(a, b)| [*a, *b]).collect()
+    } else {
+        coppercraft_shapes::font::board_outline(t).iter().flat_map(|p| p.outline.iter().copied()).collect()
+    };
+    if r.is_empty() { [t.at; 4] } else { [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)] }
 }
 
 /// The area a board drawing covers: its outline plus its parts, free objects and text, and its tables.
@@ -376,13 +375,24 @@ mod tests {
 
     #[test]
     fn board_extent_without_an_outline_holds_its_free_text() {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
         let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
         let extent = board_extent(&board);
         let strokes = coppercraft_shapes::font::board_text(&text);
         assert!(!strokes.is_empty());
         assert!(strokes.into_iter().flat_map(|(a, b)| [a, b]).all(|p| extent.contains(p)), "{extent:?} must hold the free text");
+    }
+
+    #[test]
+    fn board_extent_holds_a_baseline_true_type_text() {
+        let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "g".into(), height: 10_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: true };
+        let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
+        let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
+        let extent = board_extent(&board);
+        let ink: Rect = coppercraft_shapes::font::board_outline(&text).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        assert!(extent.min.x <= ink.min.x && extent.max.x >= ink.max.x && extent.min.y <= ink.min.y && extent.max.y >= ink.max.y, "{extent:?} must hold {ink:?}");
     }
 
     #[test]
