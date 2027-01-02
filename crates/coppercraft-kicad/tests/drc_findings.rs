@@ -173,6 +173,29 @@ fn outline_and_cutout_arc_ends_are_the_very_points_their_neighbours_end_on() {
     assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
 }
 
+/// A connector's notch runs in from the board's edge: KiCad takes a closed loop across the
+/// perimeter as a malformed outline, so the notch becomes part of the perimeter. A hole well inside
+/// the board stays with its part, which moves it.
+#[test]
+fn a_parts_notch_at_the_edge_joins_the_outline_and_its_hole_stays_with_it() {
+    let cut = |id, at: Point, side| item(id, pcb::Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(square(at, side).to_vec()), kind: RegionKind::BoardCutout });
+    let notched = |turn| {
+        let mut j = part("J1", pt(0, mm(25.0)), vec![cut(1, pt(mm(-1.0), mm(-1.0)), 2.0)]);
+        j.placement.rotation = turn;
+        let hole = part("J2", pt(mm(25.0), mm(25.0)), vec![cut(2, pt(mm(-1.0), mm(-1.0)), 2.0)]);
+        let mut p = project(vec![j, hole], vec![cut(3, pt(mm(49.0), mm(10.0)), 2.0)]);
+        p.boards[0].outline = outline(&square(pt(0, 0), 50.0));
+        p
+    };
+    for (turn, name) in [(0.0, "notch"), (90.0, "notch-turned")] {
+        let (text, found) = checked(&notched(turn), name);
+        // Four sides, two of them now five pieces each.
+        assert_eq!(text.matches("(gr_line").count(), 12, "{text}");
+        assert_eq!(text.matches("\"Edge.Cuts\"").count() - 1, 13, "{text}");
+        assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
+    }
+}
+
 #[test]
 fn a_pad_on_its_own_needs_no_library_and_no_schematic_part() {
     let mut hole = pad(Layer::MultiLayer, 3.0);

@@ -24,7 +24,8 @@ impl W {
     pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame, seed: &str) {
         for (k, p) in symbol.pins.iter().enumerate() {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
+            let hidden = p.hidden && (self.library || self.imported || !p.joins_only_elsewhere());
+            let conglom = quarter(f.angle(p.angle)) | if hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));
             let mut r = R::new(T::Pin).owner(Some((me, part))).s("FORMALTYPE", 1).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
@@ -168,7 +169,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
 /// `places` is where the units of a part go in the frame of its symbol, by part and unit: a unit
 /// that is not in it stays as it is drawn.
 pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![Face::plain(10)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default(), library: true };
+    let mut w = W { recs: vec![], fonts: vec![Face::plain(10)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default(), library: true, imported: false };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();

@@ -440,8 +440,14 @@ pub struct Shell {
     messages: msgs::Msgs,
     msg_view: msgs::View,
     msg_lists: msgs_panel::Lists,
-    /// The status bar's line about the last import or export, empty when there is nothing to say.
+    /// The status bar's line: the last import's or export's, an action's answer, or a tool's
+    /// progress; empty when there is nothing to say.
     notice: String,
+    /// What the notice is for: one-action notices go at the next successful action or time out.
+    notice_kind: msgs::NoticeKind,
+    notice_since: Option<std::time::Instant>,
+    /// The action a failure notice came from, such as "Save".
+    notice_error_of: Option<String>,
     log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
@@ -620,6 +626,9 @@ impl Shell {
             msg_view: Default::default(),
             msg_lists: Default::default(),
             notice: String::new(),
+            notice_kind: msgs::NoticeKind::Sticky,
+            notice_since: None,
+            notice_error_of: None,
             log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
@@ -738,8 +747,14 @@ impl Shell {
 
     /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        let said = (self.notice.clone(), self.notice_since);
+        let last = self.messages.items.last().map_or(0, |m| m.no);
         self.run_command(command);
         self.bar_started(command);
+        let failed = self.messages.items.iter().skip_while(|m| m.no <= last).any(|m| m.sev == msgs::Sev::Error);
+        if (self.notice.clone(), self.notice_since) == said && !failed {
+            self.action_succeeded();
+        }
     }
 
     /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.
@@ -809,10 +824,7 @@ impl Shell {
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
-        let board = self.board_index().or_else(|| {
-            let doc = self.docs.get(self.active)?;
-            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
-        }).unwrap_or(0);
+        let board = self.command_board().unwrap_or(0);
         match command {
             // An Export Set tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
@@ -885,7 +897,8 @@ impl Shell {
                 }
                 return;
             }
-            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_x2_files" => return self.gerber_x2_files(board),
             "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
             "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
@@ -921,7 +934,12 @@ impl Shell {
             return;
         }
         match command {
-            "view.toggle_units" => self.units_mm = !self.units_mm,
+            "view.toggle_units" => {
+                self.units_mm = !self.units_mm;
+                if let Err(e) = prefs::set_units(self.units_mm) {
+                    self.messages.push(e);
+                }
+            }
             // A project can have no document open (a new project with no sheet or board yet).
             "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if !self.doc_open() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),

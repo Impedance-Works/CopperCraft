@@ -1156,7 +1156,9 @@ mod tests {
         assert!(s.job_running());
         finish(&ctx, &mut s, false);
         assert!(s.session.dirty && !s.rec.may_close);
-        assert_eq!(s.notice, "Save failed: see Messages");
+        // The reason itself, where it fits on the line (the words are the system's own on Windows).
+        let why = s.notice.strip_prefix("Save failed: ").expect("it says the save failed");
+        assert!(why == "see Messages" || s.messages.last().is_some_and(|m| m.to_string().contains(why)), "{why}");
         assert_eq!(s.rec.problem, s.messages.last().cloned(), "the question says why");
         assert!(s.rec.problem.is_some() && s.rec.closing.is_some());
         assert!(s.session.project.sheets.iter().any(|x| x.name == "First"));
@@ -1264,8 +1266,8 @@ mod tests {
         shell.session.dirty = false;
         assert!(shell.needs_save(&super::After::Window));
 
-        assert!(!shell.save_all_now(), "a part with no pins cannot be saved");
-        assert!(shell.messages.last().unwrap().contains("part.pin.add"), "{:?}", shell.messages.last());
+        assert!(!shell.save_all_now(), "a part with nothing in it cannot be saved");
+        assert!(shell.messages.last().unwrap().contains("NEW-1 has nothing in it yet: draw a symbol, add pins or choose a footprint first"), "{:?}", shell.messages.last());
         assert!(shell.needs_save(&super::After::Window));
 
         shell.session.run("part.pin.add", json!({"part": "NEW-1", "at": [0, 0], "name": "A"})).unwrap();

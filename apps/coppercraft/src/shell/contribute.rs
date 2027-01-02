@@ -297,7 +297,7 @@ impl Shell {
             Ok(v) => {
                 let sent: Vec<String> = list(&v, "sent").map(text).collect();
                 let what = if sent.len() > 3 { count(sent.len(), "part") } else { sent.join(", ") };
-                shell.notice = format!("Sent {what} to {library}");
+                shell.notice_action(format!("Sent {what} to {library}"));
                 shell.messages.note(msgs::Sev::Info, msgs::Kind::General, "", format!("{}. Update the library to use the shared copy here", shell.notice)).source = "Contribute Part".into();
                 shell.align.contribute = None;
             }

@@ -19,15 +19,16 @@ mod rings;
 mod stitch;
 mod tiles;
 pub use geo::added;
-pub use joined::unjoined;
+pub use joined::{fills_join, unjoined};
 pub use kept::kept_off;
 pub use order::{Blocked, Rivals, arrange, blocked, enclosed, inner_first, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
 pub use rings::{Holed, Rings, rings_on_planes};
+pub use coppercraft_model::outline::loops;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
 use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, Joins, PolygonConnect, RuleValues}};
 use apart::Before;
@@ -495,6 +496,19 @@ pub fn stale(board: &Board) -> Vec<Id> {
     stale_of(board, &|_| true)
 }
 
+/// [`stale`] and [`pour_ids`] from one look at the board: the status bar counts the pours out of
+/// date and Properties shows their place in the order from the same background check.
+pub fn stale_and_order(board: &Board) -> (Vec<Id>, Vec<Id>) {
+    if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
+        return (vec![], vec![]);
+    }
+    let s = Settings::from_board(board);
+    let cu = flat::flatten(board, s.tolerance.max(100));
+    let book = Book::of(board);
+    let stale: Vec<Id> = stale_stamps_in(&book, &s, &cu, &|_| true).into_iter().map(|(i, _)| board.items[i].id).collect();
+    (stale, book.ordered_ids())
+}
+
 /// [`stale`], of only the pours that `count`.
 pub fn stale_of(board: &Board, count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_)) && count(i.id)) {
@@ -551,14 +565,20 @@ fn stale_among(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> boo
 /// [`stale_among`], each with the hash of what it would be poured from now.
 fn stale_stamps(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<(Id, u64)> {
     let book = Book::of(board);
+    stale_stamps_in(&book, s, cu, count).into_iter().map(|(i, h)| (book.board.items[i].id, h)).collect()
+}
+
+/// [`stale_stamps`] using the `book` already made for the board, giving each pour's item index.
+fn stale_stamps_in(book: &Book, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<(usize, u64)> {
+    let board = book.board;
     let pours: Vec<usize> = (0..board.items.len()).filter(|i| count(board.items[*i].id) && matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
     let cu = Layered::of(cu, &book.copper);
-    let mut old: Vec<(usize, u64)> = stamps(&book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
+    let mut old: Vec<(usize, u64)> = stamps(book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
     if !old.is_empty() && let Some(was) = apart::before(board) {
         let was = Before::of(&was);
-        old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, &cu)));
+        old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(book, *i, p.order, s, &cu)));
     }
-    old.into_iter().map(|(i, h)| (board.items[i].id, h)).collect()
+    old
 }
 
 /// The [`stamp`] of each pour at the item indexes `pours` with its fill as it is, in item order.
@@ -581,6 +601,21 @@ fn stamps(book: &Book, pours: &[usize], s: &Settings, by_layer: &Layered) -> Vec
     all
 }
 
+/// ` (layer, net)` to tell pour `item` from another pour of the same name on `board`, or empty when
+/// its name is unique (or it has none).
+pub fn same_name_extra(board: &Board, item: &Item, p: &coppercraft_model::pcb::Pour) -> String {
+    if p.name.is_empty() {
+        return String::new();
+    }
+    let duplicate = board.items.iter().chain(&board.shelved).any(|o| o.id != item.id && matches!(&o.kind, Kind::Pour(q) if q.name == p.name));
+    if !duplicate {
+        return String::new();
+    }
+    let layer = p.layer.title(board.stack.copper_count().max(2));
+    let net = p.net.or(item.net).and_then(|n| board.net_name(n)).unwrap_or("no net");
+    format!(" ({layer}, {net})")
+}
+
 /// Why fab files of board `bi` would have the wrong copper, with the fix: a pour of the board, or
 /// of a board its panel arrays embed, is [`stale`]. None when every pour is current.
 pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
@@ -598,7 +633,7 @@ pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
         let old = stale(board);
         let names: Vec<String> = old.iter().filter_map(|id| board.items.iter().find(|it| it.id == *id)).filter_map(|it| match &it.kind {
             Kind::Pour(p) if p.name.is_empty() => Some(it.id.0.to_string()),
-            Kind::Pour(p) => Some(format!("{:?}", p.name)),
+            Kind::Pour(p) => Some(format!("{:?}{}", p.name, same_name_extra(board, it, p))),
             _ => None,
         }).collect();
         if !names.is_empty() {
@@ -955,7 +990,9 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
     let islands = s.remove_islands && p.remove_islands && net.is_some();
+    let is_pour = |c: &Cu| c.item.is_some_and(|i| board.items.get(i).is_some_and(|it| matches!(it.kind, Kind::Pour(_))));
     let mut own: Vec<Contour> = vec![];
+    let mut joined: Vec<Contour> = vec![];
     let mut cuts: Vec<(&Cu, f64)> = vec![];
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     for c in cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
@@ -967,7 +1004,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             _ if !same(c) || connect == Connect::None => cuts.push((c, clear(c))),
             _ => {
                 if islands {
-                    c.geo.grown(0.0, tolf, &mut own);
+                    c.geo.grown(0.0, tolf, if is_pour(c) { &mut joined } else { &mut own });
                 }
                 if let Connect::Relief { .. } = connect {
                     reliefs.push((c, connect));
@@ -985,7 +1022,8 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
 
     if islands {
         let own = geo::Pieces::new(own);
-        fill.retain(|sh| own.overlap(sh));
+        let joined = geo::Pieces::new(joined);
+        fill.retain(|sh| own.overlap(sh) || joined.meets(sh));
     }
     let least = p.settings.min_island.unwrap_or(0) as f64;
     fill.into_iter().map(|sh| (geo::area(&sh), sh)).filter(|(a, _)| *a > 0.0 && *a >= least).map(|(_, sh)| to_polygon(sh)).collect()
@@ -1019,56 +1057,33 @@ fn to_polygon(sh: Vec<Contour>) -> Polygon {
     Polygon { outline: rings.next().unwrap_or_default(), holes: rings.collect() }
 }
 
-fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
-    match e {
-        Edge::Line { a, b } => vec![*a, *b],
-        Edge::Arc { arc } => arc.flatten(tol),
-    }
-}
-
-/// Edges into closed loops, joining ends that meet within a micron.
-pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
-    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
-    let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
-    let mut out = vec![];
-    while !rest.is_empty() {
-        let mut chain = rest.remove(0);
-        loop {
-            let end = *chain.last().unwrap_or(&Point::ZERO);
-            if chain.len() > 2 && near(end, chain[0]) {
-                break;
-            }
-            let Some(i) = rest.iter().position(|p| near(p[0], end) || near(*p.last().unwrap_or(&p[0]), end)) else { break };
-            let mut next = rest.remove(i);
-            if !near(next[0], end) {
-                next.reverse();
-            }
-            chain.extend(next.into_iter().skip(1));
-        }
-        if chain.len() >= 3 {
-            out.push(chain);
-        }
-    }
-    out
-}
-
 /// The area in the board's outline loops: a loop inside another is an opening in it, and one inside
-/// that is board again, such as the boards in the frame of a panel.
-fn material(loops: Vec<Contour>) -> Shapes {
+/// that is board again, such as the boards in the frame of a panel. With `whole`, a loop is only
+/// inside another when every point of it is.
+fn material(loops: Vec<Contour>, whole: bool) -> Shapes {
     let mut by_size: Vec<(f64, geo::Bounds, Contour)> = loops.into_iter().map(|c| (geo::area(&vec![c.clone()]), geo::bounds(&c), c)).collect();
     by_size.sort_by(|a, b| b.0.total_cmp(&a.0));
     let depth: Vec<usize> = by_size.iter().map(|(size, _, c)| {
-        let around = |(of, b, o): &&(f64, geo::Bounds, Contour)| size < of && c.iter().all(|p| b.has(*p)) && c.iter().filter(|p| geo::inside(std::slice::from_ref(o), **p)).count() * 2 > c.len();
+        let around = |(of, b, o): &&(f64, geo::Bounds, Contour)| {
+            size < of && c.iter().all(|p| b.has(*p)) && if whole { c.iter().all(|p| geo::inside(std::slice::from_ref(o), *p)) } else { c.iter().filter(|p| geo::inside(std::slice::from_ref(o), **p)).count() * 2 > c.len() }
+        };
         by_size.iter().filter(around).count()
     }).collect();
     let level = |d: usize| geo::union(&by_size.iter().zip(&depth).filter(|(_, at)| **at == d).map(|(l, _)| l.2.clone()).collect::<Vec<_>>());
     (1..=depth.iter().copied().max().unwrap_or(0)).fold(level(0), |area, d| geo::op(&area, &level(d), if d % 2 == 1 { OverlayRule::Difference } else { OverlayRule::Union }))
 }
 
+/// The area that closed `rings` cover as clean rings: a ring inside another is a hole, and rings
+/// that overlap or repeat are one area.
+pub fn fill_rings(rings: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    let loops = rings.iter().map(|r| geo::ring(r, true)).collect();
+    material(loops, true).into_iter().flatten().map(|c| c.into_iter().map(geo::point).collect()).collect()
+}
+
 /// The board less its cutouts, shrunk by the edge clearance.
 fn board_area(Edges { outline, cutouts }: &Edges, edge: Coord, tol: Coord) -> Shapes {
     let tolf = tol as f64;
-    let mut area = material(outline.iter().map(|l| geo::ring(l, true)).collect());
+    let mut area = material(outline.iter().map(|l| geo::ring(l, true)).collect(), false);
     let mut band: Vec<Contour> = vec![];
     for c in cutouts {
         band.push(geo::ring(c, true));

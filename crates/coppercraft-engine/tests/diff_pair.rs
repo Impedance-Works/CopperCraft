@@ -219,7 +219,7 @@ fn refusals_name_the_problem_and_change_nothing() {
     let mut s = session();
     part(&mut s, "W1", p(14.0, 10.0), (1.0, 19.6), &[("1", p(0.0, 0.0), "GND")]);
     let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap_err().to_string();
-    assert!(e.contains("W1.1"), "{e}");
+    assert!(e.contains("Pad W1-1"), "{e}");
     let _ = before;
 }
 
@@ -431,7 +431,7 @@ fn diff_pairs_all_routes_each_pair_and_names_the_one_that_cannot_fit() {
     part(&mut s, "W1", p(14.0, 10.0), (1.0, 19.6), &[("1", p(0.0, 0.0), "GND")]);
     let before = s.project.clone();
     let e = s.run("pcb.route.diff_pairs_all", json!({"routes": [{"from": "J1", "to": "U1", "pair": "D"}]})).unwrap_err().to_string();
-    assert!(e.contains("pair D from J1 to U1") && e.contains("W1.1"), "{e}");
+    assert!(e.contains("pair D from J1 to U1") && e.contains("Pad W1-1"), "{e}");
     assert_eq!(s.project, before);
     let e = s.run("pcb.route.diff_pairs_all", json!({"routes": []})).unwrap_err().to_string();
     assert!(e.contains("routes"), "{e}");
@@ -583,7 +583,7 @@ fn a_steered_pair_blocked_by_an_immovable_pad_refuses_and_lays_no_copper() {
     part(&mut s, "W1", p(15.0, 10.0), (1.0, 19.3), &[("1", p(0.0, 0.0), "GND")]);
     let before = s.project.clone();
     let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap_err().to_string();
-    assert!(e.contains("could not reach U1") && e.contains("W1.1") && e.contains("\"via\" stop"), "{e}");
+    assert!(e.contains("could not reach U1") && e.contains("Pad W1-1") && e.contains("\"via\" stop"), "{e}");
     assert_eq!(s.project, before);
     assert!(track_widths(&s).is_empty());
 }

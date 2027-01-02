@@ -227,6 +227,32 @@ fn a_built_in_opens_as_a_copy_and_part_commands_refuse_a_footprint() {
 }
 
 #[test]
+fn saving_one_of_two_open_footprints_with_the_same_name_saves_the_right_one() {
+    let mut b = Bench::new("twin-save");
+    b.footprint("LAND");
+    b.part("A", "LAND");
+    let mut twin = b.s.library.get("A").unwrap().clone();
+    twin.id = "TWIN".into();
+    twin.footprint.items.pop();
+    let team = b.dir.join("team.cclib");
+    cclib::save(&team, &[twin]).unwrap();
+    run(&mut b.s, "library.add", json!({"path": team}));
+    assert_eq!(run(&mut b.s, "footprint.open", json!({"footprint": "LAND", "part": "A"}))["part"], json!("footprint:LAND"));
+    assert_eq!(run(&mut b.s, "footprint.open", json!({"footprint": "LAND", "part": "TWIN"}))["part"], json!("footprint:LAND#2"));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND#2", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
+    let saved = run(&mut b.s, "footprint.save", json!({"footprint": "LAND", "part": "TWIN"}));
+    assert_eq!(saved["part"], json!("footprint:LAND#2"), "{saved}");
+    let team_pads = |b: &Bench| pads(&cclib::read(&b.dir.join("team.cclib")).unwrap().parts.iter().find(|p| p.id == "TWIN").unwrap().footprint);
+    assert_eq!((team_pads(&b), pads(&b.lib().parts.iter().find(|p| p.id == "A").unwrap().footprint)), (2, 2));
+    // With the project's tab closed, the one open footprint of that name is saved by it alone.
+    run(&mut b.s, "part.close", json!({"part": "footprint:LAND"}));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND#2", "at": ["2mm", "2mm"], "size": ["1mm", "1mm"]}));
+    let saved = run(&mut b.s, "footprint.save", json!({"footprint": "LAND"}));
+    assert_eq!(saved["part"], json!("footprint:LAND#2"), "{saved}");
+    assert_eq!(team_pads(&b), 3);
+}
+
+#[test]
 fn a_library_copy_that_changed_since_is_not_saved_over() {
     let mut b = Bench::new("stale");
     b.footprint("LAND");
@@ -235,6 +261,9 @@ fn a_library_copy_that_changed_since_is_not_saved_over() {
     run(&mut b.s, "part.open", json!({"part": "A"}));
     run(&mut b.s, "part.pad.add", json!({"part": "A", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
     run(&mut b.s, "part.save", json!({"part": "A"}));
+    // Opening it again must not put a second copy of the same saved footprint beside the first.
+    has(&refused(&mut b.s, "footprint.open", json!({"footprint": "LAND", "part": "A"})), &["LAND", "changed", "part.close"]);
+    assert_eq!(b.s.editing.iter().filter(|p| p.id.starts_with("footprint:")).count(), 1);
     has(&refused(&mut b.s, "footprint.save", json!({"footprint": "LAND"})), &["changed", "replace"]);
     assert_eq!(pads(&b.lib().parts[0].footprint), 3);
     run(&mut b.s, "footprint.save", json!({"footprint": "LAND", "replace": true}));

@@ -304,6 +304,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("part", Kind::Text, false, "Library part id; give this or footprint."),
             p("footprint", Kind::Text, false, "Footprint name; give this or part."),
         ] }),
+        "library.update_placed" => Some(const { &[
+            p("designators", Kind::Any, false, "List of schematic designators whose symbols to update; default none."),
+            p("placed", Kind::Any, false, "List of {board, designator} pairs whose footprints to update; default none."),
+            p("part", Kind::Text, false, "Library part id to take the footprints from; default each part's own."),
+            p("apply", Kind::Yes, false, "Apply the changes; default false."),
+            p("allow_pin_changes", Kind::Yes, false, "Allow removed or swapped pins; default false."),
+        ] }),
         "export.pdf.schematic" => Some(const { &[
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Schematic.pdf."),
             p("variant", Kind::Text, false, "Variant to build for; default the active variant."),

@@ -226,7 +226,7 @@ cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove every pad with th
         Ok(json!({"pads": pads(&p.footprint).count()}))
     });
 
-cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b, or through `points`), rect (four lines, corners a and b), arc (`centre`, `radius`, `start`, `end`), text (`text` at `at`, `height` default 1 mm, `angle`), fill (a solid rectangle, corners a and b, on top copper unless `layer` says), region (a solid polygon through 3 or more `points`, top copper unless `layer` says) or keepout (a polygon through `points` that no copper may enter; `layer` top for top copper only, else every layer). `layer` is silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout. Width, above 0, defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
+cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b, or through `points`), rect (four lines, corners a and b), arc (`centre`, `radius`, `start`, `end`), text (`text` at `at`, `height` default 1 mm, `angle`), fill (a solid rectangle, corners a and b, on top copper unless `layer` says), region (a solid polygon through 3 or more `points`, top copper unless `layer` says) or keepout (a polygon through `points` that no copper may enter; `layer` top for top copper only, else every layer). `layer` is silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32, top, bottom, top_paste, bottom_paste, top_solder, bottom_solder, drill_guide, drill_drawing, keepout or multilayer. `layer` is any layer: lines, rects and arcs cannot go on an internal plane or multilayer; text cannot go on an internal plane, keepout or multilayer; a keepout goes on a copper layer or keepout. Width, above 0, defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "line", "a": ["-0.3mm", "0.7mm"], "b": ["0.3mm", "0.7mm"], "layer": "silk"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -243,8 +243,19 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
         if width <= 0 {
             return Err(Error::Refused("a footprint line's `width` must be more than 0, such as \"0.15mm\"".into()));
         }
+        let cap = layer.title(2);
+        let one_layer = |what: &str, layer: pcb::Layer| -> Result<()> {
+            if layer == pcb::Layer::MultiLayer {
+                return Err(Error::Refused(format!("a footprint {what} goes on one layer, not Multi-Layer: pick a layer tab such as Top Layer, Top Silkscreen or Mechanical 1")));
+            }
+            if matches!(layer, pcb::Layer::Plane(_)) {
+                return Err(Error::Refused(format!("{cap} is an internal plane, which takes no {what}: put it on a signal layer or a drawing layer such as top_silk")));
+            }
+            Ok(())
+        };
         let kinds: Vec<pcb::Kind> = match shape.as_str() {
             "line" | "polyline" if a.points.len() >= 2 => {
+                one_layer("line", layer)?;
                 let pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
                 let kinds: Vec<_> = pts.windows(2).filter(|w| w[0] != w[1]).map(|w| pcb::Kind::Track { layer, a: w[0], b: w[1], width }).collect();
                 if kinds.is_empty() {
@@ -253,10 +264,12 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 kinds
             }
             "line" => {
+                one_layer("line", layer)?;
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
                 vec![pcb::Kind::Track { layer, a: x, b: y, width }]
             }
             "rect" | "rectangle" => {
+                one_layer("rect", layer)?;
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
                 if x.x == y.x || x.y == y.y {
                     return Err(Error::Refused("a rect needs two corners that differ both ways".into()));
@@ -265,21 +278,26 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 (0..4).map(|k| pcb::Kind::Track { layer, a: c[k], b: c[(k + 1) % 4], width }).collect()
             }
             "arc" | "circle" => {
+                one_layer("arc", layer)?;
                 let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
                 vec![pcb::Kind::Arc { layer, arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }]
             }
             "text" | "string" => {
                 let text = a.text.clone().filter(|t| !t.trim().is_empty()).ok_or_else(|| Error::Refused("a text needs `text`, such as \"+\" or \"1\"".into()))?;
                 let at = a.at.or(a.a).ok_or_else(|| Error::Refused("a text needs `at`, its lower left corner".into()))?.pt();
-                if !matches!(layer, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Mechanical(_) | pcb::Layer::Copper(0)) {
-                    return Err(Error::Refused("footprint text goes on silk, bottom silk, a mechanical layer or top copper".into()));
+                if matches!(layer, pcb::Layer::Plane(_)) {
+                    return Err(Error::Refused(format!("{cap} is an internal plane, which takes no text: put it on a signal layer, top_silk or mechanical1")));
+                }
+                if matches!(layer, pcb::Layer::KeepOut | pcb::Layer::MultiLayer) {
+                    return Err(Error::Refused(format!("footprint text goes on one layer: top_silk, bottom_silk, a mechanical layer, top or bottom copper, or a paste or solder layer, not {cap}: pick one of those layer tabs")));
                 }
                 let height = a.height.map_or(mm(1.0), |h| h.0);
                 if height <= 0 {
                     return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
                 }
                 let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
-                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None, on_baseline: false })]
+                let below = matches!(layer, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::Copper(1));
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: below, font: Default::default(), text_box: None, on_baseline: false })]
             }
             "fill" => {
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
@@ -292,7 +310,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 let keep = shape == "keepout" || layer == pcb::Layer::KeepOut;
                 let ring = super::super::areas::ring(&a.points, if keep { "keepout" } else { "region" })?;
                 if keep && !matches!(layer, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
-                    return Err(Error::Refused("a keepout goes on top copper (`layer`: top) or every layer (leave `layer` out)".into()));
+                    return Err(Error::Refused(format!("a keepout goes on top copper (`layer`: top), another copper layer or the Keep-Out layer, not {cap}: pick a copper or Keep-Out layer tab")));
                 }
                 let kind = if keep { pcb::RegionKind::KeepOut } else { pcb::RegionKind::Copper };
                 vec![pcb::Kind::Region { layer, polygon: coppercraft_model::geom::Polygon::new(ring), kind }]

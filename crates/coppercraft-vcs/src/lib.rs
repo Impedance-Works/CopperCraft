@@ -49,6 +49,59 @@ fn append(file: &Path, text: &str) -> Result<()> {
     Ok(std::fs::write(file, format!("{have}{sep}{text}"))?)
 }
 
+/// A `driver` line of the git config, with its value quoted as git config expects.
+fn driver_line(command: &str) -> String {
+    format!("\tdriver = \"{}\"", command.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The value of a `key = value` line of a git config file, with its quoting and escapes undone.
+fn config_value(line: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = line.split_once('=')?.1.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {}
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{8}'),
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// The program a command line runs: its first word, with quotes and spaces kept whole.
+fn program_in(command: &str) -> Option<&str> {
+    let s = command.trim_start();
+    let (start, quote) = match s.as_bytes().first()? {
+        b'\'' => (1, Some('\'')),
+        b'"' => (1, Some('"')),
+        _ => (0, None),
+    };
+    let rest = &s[start..];
+    match quote {
+        Some(q) => rest.find(q).map(|end| &rest[..end]),
+        None => rest.split_whitespace().next(),
+    }
+}
+
+/// Whether the program a merge driver command names is not to be found.
+fn program_missing(root: &Path, command: &str) -> bool {
+    let Some(program) = program_in(command) else { return false };
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return !path.exists();
+    }
+    if program.contains('/') || program.contains('\\') {
+        return !root.join(path).exists();
+    }
+    let Some(paths) = std::env::var_os("PATH") else { return false };
+    !std::env::split_paths(&paths).any(|d| d.join(path).is_file() || cfg!(windows) && d.join(format!("{program}.exe")).is_file())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
@@ -452,8 +505,9 @@ impl Repo {
 
     /// Register the object-aware merge driver: `.gitattributes` in the project's folder
     /// (committed, so clones know which files use it) and the driver command in this clone's git
-    /// config. Doing it again changes nothing, except that a driver that has moved is found again.
-    pub fn install_merge_driver(&self) -> Result<()> {
+    /// config. Doing it again changes nothing, except that a driver whose program has gone is
+    /// found again. Returns whether the driver command was written.
+    pub fn install_merge_driver(&self) -> Result<bool> {
         if !self.has_attributes() {
             append(&self.root.join(&self.scope).join(".gitattributes"), GITATTRIBUTES)?;
         }
@@ -464,7 +518,7 @@ impl Repo {
     /// The part of [`Repo::install_merge_driver`] that changes no file of the project, for a
     /// clone of a repository whose revisions have no `.gitattributes`: git keeps them in
     /// `.git/info/attributes` too.
-    pub fn install_driver_here(&self) -> Result<()> {
+    pub fn install_driver_here(&self) -> Result<bool> {
         let info = self.repo.common_dir().join("info");
         if !self.has_attributes() && !std::fs::read_to_string(info.join("attributes")).unwrap_or_default().contains(DRIVER_ATTRIBUTE) {
             std::fs::create_dir_all(&info)?;
@@ -503,29 +557,48 @@ impl Repo {
     }
 
     /// Linked work trees share the config of the repository they belong to.
-    fn install_driver_command(&self) -> Result<()> {
+    fn install_driver_command(&self) -> Result<bool> {
         let config = self.repo.common_dir().join("config");
         let text = std::fs::read_to_string(&config).unwrap_or_default();
         let command = driver_command();
-        let line = format!("\tdriver = \"{}\"", command.replace('\\', "\\\\").replace('"', "\\\""));
+        let line = driver_line(&command);
         let Some(at) = text.find(DRIVER_SECTION) else {
-            return append(&config, &format!("{DRIVER_SECTION}\n\tname = CopperCraft object merge\n{line}\n"));
+            append(&config, &format!("{DRIVER_SECTION}\n\tname = CopperCraft object merge\n{line}\n"))?;
+            return Ok(true);
         };
-        // Only a line CopperCraft wrote, and only when what it runs is not there any more.
         let body = at + DRIVER_SECTION.len();
         let end = text[body..].find("\n[").map_or(text.len(), |e| body + e);
-        let Some(old) = text[body..end].lines().find(|l| l.trim_start().starts_with("driver") && l.contains("merge-driver %O %A %B")) else { return Ok(()) };
-        let runs = |l: &str| l.split('\'').nth(1).map(PathBuf::from);
-        let lost = match (runs(old), runs(&command)) {
-            (Some(was), now) => was.is_absolute() && !was.exists() && now.as_ref() != Some(&was),
-            // It counted on the PATH; now it is known where it is.
-            (None, now) => now.is_some(),
-        };
-        if lost {
-            let start = body + (old.as_ptr() as usize - text[body..].as_ptr() as usize);
-            std::fs::write(&config, format!("{}{line}{}", &text[..start], &text[start + old.len()..]))?;
+        let mut off = body;
+        let mut driver = None;
+        for raw in text[body..end].split_inclusive('\n') {
+            let l = raw.strip_suffix('\n').unwrap_or(raw);
+            let l = l.strip_suffix('\r').unwrap_or(l);
+            if l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("driver")) {
+                driver = Some((off, l.len(), l));
+                break;
+            }
+            off += raw.len();
         }
-        Ok(())
+        match driver {
+            None => {
+                let (before, after) = (&text[..end], &text[end..]);
+                let lead = if before.ends_with('\n') { "" } else { "\n" };
+                let tail = if after.starts_with('\n') { "" } else { "\n" };
+                std::fs::write(&config, format!("{before}{lead}{line}{tail}{after}"))?;
+                Ok(true)
+            }
+            Some((start, len, old)) => {
+                let value = config_value(old).unwrap_or_default();
+                // Only a line CopperCraft wrote, and only when what it runs is not there any more.
+                let lost = value.contains("merge-driver %O %A %B") && program_missing(&self.root, &value);
+                let missing = value.trim().is_empty() || lost;
+                if !missing || line.as_str() == old {
+                    return Ok(false);
+                }
+                std::fs::write(&config, format!("{}{line}{}", &text[..start], &text[start + len..]))?;
+                Ok(true)
+            }
+        }
     }
 
     /// The current branch, if HEAD is on one.

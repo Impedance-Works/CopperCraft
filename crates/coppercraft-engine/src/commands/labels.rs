@@ -323,6 +323,26 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
     }
 }
 
+/// The automatic place of the designator or comment of a part with an explicit list, if no text the
+/// part shows is there. What was set by hand is left out: it still applies when the text draws.
+pub(super) fn automatic_place(room: &sch::LabelRoom, c: &mut sch::Component, name: &str) -> Option<coppercraft_model::params::ParamText> {
+    if name != "Designator" && name != "Comment" {
+        return None;
+    }
+    let taken: Vec<_> = {
+        let (d, v) = sch::component_labels(c);
+        std::iter::once(d).chain(v).chain(coppercraft_model::params::component_params(c).into_iter().map(|(_, l)| l)).filter(|l| !l.text.is_empty()).map(|l| sch::label_rect(&l)).collect()
+    };
+    let (shown, set) = (c.shown.take(), c.params.clone());
+    super::comp_params::placed_by_list(c, name);
+    let (d, v) = room.labels(c);
+    (c.shown, c.params) = (shown, set);
+    let l = if name == "Designator" { Some(d) } else { v }.filter(|l| !l.text.is_empty())?;
+    let b = sch::label_rect(&l);
+    let free = !taken.iter().any(|o| o.min.x < b.max.x && b.min.x < o.max.x && o.min.y < b.max.y && b.min.y < o.max.y);
+    free.then(|| super::comp_params::to_param_text(c, name, &l))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
