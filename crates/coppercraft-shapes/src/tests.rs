@@ -301,6 +301,16 @@ fn the_models_font_widths_are_those_of_the_bundled_fonts() {
     }
 }
 
+/// A leading space is no ink: a text on its baseline starts at its first letter.
+#[test]
+fn text_on_its_baseline_ignores_a_leading_space() {
+    let at = pt(1_000_000, 0);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let text = Text { layer: Layer::TopOverlay, at, text: " A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: true };
+    let r: coppercraft_geom::Rect = font::board_outline(&text).into_iter().flat_map(|p| p.outline).collect();
+    assert_eq!(r.min.x, at.x, "{r:?}");
+}
+
 /// Measured on the Gerbers published with the LimeSDR-USB board (myriadrf, revision 1.4s): where the
 /// ink of an unboxed Arial text lies from the point Altium keeps for it, in mils.
 #[test]

@@ -522,9 +522,20 @@ pub fn ink_start(text: &str, family: &str, bold: bool, italic: bool, height: Coo
     let m = metrics(&f);
     let cell = (m.ascender - m.descender).max(1.0);
     let shear = if f.synth_italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
-    let first = text.chars().find(|c| *c != '\n' && *c != '\r').map(|c| glyph(&f, c));
-    let left = first.and_then(|g| g.contours.iter().flatten().map(|&(x, y)| x + (y - m.descender) * shear).reduce(f64::min)).unwrap_or(0.0);
-    let x = (left * width as f64 / cell).round() as Coord;
+    let mut pen = 0.0;
+    let mut left = None;
+    for c in text.chars() {
+        if c == '\n' || c == '\r' {
+            continue;
+        }
+        let g = glyph(&f, c);
+        if let Some(lo) = g.contours.iter().flatten().map(|&(x, y)| pen + x + (y - m.descender) * shear).reduce(f64::min) {
+            left = Some(lo);
+            break;
+        }
+        pen += g.advance;
+    }
+    let x = (left.unwrap_or(0.0) * width as f64 / cell).round() as Coord;
     pt(if mirror { -x } else { x }, (-m.descender * height as f64 / cell).round() as Coord)
 }
 
