@@ -17,7 +17,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The net of an item, a pad's own net first.
-fn net_of(i: &pcb::Item) -> Option<NetId> {
+pub(super) fn net_of(i: &pcb::Item) -> Option<NetId> {
     match &i.kind {
         pcb::Kind::Pad(p) => p.net.or(i.net),
         _ => i.net,

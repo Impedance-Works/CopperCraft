@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, board, board_specials};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
 pub use tuning::TUNING_REV;
 pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
@@ -170,11 +170,12 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
-        // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns, dimensions, part parameters and shape based copper. 19 to 21 are other
-        // branches. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as only an import can tell.
+        // A comparison gives the pours, tracks and teardrops of an older import what was not read,
+        // and it the tuning patterns, dimensions, part parameters and shape based copper. 19 to 21
+        // and 24 are other branches. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as
+        // only an import can tell.
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
-        pcb::DIMENSION_REV..=pcb::CHANNEL_REV => None,
+        pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
