@@ -413,6 +413,17 @@ impl Shell {
         self.engine("sch.set_property", json!({"items": items, "props": props}));
     }
 
+    /// Set the width or height of a compile mask. False when that is not what this row changes.
+    fn mask_size(&mut self, items: &[Sel], prop: &str, value: &Value) -> bool {
+        let (true, [Sel::Sheet { sheet, id }]) = (matches!(prop, "width" | "height"), items) else { return false };
+        let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)) else { return false };
+        let sch::Kind::CompileMask { a, b } = &item.kind else { return false };
+        let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        let size = if prop == "width" { json!([value, h]) } else { json!([w, value]) };
+        self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+        true
+    }
+
     /// Run the command for one change, on `group` or on all of them.
     fn apply(&mut self, v: &View, group: Option<usize>, set: &Set) {
         let g = &v.groups[group.unwrap_or(0)];
@@ -449,15 +460,7 @@ impl Shell {
         // Text of the sheet's own, such as "100mil", is read by its command.
         let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
-        if matches!(g.run, Run::Sheet)
-            && matches!(set.prop.as_str(), "width" | "height")
-            && let [Sel::Sheet { sheet, id }] = &g.items[..]
-            && let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id))
-            && let sch::Kind::CompileMask { a, b } = &item.kind
-        {
-            let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
-            let size = if set.prop == "width" { json!([&value, h]) } else { json!([w, &value]) };
-            self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+        if matches!(g.run, Run::Sheet) && self.mask_size(&g.items, &set.prop, &value) {
             return;
         }
         let items = v.items(group);
