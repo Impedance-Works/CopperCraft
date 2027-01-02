@@ -195,17 +195,7 @@ pub(crate) const ARC_FLAT: f64 = 2_000.0;
 
 /// The board outline as one ring of points (arcs flattened).
 pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
-    let mut ring: Vec<Point> = vec![];
-    for e in &board.outline {
-        match e {
-            Edge::Line { a, .. } => ring.push(*a),
-            Edge::Arc { arc } => {
-                let pts = arc.flatten(ARC_FLAT as Coord);
-                ring.extend(&pts[..pts.len().saturating_sub(1)]);
-            }
-        }
-    }
-    ring
+    coppercraft_model::pcb::edge_ring(&board.outline, ARC_FLAT as Coord)
 }
 
 /// Whether `p` is on the board: inside the flattened outline, or no further outside it than the

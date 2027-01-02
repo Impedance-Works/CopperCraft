@@ -49,7 +49,8 @@ impl Background {
     /// Meshes kept at most `budget` triangles each, read by a few threads (never every core, so
     /// the rest of the app stays responsive).
     pub fn new(budget: usize) -> Background {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4);
+        let cores = rayon::current_num_threads().max(1);
+        let threads = (cores / 2).clamp(1, 4);
         Background { shared: Arc::new(Shared { state: Mutex::default(), wake: Condvar::new(), generation: AtomicU64::new(0), budget, threads }) }
     }
 
@@ -147,11 +148,22 @@ impl Models for BackgroundModels<'_> {
             self.mesh(r);
         }
     }
+
+    fn prefetch_rough(&self, models: &[ModelRef]) {
+        self.prefetch(models);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limited_thread_pool_limits_the_background_readers() {
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let bg = one.install(|| Background::new(10));
+        assert_eq!(bg.shared.threads, 1);
+    }
 
     /// A model is not waited for: the first ask queues it, and once read it is there, within
     /// its budget, and the generation has moved on.

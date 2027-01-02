@@ -8,6 +8,8 @@ description = "Part 3D models: STEP files read and tessellated with SolidCraft's
 
 [dependencies]
 earcutr = "0.4"
+# Threads for reading models, on the same pool limit as pours and other work.
+rayon = "1.12"
 coppercraft-3d = { path = "../coppercraft-3d" }
 coppercraft-model = { path = "../coppercraft-model" }
 # SolidCraft's kernel (its STEP reader and mesher) and the mesh type, at the same pinned rev as the UI

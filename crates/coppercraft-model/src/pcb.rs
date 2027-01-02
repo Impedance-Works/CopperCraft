@@ -196,6 +196,21 @@ pub enum Edge {
     Arc { arc: Arc },
 }
 
+/// A closed run of edges as one ring of points, its arcs flattened to within `max_err`.
+pub fn edge_ring(edges: &[Edge], max_err: Coord) -> Vec<Point> {
+    let mut ring = vec![];
+    for e in edges {
+        match e {
+            Edge::Line { a, .. } => ring.push(*a),
+            Edge::Arc { arc } => {
+                let pts = arc.flatten(max_err);
+                ring.extend(&pts[..pts.len().saturating_sub(1)]);
+            }
+        }
+    }
+    ring
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct NetId(pub u32);
