@@ -106,6 +106,27 @@ fn an_altium_channel_inside_an_earlier_symbol_comes_first() {
 }
 
 #[test]
+fn channels_keep_boolean_pair_parameters_and_suffix_pair_names() {
+    let mut p = repeated(&[("A", &[]), ("B", &[])]);
+    for value in ["True", "False", "CLK"] {
+        push(&mut p.sheets[1], Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+            at: pt(0, 0),
+            angle: 0.0,
+            name: String::new(),
+            params: vec![coppercraft_model::Param { name: "DifferentialPair".into(), value: value.into() }],
+            ..Default::default()
+        }));
+    }
+    let d = channels::expand(&p);
+    let mut values: Vec<String> = d.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| match &i.kind {
+        Kind::ParameterSet(p) => coppercraft_model::param(&p.params, "DifferentialPair").map(str::to_string),
+        _ => None,
+    }).collect();
+    values.sort();
+    assert_eq!(values, ["CLK.1", "CLK.2", "False", "False", "True", "True"]);
+}
+
+#[test]
 fn repeat_names_channels_by_its_range_and_fans_a_bus_out() {
     let mut p = repeated(&[("Repeat(Ch, 2, 4)", &["Repeat(SIG)"])]);
     assert_eq!(parts(&p), ["R2.2", "R2.3", "R2.4"]);
