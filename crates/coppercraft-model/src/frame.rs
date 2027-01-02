@@ -566,7 +566,17 @@ fn zones(sheet: &Sheet, t: &Template, outer: Rect, inner: Rect) -> (Rect, usize,
 /// Zone letters down the side: A at the top, skipping I and O.
 pub fn zone_letter(i: usize) -> String {
     const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-    if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
+    let mut n = i;
+    let mut out = Vec::new();
+    loop {
+        out.push(L[n % L.len()]);
+        if n < L.len() {
+            break;
+        }
+        n = n / L.len() - 1;
+    }
+    out.reverse();
+    out.into_iter().map(char::from).collect()
 }
 
 /// The zone of `p` on sheet `index` as its frame marks it, column number then row letter (`2B`);
@@ -866,6 +876,15 @@ mod tests {
     fn zone_letters_skip_i_and_o() {
         let l: Vec<String> = (0..16).map(zone_letter).collect();
         assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
+    }
+
+    #[test]
+    fn zone_letters_continue_past_600_zones() {
+        assert_eq!((24, 599, 600).map(zone_letter), ["AA".to_string(), "ZZ".into(), "AAA".into()]);
+        let project = Project::default();
+        let t = template(&project, DEFAULT).unwrap();
+        let sheet = Sheet { size: pt(280_000_000, 200_000_000), frame: crate::sch::SheetFrame { y_zones: 601, ..Default::default() }, ..Default::default() };
+        assert!(draw_with(&sheet, &t, &Fields::default()).iter().any(|p| matches!(p, Prim::Text { text, .. } if text == "AAA")));
     }
 
     #[test]
