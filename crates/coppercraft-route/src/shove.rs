@@ -346,18 +346,22 @@ impl InteractiveRoute {
         })
     }
 
+    /// The copper layers a via spans, by stack position.
+    fn via_span(&self, v: &pcb::Via) -> std::ops::RangeInclusive<usize> {
+        match (self.ix.world.layer_pos(v.from), self.ix.world.layer_pos(v.to)) {
+            (Some(x), Some(y)) => x.min(y)..=x.max(y),
+            _ => 0..=self.ix.world.layers.len().saturating_sub(1),
+        }
+    }
+
     /// Step a via the shortest way (in one of eight directions) clear of the walls and bring the
     /// lines that end on it along.
     fn shove_via(&self, walls: &mut Vec<Wall>, it: usize, v: &pcb::Via, done: &mut Pushed) -> Result<Vec<usize>, usize> {
         let info = self.info_of(it).ok_or(it)?;
         let net = self.board.items[it].net;
-        let n = self.ix.world.layers.len();
-        let span = match (self.ix.world.layer_pos(v.from), self.ix.world.layer_pos(v.to)) {
-            (Some(x), Some(y)) => x.min(y)..=x.max(y),
-            _ => 0..=n - 1,
-        };
+        let span = self.via_span(v);
         // The lines that end on the via, in board order, each oriented to finish there.
-        let mut ending: Vec<usize> = self.ends.iter().filter(|((_, p), _)| *p == v.at).flat_map(|(_, items)| items.iter().copied()).collect();
+        let mut ending: Vec<usize> = self.ends.iter().filter(|((l, p), _)| *p == v.at && self.ix.world.layer_pos(*l).is_some_and(|lp| span.contains(&lp))).flat_map(|(_, items)| items.iter().copied()).collect();
         ending.sort_unstable();
         ending.dedup();
         let conns: Vec<(Vec<usize>, Vec<Point>)> = ending.into_iter().filter(|&i| self.board.items[i].net == net).map(|i| {
