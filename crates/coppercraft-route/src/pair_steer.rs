@@ -3,8 +3,9 @@
 
 use crate::index::{Field, Key, Ob, Wall};
 use crate::live_pair::{Goal, Head, InteractivePair, LeadKey, Run};
-use crate::pair_lead::{Lane, Lead, Toward, leads};
+use crate::pair_lead::{COMPASS, Lane, Lead, Toward, leads};
 use crate::pair_ends::mid;
+use crate::pair_gap::of_pieces;
 use crate::pair_path::joined;
 use crate::pair_shape::{along, clean, detour, flat, half_pitch, turns, unit};
 use crate::search::{self, Piece};
@@ -101,7 +102,29 @@ impl InteractivePair {
             best = Head { blocked: best.blocked, reached: false, ..self.rest() };
         }
         best.cut = cut && !best.reached;
+        if !best.reached && best.blocked.is_empty() && best.run.centre.is_empty() {
+            best.blocked = self.around_ends(&best.run);
+        }
         best
+    }
+
+    /// What stands nearest around the ends of a run, to name when nothing else says why the pair
+    /// does not leave them: all that is as near as they are to each other, else the first beyond.
+    fn around_ends(&self, run: &Run) -> Vec<ItemRef> {
+        let mut walls = self.r.walls_of(&self.st.moved);
+        walls.extend(self.own_copper());
+        let gone = |o: &Ob| o.src.is_some_and(|s| self.st.moved.items.contains(&s));
+        let lane = self.lane(run, &gone, &walls);
+        let far = run.ends[0].distance(run.ends[1]);
+        let near = |k: f64| {
+            let hits: Vec<Key> = (0..2).flat_map(|i| {
+                let (f, at) = (lane.track(i, &walls), run.ends[i]);
+                let round = COMPASS.map(|(x, y)| along(at, unit(Point::default(), Point { x: x * 1_000_000, y: y * 1_000_000 }), k * far));
+                round.into_iter().chain([run.ends[1 - i]]).flat_map(|to| f.hits(at, to)).collect::<Vec<_>>()
+            }).collect();
+            self.r.keys(&hits)
+        };
+        [1.0, 2.0, 4.0, 8.0].into_iter().map(near).find(|l| !l.is_empty()).unwrap_or_default()
     }
 
     fn plan_within(&self, goal: Goal) -> Head {
@@ -151,7 +174,9 @@ impl InteractivePair {
     }
 
     fn lane<'a>(&'a self, run: &Run, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Lane<'a> {
-        Lane { ix: &self.r.ix, layer: run.layer, width: run.width, gap: run.gap, infos: [&self.r.infos[run.layer], &self.neg_infos[run.layer]], nets: [self.pair.pos, self.pair.neg], skip, walls, sag: if run.round.is_some() { 1000 } else { 0 } }
+        // What it carries on from may be nearer than that already.
+        let least = if self.opts.mode == Mode::Ignore { 0 } else { self.asks(run.layer).apart.min(run.gap) };
+        Lane { ix: &self.r.ix, layer: run.layer, width: run.width, gap: run.gap, infos: [&self.r.infos[run.layer], &self.neg_infos[run.layer]], nets: [self.pair.pos, self.pair.neg], skip, walls, sag: if run.round.is_some() { 1000 } else { 0 }, least, laid: &self.laid }
     }
 
     /// Around everything, up to the first thing in the way, or through (by the mode).
@@ -161,7 +186,10 @@ impl InteractivePair {
         walls.extend(self.goal_vias(goal));
         let gone = |o: &Ob| o.src.is_some_and(|s| self.st.moved.items.contains(&s));
         // Through everything, but not through each other's pads.
-        let others = |o: &Ob| o.net != Some(self.pair.pos) && o.net != Some(self.pair.neg);
+        let others = |o: &Ob| {
+            let pad = matches!(o.key, Some(ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.r.board.items[s].kind, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
+            !pad || o.net != Some(self.pair.pos) && o.net != Some(self.pair.neg)
+        };
         if self.opts.mode == Mode::Ignore {
             let mut head = self.steer(goal, &Way { skip: &others, walls: &[], stuck: vec![] });
             let lane = self.lane(&head.run, &gone, &walls);
@@ -170,7 +198,9 @@ impl InteractivePair {
                 let f = lane.track(i, &walls);
                 hits.extend(list.iter().flat_map(flat_pairs).flat_map(|(a, b)| f.hits(a, b)));
             }
-            head.blocked = self.r.keys(&hits);
+            if !hits.is_empty() {
+                head.blocked = self.r.keys(&hits);
+            }
             return head;
         }
         self.steer(goal, &Way { skip: &gone, walls: &walls, stuck: vec![] })
@@ -648,13 +678,14 @@ impl InteractivePair {
     /// start of them that is known to be clear.
     fn check(&self, run: &Run, lane: &Lane, placed: &[Vec<Point>; 2]) -> bool {
         let Some(sides) = self.pieces(run) else { return false };
+        let tracks = [0, 1].map(|i| of_pieces(&sides[i], run.width));
         let paths = joined(sides);
         // Where a lead meets the pair a track may turn more sharply than the centreline does.
         if !paths.iter().all(|p| clean(p, run.width)) {
             return false;
         }
         let done = [0, 1].map(|i| paths[i].iter().zip(&placed[i]).take_while(|(a, b)| a == b).count().saturating_sub(1));
-        self.opts.mode == Mode::Ignore || lane.clear([&paths[0], &paths[1]], done)
+        self.opts.mode == Mode::Ignore || lane.apart(&tracks) && lane.clear([&paths[0], &paths[1]], done)
     }
 
     /// Two tracks on their own from the run's ends to `to`, when these are near.
@@ -689,7 +720,8 @@ impl InteractivePair {
                 walls.extend(lane.wide_wall(first, &a, more));
                 let Some(b) = walk(1 - first, &walls) else { continue };
                 let run = Run { alone: Some(if first == 0 { [a, b] } else { [b, a] }), ..run.clone() };
-                if !self.pieces(&run).map(joined).is_some_and(|p| p.iter().all(|p| clean(p, run.width))) {
+                let Some(sides) = self.pieces(&run) else { continue };
+                if !lane.apart(&[0, 1].map(|i| of_pieces(&sides[i], run.width))) || !joined(sides).iter().all(|p| clean(p, run.width)) {
                     continue;
                 }
                 return Some(Head { run, reached: true, lands: true, end: mid(to), ..Default::default() });
