@@ -63,6 +63,7 @@ mod tunings;
 mod fields;
 mod carry;
 mod pour_records;
+mod locks;
 mod adding;
 mod removing;
 
@@ -73,8 +74,9 @@ pub use new::{Models, export_library, export_new, export_new_unless, export_new_
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, warn_voids, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
+use locks::write_locks;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
 pub(crate) use sch::owned_elsewhere;
@@ -743,17 +745,12 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut unread_bottoms = vec![];
     let mut written_pours = BTreeSet::new();
-    let (locked, was_locked) = (board.locked_ids(), reference.locked_ids());
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
-        let stream = key.0.as_str();
-        let lockable = matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6" | "Polygons6");
-        let (lock, had_lock) = (locked.contains(&it.id), was_locked.contains(&was.id));
-        // A board imported before locks were read lacks the file's: only a lock made here is written.
-        let lock_changed = lockable && lock != had_lock && (lock || board.imported >= crate::pcb::LOCK_REV);
-        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl && !lock_changed {
+        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl {
             continue;
         }
+        let stream = key.0.as_str();
         // A footprint region or keepout that only rode along with its component was moved by `carry`.
         if matches!(was.kind, Kind::Region { .. }) && it.kind == was.kind && it.net == was.net {
             continue;
@@ -787,16 +784,9 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
         if let (Kind::Pour(a), Kind::Pour(b)) = (&it.kind, &was.kind)
             && stream == "Polygons6"
         {
-            if lock_changed && let Some(pr) = doc.polygons_mut().get_mut(key.1 as usize) {
-                pr.set("LOCKED", if locked.contains(&it.id) { "TRUE" } else { "FALSE" });
-            }
-            // A lock alone is not an edit of the pour: its copper stays as it is.
-            let edited = (as_written(&it.kind) != as_written(&was.kind) || it.net != was.net) && write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report);
-            if edited {
-                written_pours.insert(key.1);
-            }
-            if edited || lock_changed {
+            if write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report) {
                 *report.changed.entry(stream.into()).or_default() += 1;
+                written_pours.insert(key.1);
             }
             continue;
         }
@@ -829,17 +819,6 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
             continue;
         }
         let mut any = false;
-        if lock_changed {
-            let want = locked.contains(&it.id);
-            match stream {
-                "Tracks6" => doc.tracks_mut()[i].set_locked(want),
-                "Arcs6" => doc.arcs_mut()[i].set_locked(want),
-                "Vias6" => doc.vias_mut()[i].set_locked(want),
-                "Fills6" => doc.fills_mut()[i].set_locked(want),
-                _ => {}
-            }
-            any = true;
-        }
         if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind)
             && a.name != b.name
         {
@@ -910,6 +889,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
         warn(report, format!("{n} edited {stream} objects are not written back yet ({why})"));
     }
     // Before the deletions, while the records are where the import found them.
+    write_locks(board, &reference, (&cur, &old), doc, report);
     let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
     // Deletions. A deleted part goes with all it owns, and one with another footprint loses the old
     // one's objects. Designator and comment texts of the other parts stay, and so do pours.
@@ -961,12 +941,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     if !pours.is_empty() {
         warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
     }
-    let now = voids(board, file);
-    for ((stream, i), was) in voids(&reference, file) {
-        if now.get(&(stream, i)) != Some(&was) {
-            warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
-        }
-    }
+    warn_voids(board, &reference, file, report);
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));

@@ -177,7 +177,6 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | 27 | 28 => None,
         pcb::DIMENSION_REV..=pcb::TEARDROP_REV | pcb::BASELINE_REV | pcb::LOCK_REV => None,
         pcb::PLANE_VOID_REV => plane_art_voids(fresh),
-        pcb::LOCK_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

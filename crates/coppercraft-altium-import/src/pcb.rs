@@ -956,10 +956,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
             add_hatch(&mut hatch, pi, layer, &raw);
         }
-        let new = put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(raw, t.is_keepout()));
-        if rev >= LOCK_REV && t.is_locked() {
-            b.locked.push(Locked { id: new });
-        }
+        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -970,10 +967,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
             add_hatch(&mut hatch, pi, layer, &raw);
         }
-        let new = put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(raw, t.is_keepout()));
-        if rev >= LOCK_REV && t.is_locked() {
-            b.locked.push(Locked { id: new });
-        }
+        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
         let comp = owner(v.component(), n);
@@ -982,9 +976,6 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()), mask: if rev >= MASK_REV { crate::mask::of_via(v) } else { Default::default() } };
         let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
-        if rev >= LOCK_REV && v.is_locked() {
-            b.locked.push(Locked { id: new });
-        }
         let layers = cx.removed(v.unused_layer_ids());
         if !layers.is_empty() {
             b.stripped.push(Stripped { id: new, pad: None, layers });
@@ -1051,10 +1042,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             angle = norm(if fr.pl.mirror { -d } else { d });
         }
         let layer = side(comp, cx.of(f));
-        let new = put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
-        if rev >= LOCK_REV && f.is_locked() {
-            b.locked.push(Locked { id: new });
-        }
+        put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
     }
     // Texts: designator and comment strings are flagged at bytes 41 and 40 of the main block.
     for (i, t) in d.texts().iter().enumerate() {
@@ -1176,10 +1164,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             poured: 0,
         };
         warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
-        let new = put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
-        if rev >= LOCK_REV && pr.get_bool("LOCKED") == Some(true) {
-            b.locked.push(Locked { id: new });
-        }
+        put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
         if shelved && let Some(it) = b.items.pop() {
             b.shelved.push(it);
         }
@@ -1206,7 +1191,29 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= PART_PARAMS_REV {
         read_primitive_parameters(d, &mut b);
     }
+    if rev >= LOCK_REV {
+        read_locks(d, &mut b);
+    }
     (b, made)
+}
+
+/// Lock the tracks, arcs, vias, fills and pours whose records the file holds locked.
+fn read_locks(d: &PcbDoc, b: &mut Board) {
+    let locked = |i: &Item| {
+        let Some(o) = &i.origin else { return false };
+        let n = o.index as usize;
+        match o.stream.as_str() {
+            "Tracks6" => d.tracks().get(n).is_some_and(|t| t.is_locked()),
+            "Arcs6" => d.arcs().get(n).is_some_and(|a| a.is_locked()),
+            "Vias6" => d.vias().get(n).is_some_and(|v| v.is_locked()),
+            "Fills6" => d.fills().get(n).is_some_and(|f| f.is_locked()),
+            "Polygons6" => d.polygons().get(n).is_some_and(|p| p.get_bool("LOCKED") == Some(true)),
+            _ => false,
+        }
+    };
+    let placed = b.components.iter().flat_map(|c| &c.footprint.items);
+    let ids: Vec<Id> = b.items.iter().chain(&b.shelved).map(|i| &**i).chain(placed).filter(|i| locked(i)).map(|i| i.id).collect();
+    b.set_locked_all(&ids, true);
 }
 
 /// The part a list of PrimitiveParameters names: by its number when it exists, else by its unique

@@ -335,6 +335,11 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     Ok(format::for_fonts(doc.0, format::of_sheet(sheet).max("ccsch 3")))
 }
 
+/// The locks, one line each.
+fn lock_lines(doc: &mut Doc, board: &pcb::Board) -> Result<(), Error> {
+    board.live_locks().iter().try_for_each(|l| doc.line("locked", l))
+}
+
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
     doc.header(&BoardHeader { format: format::of_board(board).into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported, stackup: board.stackup.clone(), layer_pairs: board.layer_pairs.clone(), not_held: board.not_held.clone(), silk_over_mask: board.silk_over_mask })?;
@@ -417,9 +422,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for o in own {
         doc.line("own_settings", o)?;
     }
-    for l in &board.live_locks() {
-        doc.line("locked", l)?;
-    }
+    lock_lines(&mut doc, board)?;
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
     for i in shelved {
