@@ -711,6 +711,18 @@ fn sheet_changes(tree: &Tree, notes: &mut Notes, seen: &mut BTreeSet<(String, St
     }
 }
 
+/// Puts `designator` on the lists of the variant `ch` that `variant_flags` leaves it out of.
+fn list_flags(ch: &mut Changes, flags: [(bool, bool); 3], designator: &str, notes: &mut Notes, seen: &mut BTreeSet<(String, String)>) {
+    for (list, (left, back)) in [&mut ch.not_in_bom, &mut ch.not_in_pos_files, &mut ch.not_on_board].into_iter().zip(flags) {
+        if left {
+            list.insert(designator.to_string(), true);
+        }
+        if back {
+            told(notes, seen, PUT_BACK, designator);
+        }
+    }
+}
+
 /// What KiCad does not fit, and its own variants.
 fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Value, out: &mut Imported) {
     let mut changes: BTreeMap<String, Changes> = variant_names(tree, placed, settings).into_iter().map(|name| (name, Changes::default())).collect();
@@ -740,15 +752,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 }
                 if !designator.is_empty() {
                     for (name, ch) in changes.iter_mut() {
-                        let flags = variant_flags(p, unit, u, name);
-                        for (list, (left, back)) in [&mut ch.not_in_bom, &mut ch.not_in_pos_files, &mut ch.not_on_board].into_iter().zip(flags) {
-                            if left {
-                                list.insert(designator.to_string(), true);
-                            }
-                            if back {
-                                told(&mut notes, &mut seen, PUT_BACK, designator);
-                            }
-                        }
+                        list_flags(ch, variant_flags(p, unit, u, name), designator, &mut notes, &mut seen);
                     }
                 }
                 for v in &unit.variants {
