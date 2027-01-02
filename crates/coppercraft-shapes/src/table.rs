@@ -20,7 +20,8 @@ fn drill_groups(drills: &[Drill]) -> Vec<(DrillKey, Vec<&Drill>)> {
     let mut groups: Vec<(DrillKey, Vec<&Drill>)> = vec![];
     for (key, drill) in keyed {
         if groups.last().is_some_and(|(last, _)| *last == key) {
-            groups.last_mut().unwrap().1.push(drill);
+            let last = groups.len() - 1;
+            groups[last].1.push(drill);
         } else {
             groups.push((key, vec![drill]));
         }

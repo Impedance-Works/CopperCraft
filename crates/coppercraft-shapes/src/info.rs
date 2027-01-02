@@ -158,7 +158,10 @@ impl Info {
         let mirror = comp.is_some_and(|c| Place::of(c).mirror());
         info.layer = match layer {
             Layer::TopOverlay | Layer::BottomOverlay => Some(if (layer == Layer::TopOverlay) != mirror { "Top Overlay" } else { "Bottom Overlay" }.into()),
-            _ => copper.name(layer, mirror).or_else(|| Some(layer.title(copper.count()))),
+            _ => match copper.name(layer, mirror) {
+                Some(name) => Some(name),
+                None => Some(layer.title(copper.count())),
+            },
         };
         match comp {
             Some(c) => info.of(board, c, nets.part_classes.get(&c.designator.to_ascii_lowercase()).cloned().unwrap_or_default()),
