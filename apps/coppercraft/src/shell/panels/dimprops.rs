@@ -40,7 +40,7 @@ fn offset_name(kind: DimKind) -> Option<&'static str> {
     }
 }
 
-const UNITS: &[(&str, &str)] = &[("mm", "\"mm\""), ("mil", "\"mil\""), ("in", "\"in\"")];
+const UNITS: &[(&str, &str)] = &[("mm", "\"mm\""), ("cm", "\"cm\""), ("mil", "\"mil\""), ("in", "\"in\"")];
 const DECIMALS: &[(&str, &str)] = &[("0", "0"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6")];
 
 /// The rows of a dimension.
