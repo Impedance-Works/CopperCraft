@@ -291,7 +291,7 @@ impl Edit {
         self.settings.target_from = TargetFrom::Net;
         self.settings.clip = true;
         self.target_changed = true;
-        self.settings.target = net.as_deref().zip(b).and_then(|(n, b)| b.net(n)).map(|n| coppercraft_drc::net_length(b, n));
+        self.settings.target = net.as_deref().zip(b).and_then(|(n, b)| b.net(n).map(|id| coppercraft_drc::net_length(b, id)));
         self.match_to = net;
     }
 }

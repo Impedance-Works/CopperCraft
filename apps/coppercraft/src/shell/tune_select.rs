@@ -23,7 +23,7 @@ pub struct Refused {
 #[derive(Debug)]
 pub(super) struct Picked {
     was: TuningSettings,
-    edit: Edit,
+    pub(super) edit: Edit,
 }
 
 /// The shapes a pattern has had, one for each style, so a style chosen again looks as it did.

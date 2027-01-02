@@ -1134,7 +1134,7 @@ impl Shell {
             if t.mode != Mode::Skew {
                 rows::section(ui, |ui| {
                     rows::heading(ui, "Length");
-                    let board = self.board_index().and_then(|i| self.session.project.boards.get(i));
+                    let board = self.board_index().and_then(|i| self.session.project.boards.get(i)).map(|b| &**b);
                     super::tune_target::placing_controls(ui, &mut t, board, focus, mm);
                 });
             }
@@ -1232,7 +1232,7 @@ impl Shell {
                 rows::say(ui, "In Pattern", "The bumps alone", &length(v.pattern, units_mm), ink);
                 let target_now = if e.target_changed && e.settings.target_from == TargetFrom::Manual { e.settings.target } else { v.target.or(e.settings.target) };
                 let allow_source = !matches!(&self.tool, Tool::Tune(t) if t.mode == Mode::Skew);
-                let board = self.session.project.boards.get(e.board);
+                let board = self.session.project.boards.get(e.board).map(|b| &**b);
                 super::tune_target::edit_controls(ui, e, target_now, board, allow_source, units_mm);
                 if let Some(target) = v.target {
                     let diff = v.difference.unwrap_or(v.length - target);

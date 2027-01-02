@@ -3,7 +3,7 @@
 
 use super::super::tune_suggest::tests::{click_properties, properties_frame};
 use super::super::tools::{Click, Tool};
-use super::super::DocKind;
+use super::super::{DocKind, Shell};
 use super::*;
 use super::super::tune_tool::{Mode, Tune};
 use coppercraft_engine::Sel;
@@ -35,7 +35,7 @@ fn add_rule(s: &mut Shell, names: &[&str], tolerance: &str) {
 
 fn set_mode(s: &mut Shell, mode: Mode) {
     if let Tool::Tune(t) = &mut s.tool {
-        *t = Tune { mode, ..t.dropped() };
+        **t = Tune { mode, ..t.dropped() };
     }
 }
 
