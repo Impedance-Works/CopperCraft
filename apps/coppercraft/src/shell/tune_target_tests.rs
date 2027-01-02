@@ -143,3 +143,32 @@ fn from_net_uses_the_other_nets_routed_length() {
     let len = coppercraft_drc::net_length(b, b.net("A").unwrap());
     assert!((len - 22 * MM).abs() <= 1000, "the other net's length is reached: {len} ({:?})", s.messages.last());
 }
+
+#[test]
+fn from_net_on_a_placed_pattern_waits_for_the_net_and_then_names_it() {
+    let mut s = board_shell();
+    add_net(&mut s, "A", 20, 5 * MM);
+    add_net(&mut s, "B", 22, 15 * MM);
+    // As long as B: only the net that was picked may be named.
+    add_net(&mut s, "ALSO22", 22, 25 * MM);
+    let r = s.session.run("pcb.route.tune_length", json!({"board": 0, "net": "A", "target": "24mm", "amplitude": "1mm", "spacing": "0.2mm"})).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    s.rebuild_docs();
+    let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[0].0;
+    s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: member }]})).unwrap();
+    let ctx = egui::Context::default();
+    let before = s.session.project.boards[0].clone();
+    click_properties(&ctx, &mut s, "From net");
+    let seen = properties_frame(&ctx, &mut s, vec![]);
+    assert!(seen.iter().any(|t| t.0 == "Choose a net"), "it asks for the net: {seen:?}");
+    assert_eq!(s.session.project.boards[0], before, "nothing changes before a net is picked");
+    assert!(s.tune.refused.is_none(), "choosing the source alone is not refused");
+    let mut edit = s.tune.picked.take().expect("the choice is kept").edit;
+    edit.set_match_to(Some("B".into()), Some(&s.session.project.boards[0]));
+    s.tune_keep_edit(&edit);
+    let seen = properties_frame(&ctx, &mut s, vec![]);
+    let t = s.session.project.boards[0].tuning(Id(id)).unwrap();
+    assert_eq!((t.settings.target, t.settings.target_from), (Some(22 * MM), TargetFrom::Net), "{:?}", s.messages.last());
+    assert!(seen.iter().any(|t| t.0 == "B"), "the picked net is named: {seen:?}");
+    assert!(!seen.iter().any(|t| t.0.contains("ALSO22")), "{seen:?}");
+}

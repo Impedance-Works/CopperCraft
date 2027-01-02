@@ -177,6 +177,7 @@ impl Edit {
         self.settings.size = TuningSize::Manual;
     }
 
+    #[cfg(test)]
     fn set_target(&mut self, target: Coord) {
         self.settings.target = Some(target);
         self.settings.target_from = TargetFrom::Manual;
@@ -428,7 +429,7 @@ fn edit_params(e: &Edit) -> serde_json::Value {
         p["from"] = json!([from.x, from.y]);
         p["to"] = json!([to.x, to.y]);
     }
-    if e.target_changed || (s.target_from == TargetFrom::Net && e.match_to.is_some()) {
+    if e.target_changed && !e.waits_for_net() {
         match s.target_from {
             TargetFrom::Manual => {
                 if let Some(target) = s.target {
@@ -745,6 +746,10 @@ impl Shell {
     /// Keep the picked pattern's changes as one `pcb.tuning.set` undo step.
     fn tune_confirm_edit(&mut self) -> bool {
         let Tool::Tune(t) = &mut self.tool else { return false };
+        if t.edit.as_ref().is_some_and(Edit::waits_for_net) {
+            self.messages.push("Length Tuning Pattern: choose the Target net in Properties (Tab) first".into());
+            return true;
+        }
         let Some(e) = t.edit.take() else { return false };
         *t.preview.borrow_mut() = None;
         self.tune_keep_edit(&e);
@@ -758,6 +763,9 @@ impl Shell {
         let board = e.board;
         self.tune.refused = None;
         let picked = self.tune_one().is_some_and(|(k, _, t)| k == board && t.id.0 == id);
+        if let Some(m) = super::tune_target::Matched::of(e) {
+            self.tune.matched = Some(m);
+        }
         self.engine_job("pcb.tuning.set", params, move |shell, r| {
             let Some(v) = r else {
                 // The panel says why; what only a script could change is left to Messages.

@@ -677,7 +677,12 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                                 let extra = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
                                 Error::Refused(format!("no MatchedLengths rule CopperCraft can check covers pair {}: give a `target` length or make one with rules.set{extra}", pr.name))
                             })?;
-                            jobs.extend([pr.pos, pr.neg].into_iter().filter_map(|n| needs_length(len(n), goal, TargetFrom::Rules).then_some((n, goal, TargetFrom::Rules))));
+                            // A delay rule gives each net a length of its own.
+                            let group = group_goal(&groups, &pr)?;
+                            for n in [pr.pos, pr.neg] {
+                                let goal = timed_goal(&groups, &pr, n)?.map_or(goal, |t| t.max(group));
+                                jobs.extend(needs_length(len(n), goal, TargetFrom::Rules).then_some((n, goal, TargetFrom::Rules)));
+                            }
                         } else {
                             // Up to the longer of the two, or to the longest net of a group rule over
                             // several pairs (all USB ports matched) when that is longer still.

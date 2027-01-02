@@ -93,8 +93,9 @@ impl Shell {
     /// Keeps a change still in its box or slider when something else, or nothing, is picked.
     pub(super) fn tune_keep_left(&mut self) {
         let now = self.tune_one().map(|(board, _, t)| (board, t.id.0));
-        let Some(p) = self.tune.picked.take_if(|p| now != Some((p.edit.board, p.edit.id))) else { return };
+        let Some(mut p) = self.tune.picked.take_if(|p| now != Some((p.edit.board, p.edit.id))) else { return };
         let unchanged = self.session.project.boards.get(p.edit.board).and_then(|b| b.tuning(Id(p.edit.id))).is_some_and(|t| t.settings == p.was);
+        p.edit.drop_unfinished_target(&p.was);
         if p.edit.settings != p.was && unchanged {
             self.tune_keep_edit(&p.edit);
         }
@@ -106,6 +107,9 @@ impl Shell {
         let picked = self.tune.picked.take();
         let kept = picked.filter(|p| (p.edit.board, p.edit.id) == (board, id) && p.was == was);
         let mut edit = kept.map_or_else(|| Edit::new(board, id, was.clone()), |p| p.edit);
+        if edit.match_to.is_none() && !edit.target_changed {
+            edit.match_to = self.tune.matched.as_ref().and_then(|m| m.name_for(board, id, &was));
+        }
         if edit.settings.target_from != was.target_from || edit.settings.target != was.target {
             edit.target_changed = true;
         }
@@ -116,7 +120,7 @@ impl Shell {
         }
         // A slider or a box in use is one change once it is let go of.
         let busy = ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input();
-        if edit.settings != was && !busy {
+        if edit.settings != was && !busy && !edit.waits_for_net() {
             self.tune_keep_edit(&edit);
         } else {
             self.tune.picked = Some(Picked { was, edit });

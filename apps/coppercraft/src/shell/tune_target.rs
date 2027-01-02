@@ -8,7 +8,7 @@ use super::tune_tool::{Edit, Mode, Target, Tune};
 use coppercraft_model::Id;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::{Board, NetId};
-use coppercraft_model::tuning::TargetFrom;
+use coppercraft_model::tuning::{TargetFrom, TuningSettings};
 use egui::Ui;
 
 const TARGET_CHOICES: [(TargetFrom, &str, &str); 3] = [
@@ -97,7 +97,7 @@ pub(super) fn resolve_target(b: &Board, net: NetId, mode: Mode, chose: Option<Ta
             Ok(t(tlen, tol, "typed".into(), TargetFrom::Manual, None))
         }
         TargetFrom::Rules => {
-            let (g, n) = group.ok_or_else(|| format!("no MatchedLengths rule covers {name}: choose Manual or From net in Properties (Tab), or make one with rules.set"))?;
+            let (g, n) = group.ok_or_else(|| format!("no MatchedLengths rule covers {name}: choose Manual or From net in Properties (Tab), or add one in Design > Rules"))?;
             Ok(t(known(g, n)?, n.tolerance, format!("MatchedLengths {}", g.rule), TargetFrom::Rules, None))
         }
         TargetFrom::Net => {
@@ -241,15 +241,41 @@ fn rule_name(b: &Board, nets: &[NetId]) -> Option<String> {
     coppercraft_drc::length_groups(b).into_iter().find(|g| nets.iter().any(|n| g.net(*n).is_some())).map(|g| g.rule)
 }
 
-fn derived_net(b: Option<&Board>, target: Option<Coord>, nets: &[NetId]) -> Option<String> {
-    let (b, target) = (b?, target?);
-    b.nets.iter().enumerate().find_map(|(i, n)| {
-        let id = NetId(i as u32);
-        (!nets.contains(&id) && coppercraft_drc::net_length(b, id) == target).then_some(n.name.clone())
-    })
+/// The net a placed pattern was last matched to in Properties. The board keeps only the length, so
+/// this is what lets the panel go on naming the net.
+pub(super) struct Matched {
+    board: usize,
+    id: u64,
+    target: Option<Coord>,
+    net: String,
+}
+
+impl Matched {
+    pub(super) fn of(e: &Edit) -> Option<Self> {
+        let net = e.match_to.clone().filter(|_| e.settings.target_from == TargetFrom::Net)?;
+        Some(Self { board: e.board, id: e.id, target: e.settings.target, net })
+    }
+
+    /// The net's name, while pattern `id` still has the target it gave.
+    pub(super) fn name_for(&self, board: usize, id: u64, now: &TuningSettings) -> Option<String> {
+        ((self.board, self.id, self.target, TargetFrom::Net) == (board, id, now.target, now.target_from)).then(|| self.net.clone())
+    }
 }
 
 impl Edit {
+    /// From net is chosen but the net is not yet: there is no target to change to so far.
+    pub(super) fn waits_for_net(&self) -> bool {
+        self.target_changed && self.settings.target_from == TargetFrom::Net && self.match_to.is_none()
+    }
+
+    /// Leaves the target as `was` had it when no net was picked for it.
+    pub(super) fn drop_unfinished_target(&mut self, was: &TuningSettings) {
+        if self.waits_for_net() {
+            (self.settings.target, self.settings.target_from, self.settings.clip) = (was.target, was.target_from, was.clip);
+            self.target_changed = false;
+        }
+    }
+
     /// Choose where the picked pattern's target comes from.
     pub(super) fn set_target_from(&mut self, from: TargetFrom) {
         self.settings.target_from = from;
@@ -302,7 +328,7 @@ pub(super) fn edit_controls(ui: &mut Ui, e: &mut Edit, target_now: Option<Coord>
         e.target_changed = true;
     }
     let source = e.settings.target_from;
-    let mut selected = e.match_to.clone().or_else(|| derived_net(b, target_now.or(e.settings.target), &nets));
+    let mut selected = e.match_to.clone();
     if allow_source && source == TargetFrom::Net {
         let choices = target_nets(b, &nets, nets.len() > 1);
         if let Some(n) = pick_net(ui, "Target net", "The net whose routed length is the target", selected.as_deref(), &choices) {
@@ -322,12 +348,13 @@ pub(super) fn edit_controls(ui: &mut Ui, e: &mut Edit, target_now: Option<Coord>
             let rule = b.and_then(|b| rule_name(b, &nets));
             match rule {
                 Some(rule) => rows::note(ui, &format!("Target from MatchedLengths {rule}. Type a length to use Manual.")),
-                None => rows::note(ui, "No MatchedLengths rule covers this pattern: choose Manual or From net, or make one with rules.set."),
+                None => rows::note(ui, "No MatchedLengths rule covers this pattern: choose Manual or From net, or add one in Design > Rules."),
             }
         }
         TargetFrom::Net => match selected {
             Some(n) => rows::note(ui, &format!("Target from net {n}. Type a length to use Manual.")),
-            None => rows::note(ui, "Choose the net whose routed length is the target."),
+            None if e.waits_for_net() => rows::note(ui, "Choose the net whose routed length is the target."),
+            None => rows::note(ui, "The target is the routed length another net had. Choose a net to take its length now."),
         },
     }
 }
