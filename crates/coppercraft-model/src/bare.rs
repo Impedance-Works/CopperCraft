@@ -11,10 +11,10 @@ use coppercraft_geom::{Point, Polygon, distance_to_segment, pt};
 /// How far an opening's edge may be off: curves are drawn as short lines, and points are rounded.
 const OFF: f64 = 3_000.0;
 
-/// The outline of a copper region or a fill.
+/// The outline of a copper region, a teardrop or a fill.
 fn shape(k: &Kind) -> Option<(Layer, Polygon)> {
     match k {
-        Kind::Region { layer, polygon, kind: RegionKind::Copper } => Some((*layer, polygon.clone())),
+        Kind::Region { layer, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } => Some((*layer, polygon.clone())),
         Kind::Fill { layer, a, b, angle } => Some((*layer, Polygon::new(fill_ring(*a, *b, *angle)))),
         _ => None,
     }
