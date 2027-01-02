@@ -310,6 +310,28 @@ fn a_net_with_two_names_is_a_warning_at_its_labels() {
 }
 
 #[test]
+fn a_net_short_marker_waives_it_on_the_sheet_where_the_names_meet() {
+    let mut s = crate::session();
+    for name in ["One", "Two"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    s.run("sch.set_net_scope", json!({"scope": "Global"})).unwrap();
+    part(&mut s, 0, 2000, "RES-0603", "R2");
+    let p0 = placed(&s)[&("R2".to_string(), "1".to_string())].at;
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [p0.x, p0.y], "text": "A"})).unwrap();
+    part(&mut s, 1, 2000, "RES-0603", "R1");
+    let p1 = placed(&s)[&("R1".to_string(), "1".to_string())].at;
+    for text in ["A", "B"] {
+        s.run("sch.place.net_label", json!({"sheet": 1, "at": [p1.x, p1.y], "text": text})).unwrap();
+    }
+    let v = violations(&mut s, "net_short");
+    assert!(v.len() == 1 && v[0]["at"]["x"] == p1.x && v[0]["at"]["y"] == p1.y, "{v:?}");
+    assert_eq!(v[0]["items"][0]["sheet"], json!(1), "{v:?}");
+    s.run("sch.place.no_erc", json!({"sheet": 1, "at": [p1.x, p1.y], "violation": "net_short"})).unwrap();
+    assert!(violations(&mut s, "net_short").is_empty());
+}
+
+#[test]
 fn a_hidden_pin_named_only_digits_is_reported_unconnected_unless_no_connect() {
     let mut s = top();
     part(&mut s, 0, 2000, "RES-0603", "R1");

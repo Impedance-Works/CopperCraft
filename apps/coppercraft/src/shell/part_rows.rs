@@ -16,8 +16,14 @@ const OUT: f32 = 8.0;
 pub enum Drawing {
     Resistor,
     Capacitor,
+    PolarCap,
     Inductor,
     Diode,
+    Transistor,
+    Mosfet,
+    Connector,
+    Switch,
+    TestPoint,
     Chip,
 }
 
@@ -28,7 +34,13 @@ impl Drawing {
     pub fn of(kind: &str) -> Drawing {
         let kind = kind.to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| kind.contains(w));
-        if has(&["resistor"]) {
+        if has(&["mosfet", "fet"]) {
+            Drawing::Mosfet
+        } else if has(&["transistor", "bjt"]) {
+            Drawing::Transistor
+        } else if has(&["polarised", "polarized", "electrolytic"]) {
+            Drawing::PolarCap
+        } else if has(&["resistor"]) {
             Drawing::Resistor
         } else if has(&["capacitor"]) {
             Drawing::Capacitor
@@ -36,6 +48,12 @@ impl Drawing {
             Drawing::Inductor
         } else if kind == "led" || has(&["diode", "light emitting"]) {
             Drawing::Diode
+        } else if has(&["connector", "header", "socket", "terminal"]) {
+            Drawing::Connector
+        } else if has(&["switch", "button"]) {
+            Drawing::Switch
+        } else if has(&["test point", "fiducial", "hole", "mounting"]) {
+            Drawing::TestPoint
         } else {
             Drawing::Chip
         }
@@ -45,10 +63,28 @@ impl Drawing {
         match self {
             Drawing::Resistor => &[&[(2., 12.), (6., 12.), (7.5, 8.), (10.5, 16.), (13.5, 8.), (16.5, 16.), (18., 12.), (22., 12.)]],
             Drawing::Capacitor => &[&[(2., 12.), (10., 12.)], &[(14., 12.), (22., 12.)], &[(10., 6.), (10., 18.)], &[(14., 6.), (14., 18.)]],
+            Drawing::PolarCap => &[&[(2., 12.), (10., 12.)], &[(14., 12.), (22., 12.)], &[(10., 6.), (10., 18.)], &[(14., 6.), (14., 18.)], &[(4., 5.), (4., 9.)], &[(2., 7.), (6., 7.)]],
             Drawing::Inductor => &[&[
                 (2., 13.), (5., 13.), (5.3, 11.), (6.6, 9.6), (8.3, 9.6), (9.4, 11.), (9.7, 13.), (10., 11.), (11.2, 9.6), (12.8, 9.6), (14., 11.), (14.3, 13.), (14.6, 11.), (15.7, 9.6), (17.4, 9.6), (18.7, 11.), (19., 13.), (22., 13.),
             ]],
             Drawing::Diode => &[&[(2., 12.), (8., 12.)], &[(16., 12.), (22., 12.)], &[(8., 6.), (8., 18.), (16., 12.), (8., 6.)], &[(16., 6.), (16., 18.)]],
+            Drawing::Transistor => &[&[(2., 12.), (9., 12.)], &[(9., 6.), (9., 18.)], &[(9., 10.), (17., 4.), (17., 1.)], &[(9., 14.), (17., 20.), (17., 23.)]],
+            Drawing::Mosfet => &[
+                &[(2., 12.), (8., 12.)],
+                &[(8., 6.), (8., 18.)],
+                &[(11., 5.), (11., 9.)],
+                &[(11., 10.5), (11., 13.5)],
+                &[(11., 15.), (11., 19.)],
+                &[(11., 7.), (18., 7.), (18., 2.)],
+                &[(11., 17.), (18., 17.), (18., 22.)],
+                &[(11., 12.), (18., 12.), (18., 17.)],
+            ],
+            Drawing::Connector => &[&[(2., 12.), (5., 12.), (5., 8.), (19., 8.), (19., 16.), (5., 16.), (5., 12.), (22., 12.)]],
+            Drawing::Switch => &[&[(2., 12.), (8., 12.)], &[(16., 12.), (22., 12.)], &[(8., 12.), (14., 6.)]],
+            Drawing::TestPoint => &[
+                &[(2., 12.), (8., 12.)],
+                &[(8., 12.), (9.2, 8.8), (12., 7.), (14.8, 8.8), (16., 12.), (14.8, 15.2), (12., 17.), (9.2, 15.2), (8., 12.)],
+            ],
             Drawing::Chip => &[
                 &[(7., 4.), (17., 4.), (17., 20.), (7., 20.), (7., 4.)],
                 &[(3., 8.), (7., 8.)],
@@ -153,7 +189,14 @@ mod tests {
             ("LED", Drawing::Diode),
             ("Schottky Diodes", Drawing::Diode),
             ("Voltage Regulators - Linear, Low Drop Out (LDO) Regulators", Drawing::Chip),
-            ("Connector", Drawing::Chip),
+            ("Connector", Drawing::Connector),
+            ("Pin header", Drawing::Connector),
+            ("NPN transistor", Drawing::Transistor),
+            ("N-channel MOSFET", Drawing::Mosfet),
+            ("Capacitor, polarised", Drawing::PolarCap),
+            ("Push button", Drawing::Switch),
+            ("Test point", Drawing::TestPoint),
+            ("Fiducial", Drawing::TestPoint),
         ] {
             assert_eq!(Drawing::of(kind), drawing, "{kind}");
         }

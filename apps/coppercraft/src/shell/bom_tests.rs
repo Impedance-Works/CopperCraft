@@ -105,7 +105,7 @@ fn the_tab_shows_every_line_with_what_is_wrong_and_the_way_to_put_it_right() {
     let texts = painted(&ctx, SMALL, |ui| {
         s.bom_canvas(ui);
     });
-    whole(&texts, &["Show Not Fitted", "Export...", "Status", "INVENTED-ALT", "Not Fitted", "None", "BOM Checks", "Value does not match the part number", "Part is not on the board", "The buyer would order that part.", "Choose Part...", "Go To R3", "5 lines     4 fitted     1 not fitted", "1 line with errors, 2 lines with warnings"]);
+    whole(&texts, &["Show Not Fitted", "Export...", "Status", "INVENTED-ALT", "Not Fitted", "None", "BOM Checks", "Value does not match the MPN", "Part is not on the board", "The buyer would order that part.", "Choose Part...", "Go To R3", "5 lines     4 fitted     1 not fitted", "1 line with errors, 2 lines with warnings"]);
     let sizes: std::collections::BTreeSet<u32> = texts.iter().filter(|t| t.0 != "Soon" && !t.0.is_empty()).map(|t| t.3).collect();
     assert!(sizes.len() <= 2, "{sizes:?}");
     // A check shows the lines that fail it; the search looks in every column.
