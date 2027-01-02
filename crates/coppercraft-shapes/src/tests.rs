@@ -109,6 +109,30 @@ fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
 }
 
 #[test]
+fn same_size_slots_at_any_angle_are_one_drill_row() {
+    let slot = |angle: f64| Kind::Pad(Pad {
+        name: "S".into(),
+        at: pt(2_000_000, 2_000_000),
+        angle,
+        layer: Layer::MultiLayer,
+        shape: PadShape::Round,
+        size: pt(5_000_000, 1_000_000),
+        bottom: None,
+        mid: None,
+        expansion: Default::default(),
+        hole: Some(Hole { diameter: 1_000_000, slot: Some(5_000_000), plated: true }),
+        net: None,
+    });
+    let b = Board { items: vec![item(1, slot(0.0)), item(2, slot(45.0))], ..Default::default() };
+    let d = drills(&b);
+    let rows = crate::table::drill_rows(&d);
+    let cells: Vec<&str> = rows[1].iter().map(String::as_str).collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(cells, ["1.00 x 5.00", "Slot", "Yes", "2"]);
+    assert_eq!(crate::table::drill_sizes(&d).len(), 1);
+}
+
+#[test]
 fn the_layer_stack_table_total_is_the_finished_thickness() {
     let b = Board::new(Id(1), "T");
     let t = FabTable { id: Id(2), kind: TableKind::LayerStack, layer: Layer::Mechanical(1), at: Point::ZERO, height: 1_000_000 };

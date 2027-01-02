@@ -9,7 +9,7 @@ use coppercraft_model::pcb::{Board, FabTable, Kind, StackKind, TableKind, Text};
 type DrillKey = (bool, Option<(u8, u8)>, Coord, Coord);
 
 fn drill_key(d: &Drill) -> DrillKey {
-    (d.plated, d.span, d.dia, slot_len(d))
+    (d.plated, d.span, d.dia, d.slot_len)
 }
 
 /// The hole sizes of `drills`, in drill table order, each with its holes.
@@ -65,11 +65,6 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
             ("LAYER STACK", rows)
         }
     }
-}
-
-/// A slot's overall length (0 for a round hole).
-fn slot_len(d: &Drill) -> Coord {
-    d.slot.map_or(0, |(a, b)| ((b - a).x as f64).hypot((b - a).y as f64).round() as Coord + d.dia)
 }
 
 /// The rows of `t` as text: the header first, then one row per hole size or stack layer, then the
