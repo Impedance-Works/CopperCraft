@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -562,6 +562,26 @@ fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the teardrops, which were read as plain copper. In a part only those that are
+/// still the record they came from: a footprint put in its place since can have the same ids.
+fn give_teardrops(ours: &mut Project, base: &Project, older: &[Id]) {
+    let of = |i: &pcb::Item, is: pcb::RegionKind| matches!(&i.kind, pcb::Kind::Region { kind, .. } if *kind == is);
+    let mark = |i: &mut pcb::Item| if let pcb::Kind::Region { kind, .. } = &mut i.kind { *kind = pcb::RegionKind::Teardrop };
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let read: HashSet<Id> = from.items.iter().filter(|i| of(i, pcb::RegionKind::Teardrop)).map(|i| i.id).collect();
+        b.items.iter_mut().filter(|i| read.contains(&i.id) && of(i, pcb::RegionKind::Copper)).for_each(|i| mark(i));
+        for src in &from.components {
+            let drops: Vec<_> = src.footprint.items.iter().filter(|i| i.origin.is_some() && of(i, pcb::RegionKind::Teardrop)).collect();
+            if drops.is_empty() {
+                continue;
+            }
+            let Some(c) = b.components.iter_mut().find(|c| c.id == src.id) else { continue };
+            c.footprint.items.iter_mut().filter(|i| of(i, pcb::RegionKind::Copper) && drops.iter().any(|d| d.id == i.id && d.origin == i.origin)).for_each(mark);
+        }
+    }
+}
+
 /// [`give_islands`] for the copper of shape based and hatched pours, and the regions kept only in
 /// ShapeBasedRegions6.
 fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
@@ -732,7 +752,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
     let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
-    let (part_params, shape_pour) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV));
+    let (part_params, shape_pour, plain) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV), older(TEARDROP_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -793,6 +813,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_dimensions(&mut ours, &base, &undimensioned);
     give_part_params(&mut ours, &base, &part_params);
     give_shape_pour(&mut ours, &base, &shape_pour);
+    give_teardrops(&mut ours, &base, &plain);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {

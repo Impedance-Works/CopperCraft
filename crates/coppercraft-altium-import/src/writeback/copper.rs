@@ -99,6 +99,7 @@ pub(super) fn add_region(doc: &mut PcbDoc, cv: &Conv, owner: Option<Owner>, laye
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
         region.set_component(owner.map(|o| o.index));
         region.set_keepout(kind == RegionKind::KeepOut);
+        region.set_teardrop(kind == RegionKind::Teardrop);
         if let Some(v) = net {
             set_net(region, v);
         }
