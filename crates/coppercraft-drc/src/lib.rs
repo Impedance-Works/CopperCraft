@@ -671,8 +671,8 @@ impl<'a> Ctx<'a> {
         self.out.push(Violation { kind: Kind::Width, message: format!("{}: {key}: width {:.3} mm is {msg}", label(r, &range), to_mm(width)), at, items: vec![key.clone()] });
     }
 
-    /// Checks a drill of `dia`. `ring` is the narrowest copper around it, and the layer that is on
-    /// when it is narrower than elsewhere.
+    /// Checks a drill of `dia`. `ring` is the narrowest annular band around it, and the layer it
+    /// is on when that is narrower than elsewhere.
     fn hole(&mut self, owner: usize, dia: Coord, ring: Option<(Coord, Option<Layer>)>, key: &ItemRef, at: Point) {
         let info = &self.infos[owner];
         if let Some(r) = applicable(self.rules, &RuleKind::HoleSize, info, None)
@@ -692,11 +692,10 @@ impl<'a> Ctx<'a> {
                 self.out.push(Violation { kind: Kind::Hole, message: m, at, items: vec![key.clone()] });
             }
         }
-        if let Some((copper, layer)) = ring
+        if let Some((ring, layer)) = ring
             && let Some(r) = applicable(self.rules, &RuleKind::MinimumAnnularRing, &self.infos[owner], None)
             && let Some(min) = r.length("MINIMUMRING")
         {
-            let ring = (copper - dia) / 2;
             if ring < min.0 - ROUNDING {
                 let on = layer.and_then(|l| self.copper.name(l, false)).map_or(String::new(), |n| format!(" on {n}"));
                 let m = format!("{}: {key}: annular ring {:.3} mm{on} is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
@@ -707,7 +706,7 @@ impl<'a> Ctx<'a> {
 
     fn via(&mut self, item: &Item, v: &Via, xf: Place, owner: usize, key: &ItemRef) {
         let at = xf.p(v.at);
-        self.hole(owner, v.hole, Some((v.diameter, None)), key, at);
+        self.hole(owner, v.hole, Some(((v.diameter - v.hole) / 2, None)), key, at);
         self.via_size(owner, v, key, at);
         let Some((a, b)) = self.copper.via(v, xf) else { return };
         let bare = self.removed.item(item.id);
@@ -748,16 +747,23 @@ impl<'a> Ctx<'a> {
             self.ringless.insert(owner);
         }
         let removed = self.removed.pad(item.id, comp, &pad.name);
-        // The narrowest the pad gets on the layers it has copper on.
-        let across = pad.size.x.min(pad.size.y);
+        // The narrowest annular band the pad leaves round its hole on the layers it has copper on.
+        let band = |size: Point| match &pad.hole {
+            Some(h) if h.slot.is_some() => (size.x - slot_length(h)).min(size.y - h.diameter) / 2,
+            Some(h) => (size.x.min(size.y) - h.diameter) / 2,
+            None => 0,
+        };
         let mut narrow: Option<(Coord, Layer)> = None;
         // A drill goes through every layer, whether or not the pad has copper there.
         for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
             // Without a pad, as on a plane, a hole is only its barrel, connecting to the plane or not.
             let bare = !self.copper.has_pad(pad, &on, removed);
             let width = on.size.x.min(on.size.y);
-            if !bare && width > 0 && narrow.is_none_or(|n| width < n.0) {
-                narrow = Some((width, self.copper.0[on.at]));
+            if !bare && width > 0 {
+                let ring = band(on.size);
+                if narrow.is_none_or(|n| ring < n.0) {
+                    narrow = Some((ring, self.copper.0[on.at]));
+                }
             }
             if !bare && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
                 self.add(on.at, net, g, owner, key, true);
@@ -771,7 +777,8 @@ impl<'a> Ctx<'a> {
             }
         }
         if let Some(h) = &pad.hole {
-            let ring = (h.plated && h.slot.is_none()).then(|| narrow.map_or((across, None), |(w, l)| (w, (w != across).then_some(l))));
+            let top = band(pad.size);
+            let ring = h.plated.then(|| narrow.map_or((top, None), |(w, l)| (w, (w != top).then_some(l))));
             self.hole(owner, h.diameter, ring, key, at);
         }
     }
