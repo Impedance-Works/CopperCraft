@@ -3,7 +3,7 @@
 //! The changes are made on a copy of the design and go into it as one step with OK.
 
 use super::Shell;
-use super::bom_table::{Bill, Filter, Look, Table, rest, square};
+use super::bom_table::{Bill, Filter, Look, Table, count, rest, square};
 use super::dialog::{Kept, Part, Popup, Size, button, button_when, either_or, field, keep_focus, main_button, problem, search, take_enter};
 use coppercraft_connect::{channels, variants};
 use coppercraft_engine::{Session, commands::unconfirmed_footprints};
@@ -489,7 +489,7 @@ impl Open {
                 close |= button(ui, "Cancel").clicked();
             }
             Part::Status => {
-                ui.add(egui::Label::new(format!("{} parts", bill.lines.len())).truncate());
+                ui.add(egui::Label::new(parts_status(&bill)).truncate());
             }
         });
         let chosen = f.chosen.and_then(|i| bill.lines.get(i)).map(|l| l.cells[0].clone());
@@ -571,6 +571,11 @@ impl Shell {
         }
         self.variants.0 = Some(o);
     }
+}
+
+/// The status line of the alternates: "1 part", "2 parts".
+fn parts_status(bill: &Bill) -> String {
+    count(bill.lines.len(), "part")
 }
 
 #[cfg(test)]

@@ -143,3 +143,10 @@ fn the_whole_footprint_error_is_shown() {
     let at = |w: &str| texts.iter().find(|t| t.0 == w).unwrap().1;
     assert!(at(&wrong).left() < at("Change...").left(), "it has a line of its own, so a long footprint name also has room");
 }
+
+#[test]
+fn the_status_counts_parts_in_the_singular_for_one() {
+    let bill = |n: usize| Bill::plain(vec!["Designator".to_string()], (1..=n).map(|i| (vec![format!("R{i}")], vec![])));
+    assert_eq!(parts_status(&bill(1)), "1 part", "one part line");
+    assert_eq!(parts_status(&bill(2)), "2 parts", "two part lines");
+}
