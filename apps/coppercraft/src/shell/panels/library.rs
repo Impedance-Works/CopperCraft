@@ -106,7 +106,12 @@ impl Shell {
     /// Start placing `id`. The part is in hand, so Properties comes forward with its placement
     /// fields. Tab gives the Properties editor the keyboard while placement is paused.
     pub(in crate::shell) fn pn_place(&mut self, id: String) {
-        self.pn.lib_pick = Some(id.clone());
+        if self.pn.lib_scope == super::generics::SCOPE {
+            let search = self.opts.search.clone();
+            super::generics::fill_search(&mut self.pn.generic, &search);
+        }
+        super::generics::remember_placed(&self.session, &mut self.pn.generic, &id);
+        self.pn.pick_part(&id);
         self.pick_part(id);
         self.pn_place_sync();
         if matches!(self.tool, Tool::PlacePart { .. }) {
@@ -119,7 +124,8 @@ impl Shell {
         let Tool::PlacePart { part, .. } = &self.tool else { return false };
         let Some(lib) = self.session.library.get(part) else { return false };
         if self.pn.place_value.0 != lib.id {
-            self.pn.place_value = (lib.id.clone(), default_value(lib));
+            let remembered = coppercraft_parts::generics::of_part(&lib.id).and_then(|(g, _)| self.pn.generic.values.get(&g.name).cloned());
+            self.pn.place_value = (lib.id.clone(), remembered.unwrap_or_else(|| default_value(lib)));
             self.pn.place_des.clear();
         }
         passive(&lib.prefix)
@@ -132,7 +138,7 @@ impl Shell {
         let designator = self.preview_designator(part);
         let unit = coppercraft_engine::commands::next_unit(&self.session.project, part, &designator).ok()?;
         let value = Some(self.pn.place_value.1.trim()).filter(|v| typed && !v.is_empty()).map(str::to_string);
-        let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None);
+        let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None, false);
         Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs: Default::default() })
     }
 

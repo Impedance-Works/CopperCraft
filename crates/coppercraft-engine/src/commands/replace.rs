@@ -81,7 +81,7 @@ pub(super) fn settle(s: &mut Session, board: usize, swapped: &[String]) {
 }
 
 /// Parameters every placed part gets from its library part, so none of them is the user's own.
-const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
+pub(super) const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
 
 /// Hidden parameters saying how the part is drawn on its sheet: they stay with the part.
 const DRAWN: [&str; 4] = [part_text::DESIGNATOR_TEXT, part_text::COMMENT_TEXT, sch::DESIGNATOR_OFFSET, sch::COMMENT_OFFSET];
@@ -93,7 +93,7 @@ fn lost_hidden(c: &sch::Component) -> impl Iterator<Item = &str> {
 }
 
 /// Does this parameter say what to order or where its data is? Such a one never outlives its part.
-fn order_like(name: &str) -> bool {
+pub(super) fn order_like(name: &str) -> bool {
     let n = name.to_lowercase();
     coppercraft_model::order::order_field(name).is_some()
         || ["mpn", "manufacturer", "supplier", "lcsc", "digikey", "digi-key", "mouser", "farnell", "datasheet", "componentlink", "part number", "part no", "part #"].iter().any(|w| n.contains(w))
@@ -149,7 +149,7 @@ fn has(params: &[Param], name: &str) -> bool {
 
 /// The new parameters of `c` as library part `part`, and those of `c` that are the user's own.
 fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option<String>) -> (Vec<Param>, Vec<Param>) {
-    let mut out = super::design::schematic_part_params(part, value, vec![], None, None);
+    let mut out = super::design::schematic_part_params(part, value, vec![], None, None, true);
     let mut kept = vec![];
     for p in c.params.iter().filter(|p| !p.name.starts_with('_')) {
         if has(&out, &p.name) || STANDARD.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
@@ -243,13 +243,14 @@ fn variant_notes(s: &Session, designator: &str) -> Vec<String> {
 }
 
 /// Every placed unit of the component that item (`sheet`, `id`) belongs to.
-struct Target {
-    designator: String,
+#[derive(Clone)]
+pub(super) struct Target {
+    pub(super) designator: String,
     /// (sheet index, item id, unit number)
-    units: Vec<(usize, u64, u32)>,
+    pub(super) units: Vec<(usize, u64, u32)>,
 }
 
-fn components(s: &Session) -> impl Iterator<Item = (usize, u64, &sch::Component)> {
+pub(super) fn components(s: &Session) -> impl Iterator<Item = (usize, u64, &sch::Component)> {
     s.project.sheets.iter().enumerate().flat_map(|(i, sh)| sh.items.iter().filter_map(move |it| match &it.kind {
         sch::Kind::Component(c) => Some((i, it.id.0, c)),
         _ => None,
@@ -264,7 +265,7 @@ fn target(s: &Session, designator: &str) -> Option<Target> {
     Some(Target { designator: name, units })
 }
 
-fn targets(s: &Session, designators: &[String], sheet: Option<usize>, ids: &[u64]) -> Result<Vec<Target>> {
+pub(super) fn targets(s: &Session, designators: &[String], sheet: Option<usize>, ids: &[u64]) -> Result<Vec<Target>> {
     let mut out: Vec<Target> = vec![];
     for d in designators {
         let t = target(s, d).ok_or_else(|| super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")))?;
@@ -274,8 +275,8 @@ fn targets(s: &Session, designators: &[String], sheet: Option<usize>, ids: &[u64
         out.push(t);
     }
     for &id in ids {
-        let sheet = sheet.ok_or_else(|| Error::Refused("give the `sheet` the `ids` are on".into()))?;
-        let c = components(s).find(|c| c.0 == sheet && c.1 == id).map(|c| c.2).ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}")))?;
+        let sheet = sheet.ok_or_else(|| Error::Refused("give the `sheet` the `ids` are on (inspect.list lists each sheet's objects with their ids)".into()))?;
+        let c = components(s).find(|c| c.0 == sheet && c.1 == id).map(|c| c.2).ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}; inspect.list lists a sheet's objects with their ids")))?;
         out.push(match c.designator.ends_with('?') {
             false => target(s, &c.designator).expect("the component just found"),
             true if c.part_count < 2 => Target { designator: c.designator.clone(), units: vec![(sheet, id, c.part)] },
@@ -297,12 +298,12 @@ type Keep<'a> = Option<&'a PinMap>;
 fn refusal(s: &str, part: &str, lost: &[(String, String, String)]) -> Error {
     let first = lost.first().map_or("1", |l| l.1.as_str());
     let list: Vec<String> = lost.iter().map(|(d, pin, why)| format!("{d} pin {pin}{why}")).collect();
-    Error::Refused(format!("{s} cannot become {part} and keep every connection: {}. Nothing was changed. Say which new pin takes the place of an old one (`pins`: {{\"{first}\": \"2\"}}, old number to new), pick another part, or give `connections`: \"leave\" to swap it anyway and wire those pins yourself", list.join("; ")))
+    Error::Refused(format!("{s} cannot become {part} and keep every connection: {}. Nothing was changed. Say which new pin takes the place of an old one (sch.component.replace with `pins`: {{\"{first}\": \"2\"}}, old number to new), pick another part, or give `connections`: \"leave\" to swap it anyway and wire those pins yourself", list.join("; ")))
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Names {
+pub(super) enum Names {
     One(String),
     Many(Vec<String>),
 }
@@ -461,7 +462,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
 }
 
 /// Each target as the netlist names it, before it is replaced by `part`.
-fn swapped(s: &Session, all: &[Target], part: &Part) -> Vec<keep::Swapped> {
+fn swapped(s: &Session, all: &[Target], part: &Part, map: &PinMap) -> Vec<keep::Swapped> {
     // Parts still called "R?" share their name in the netlist, so only their wires can be compared.
     all.iter().filter(|t| !t.designator.ends_with('?')).map(|t| {
         let units: BTreeSet<u32> = t.units.iter().map(|u| u.2.max(1)).collect();
@@ -472,6 +473,7 @@ fn swapped(s: &Session, all: &[Target], part: &Part) -> Vec<keep::Swapped> {
             old_pins: components(s).filter(|c| t.units.iter().any(|u| (u.0, u.1) == (c.0, c.1))).flat_map(|c| c.2.symbol.pins.iter().map(|p| p.number.clone())).collect(),
             by_name: new.iter().filter(|p| p.power_net_on(imported).is_some()).map(|p| p.number.clone()).collect(),
             new_pins: new.into_iter().map(|p| p.number).collect(),
+            map: map.clone(),
         }
     }).collect()
 }
@@ -498,6 +500,41 @@ enum Connections {
     Leave,
 }
 
+/// Replace every target with `part`, keeping its connections as `plan` maps its pins. Refuses,
+/// changing nothing, when a net of a replaced part would differ.
+pub(super) fn apply(
+    s: &mut Session,
+    all: &[Target],
+    part: &Part,
+    keeps: bool,
+    mut plan: impl FnMut(&Target) -> (Option<String>, PinMap),
+) -> Result<(Vec<Value>, Vec<String>)> {
+    let before = keeps.then(|| coppercraft_connect::netlist(&s.project));
+    let (mut replaced, mut warnings, mut lost) = (vec![], vec![], vec![]);
+    let mut parts = vec![];
+    for t in all {
+        let (value, map) = plan(t);
+        parts.extend(swapped(s, std::slice::from_ref(t), part, &map));
+        let (r, w) = replace(s, t, part, value.as_deref(), keeps.then_some(&map), &mut lost)?;
+        replaced.push(r);
+        warnings.extend(w);
+    }
+    if let Some(before) = before {
+        if lost.is_empty() {
+            lost = keep::changed(&before, &coppercraft_connect::netlist(&s.project), &parts);
+        }
+        if !lost.is_empty() {
+            for (d, pin, why) in &mut lost {
+                let net = before.net_of(d, pin).filter(|_| !d.ends_with('?')).map(|n| format!(" (net {n})")).unwrap_or_default();
+                *why = format!("{net}: {why}");
+            }
+            let names: Vec<&str> = all.iter().map(|t| t.designator.as_str()).filter(|n| lost.iter().any(|l| l.0 == *n || l.0.starts_with(n))).collect();
+            return Err(refusal(&names.join(", "), &part.id, &lost));
+        }
+    }
+    Ok((replaced, warnings))
+}
+
 cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Every pin keeps its connection: when the new symbol's pins are elsewhere it is moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot keep its net the command refuses, names each such pin and changes nothing. `pins` ({\"1\": \"3\"}, old number to new) says which new pin takes over when the numbers differ. `connections`: \"leave\" moves and draws nothing and swaps the part anyway: `pins_off_wire`, `pins_new_contacts` and `warnings` say what to wire. Each part keeps its id, designator, DNP and the parameters you added yourself (`kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's, and what else described the old part, such as its resistance or tolerance, is emptied (`cleared_parameters`). A placed footprint changes at the next Update PCB.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
@@ -511,28 +548,9 @@ cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed compone
         if !keeps && !a.pins.is_empty() {
             return Err(Error::Refused("`pins` says how connections are kept, and `connections` is \"leave\": give one of them".into()));
         }
-        let parts = swapped(s, &all, &part);
-        let map = pin_map(a.pins, &parts, &part)?;
-        let before = keeps.then(|| coppercraft_connect::netlist(&s.project));
-        let (mut replaced, mut warnings, mut lost) = (vec![], vec![], vec![]);
-        for t in &all {
-            let (r, w) = replace(s, t, &part, a.value.as_deref(), keeps.then_some(&map), &mut lost)?;
-            replaced.push(r);
-            warnings.extend(w);
-        }
-        if let Some(before) = before {
-            if lost.is_empty() {
-                lost = keep::changed(&before, &coppercraft_connect::netlist(&s.project), &parts, &map);
-            }
-            if !lost.is_empty() {
-                for (d, pin, why) in &mut lost {
-                    let net = before.net_of(d, pin).filter(|_| !d.ends_with('?')).map(|n| format!(" (net {n})")).unwrap_or_default();
-                    *why = format!("{net}: {why}");
-                }
-                let names: Vec<&str> = all.iter().map(|t| t.designator.as_str()).filter(|n| lost.iter().any(|l| l.0 == *n || l.0.starts_with(n))).collect();
-                return Err(refusal(&names.join(", "), &part.id, &lost));
-            }
-        }
+        let check = swapped(s, &all, &part, &PinMap::new());
+        let map = pin_map(a.pins, &check, &part)?;
+        let (replaced, warnings) = apply(s, &all, &part, keeps, |_| (a.value.clone(), map.clone()))?;
         super::variants::refresh_trust(s);
         Ok(json!({"part": part.id, "replaced": replaced, "warnings": warnings}))
     });
