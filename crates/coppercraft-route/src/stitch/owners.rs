@@ -285,19 +285,14 @@ impl Spot {
     }
 }
 
-/// Whether `polygon` covers a selected via, pad or part pad.
-fn near_selected_anchor(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
+/// Whether `polygon` covers a selected via, track end, pad or part pad.
+fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
     board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| match &i.kind {
         Kind::Via(v) => polygon.contains(v.at),
+        Kind::Track { a, b, .. } => polygon.contains(*a) || polygon.contains(*b),
         Kind::Pad(p) => polygon.contains(p.at),
         _ => false,
     }) || board.components.iter().filter(|c| selected.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if polygon.contains(c.placement.apply(p.at)))))
-}
-
-/// Whether `polygon` covers a selected via, track end, pad or part pad.
-fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
-    board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| matches!(&i.kind, Kind::Track { a, b, .. } if polygon.contains(*a) || polygon.contains(*b)))
-        || near_selected_anchor(board, polygon, selected)
 }
 
 /// The teardrops in `board` that an add replaces, or a remove takes away, for `objects`, `nets`
@@ -319,9 +314,7 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
             return d.marked && only.is_none_or(|sel| near_selected(board, d.polygon, sel));
         }
         let picked = |id: &Id| only.is_none_or(|sel| sel.contains(id));
-        // A via inside a selected pad owns the teardrop, so the pad it covers counts too.
-        let covered = || only.is_some_and(|sel| near_selected_anchor(board, d.polygon, sel));
-        o.ends.iter().any(|(end, kind)| kind.map_or(joints, |k| objects.contains(&k)) && (picked(end) || o.tracks.iter().any(picked) || covered()))
+        o.ends.iter().any(|(end, kind)| kind.map_or(joints, |k| objects.contains(&k)) && (picked(end) || o.tracks.iter().any(picked)))
     }).map(|(d, _)| d.id).collect()
 }
 
