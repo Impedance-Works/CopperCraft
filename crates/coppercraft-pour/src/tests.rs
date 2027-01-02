@@ -1,6 +1,6 @@
 use super::*;
 use coppercraft_geom::{pt, segment_distance};
-use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
+use coppercraft_model::pcb::{Edge, Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 mod inner;
@@ -471,7 +471,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     use coppercraft_model::pcb::{Footprint, NetClass, Pad, PadShape};
     let (mut b, ids) = busy();
     let c = [pt(0, 0), pt(mm(42.0), 0), pt(mm(42.0), mm(38.0)), pt(0, mm(38.0))];
-    let ring = |c: [Point; 4]| (0..4).map(|i| coppercraft_model::pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
+    let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
     b.outline = ring(c);
     let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
     let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
