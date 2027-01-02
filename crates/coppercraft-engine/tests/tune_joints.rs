@@ -89,13 +89,13 @@ fn no_room_between_joints_names_one() {
 #[test]
 fn trombone_redraw_between_pads_reaches_the_target_on_either_side() {
     let (mut s, id) = board();
-    let r = tune(&mut s, json!({"item": id, "target": "21mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let r = tune(&mut s, json!({"item": id, "target": "24mm", "amplitude": "2mm", "spacing": "0.6mm", "style": "trombone", "side": "right", "single_side": true})).unwrap();
     let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap();
     for side in ["left", "right"] {
         s.run("pcb.tuning.set", json!({"board": 0, "id": pattern, "side": side})).unwrap();
         let b = &s.project.boards[0];
         let len = coppercraft_drc::net_length(b, coppercraft_model::pcb::NetId(0));
-        assert!((len - 21_000_000).abs() <= 1_000, "{side}: {len}");
+        assert!((len - 24_000_000).abs() <= 1_000, "{side}: {len}");
         assert!(faults(&mut s).is_empty());
     }
 }
@@ -103,8 +103,8 @@ fn trombone_redraw_between_pads_reaches_the_target_on_either_side() {
 #[test]
 fn trombone_endpoint_does_not_excuse_a_nearby_same_net_parallel_return_track() {
     let (mut s, id) = board();
-    let target = 20_200_000;
-    let r = tune(&mut s, json!({"item": id, "target": "20.2mm", "amplitude": "0.5mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let target = 24_000_000;
+    let r = tune(&mut s, json!({"item": id, "target": "24mm", "amplitude": "2mm", "spacing": "0.6mm", "style": "trombone", "side": "right", "single_side": true})).unwrap();
     let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
     // A same-net return track runs alongside the left of the start, touching the track's end,
     // where a left trombone's leg would start, and long enough not to be the shorter way round.
@@ -125,8 +125,8 @@ fn trombone_endpoint_does_not_excuse_a_nearby_same_net_parallel_return_track() {
 #[test]
 fn trombone_endpoint_does_not_excuse_same_net_copper_touching_near_the_joint() {
     let (mut s, id) = board();
-    let target = 20_200_000;
-    let r = tune(&mut s, json!({"item": id, "target": "20.2mm", "amplitude": "0.5mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let target = 24_000_000;
+    let r = tune(&mut s, json!({"item": id, "target": "24mm", "amplitude": "2mm", "spacing": "0.6mm", "style": "trombone", "side": "right", "single_side": true})).unwrap();
     let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
     // A same-net branch begins beside the track just past the start joint, touching its edge near
     // but not at the joint, and joins the far end.

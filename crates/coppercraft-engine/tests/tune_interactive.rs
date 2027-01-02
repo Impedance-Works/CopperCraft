@@ -122,7 +122,8 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
             let net = pcb::NetId(board.nets.len() as u32);
             board.nets.push(pcb::Net { name: format!("DN{pair}_D{polarity}") });
             let y = mm(f64::from(pair) * 5.0 + i as f64 * 0.5);
-            let length = mm(14.0 + f64::from(pair) + i as f64 * 0.25);
+            // A trombone adds three runs or nothing, so the pairs are millimetres apart.
+            let length = mm(11.0 + 3.0 * f64::from(pair) + i as f64 * 2.5);
             board.items.push(pcb::Item { id, origin: None, net: Some(net), kind: pcb::Kind::Track {
                 layer: pcb::Layer::Copper(0), a: pt(mm(5.0), y), b: pt(mm(5.0) + length, y), width: mm(0.2),
             }}.into());
@@ -130,7 +131,7 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
     }
     let nets: Vec<String> = s.project.boards[0].nets.iter().map(|net| format!("InNet('{}')", net.name)).collect();
     s.run("rules.set", json!({"name": "DN ports", "kind": "MatchedLengths", "scope1": nets.join(" or "), "values": {"TOLERANCE": "0.01mm"}})).unwrap();
-    let target = mm(18.25);
+    let target = mm(25.5);
     assert!(matched(&s) > 0);
     for pair in 1..=4 {
         // A prior meander can move the longest measured net by a few nanometres.

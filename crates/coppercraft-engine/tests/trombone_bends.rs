@@ -1,4 +1,4 @@
-//! Trombone and mitered arc corners round a run of straight tracks with several 45 degree bends.
+//! The folded trombone: on a straight track, as a pair, restyled, and round 45 degree bends.
 
 use crate::tuning_patterns::{MM, board, faults, joined, line, listed, pad, session};
 use coppercraft_engine::Session;
@@ -6,7 +6,7 @@ use coppercraft_model::geom::Point;
 use coppercraft_model::pcb::{Board, Kind};
 use serde_json::{Value, json};
 
-const TARGET: i64 = 40 * MM;
+const TARGET: i64 = 80 * MM;
 
 fn near(a: i64, b: i64) -> bool {
     (a - b).abs() < 1000
@@ -25,7 +25,7 @@ fn bent_route() -> (Session, u64) {
 
 fn tune(s: &mut Session, first: u64, corners: &str, miter: f64) -> Value {
     s.run("pcb.route.tune_length", json!({
-        "board": 0, "item": first, "from": [0, 0], "to": [20 * MM, 20 * MM], "target": "40mm",
+        "board": 0, "item": first, "from": [0, 0], "to": [20 * MM, 20 * MM], "target": "80mm",
         "amplitude": "1.8mm", "spacing": "0.6mm", "style": "trombone",
         "corners": corners, "miter": miter, "single_side": true,
     })).unwrap_or_else(|e| panic!("{corners}: {e}"))
@@ -139,4 +139,104 @@ fn trombone_mitered_arcs_round_multi_segment_bends_are_cut_back_clear_and_undo()
     assert_eq!(*board(&s), drawn, "miter edit undone");
     assert!(s.undo().is_some(), "undo placement");
     assert_eq!(*board(&s), before, "placement undone");
+}
+
+/// A 30 mm track A, or the pair D, with the given straight trombone put on it by hand.
+fn folded(pair: bool, target: &str, more: Value) -> (Session, u64) {
+    let mut s = session();
+    let mut first = 0;
+    let nets: &[(&str, f64)] = if pair { &[("D+", 0.0), ("D-", -0.4)] } else { &[("A", 0.0)] };
+    for &(net, y) in nets {
+        pad(&mut s, "a", net, 0.0, y);
+        pad(&mut s, "b", net, 30.0, y);
+        let id = line(&mut s, net, (0.0, y), (30.0, y));
+        first = if first == 0 { id } else { first };
+    }
+    let mut params = json!({"item": first, "style": "trombone", "target": target});
+    for (k, v) in more.as_object().into_iter().flatten() {
+        params[k] = v.clone();
+    }
+    if pair {
+        params["pair"] = json!("D");
+    }
+    let r = s.run("pcb.route.tune_length", params).unwrap_or_else(|e| panic!("pair {pair}: {e}"));
+    let id = pattern(&r);
+    (s, id)
+}
+
+/// The heights of the runs of lane `k` (its long tracks along x), lowest first.
+fn runs(s: &Session, k: usize) -> Vec<i64> {
+    let b = board(s);
+    let mut ys: Vec<i64> = b.lane_items(&b.tunings[0].lanes[k]).filter_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && (a.x - b.x).abs() >= MM && a.x.min(b.x) > MM / 2 && a.x.max(b.x) < 29 * MM + MM / 2 => Some(a.y),
+        _ => None,
+    }).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    ys
+}
+
+#[test]
+fn a_trombone_folds_into_an_odd_number_of_runs_a_space_apart_and_ends_on_the_target() {
+    for pair in [false, true] {
+        for corners in ["rounded", "45", "mitered_arcs", "square"] {
+            let (mut s, _) = folded(pair, "50mm", json!({"spacing": "0.4mm", "corners": corners}));
+            let what = format!("pair {pair} {corners}");
+            let p = listed(&mut s)[0].clone();
+            assert!(p["difference"].as_i64().unwrap().abs() < 1000, "{what}: {p}");
+            assert_eq!(p["single_side"], json!(false), "{what}");
+            for k in 0..if pair { 2 } else { 1 } {
+                let ys = runs(&s, k);
+                assert!(ys.len() >= 3, "{what}: {ys:?}");
+                assert!(ys.windows(2).all(|w| w[1] - w[0] >= MM * 6 / 10 - 2), "{what}: runs closer than the space: {ys:?}");
+            }
+            assert!(runs(&s, 0).iter().any(|y| *y > MM / 2) && runs(&s, 0).iter().any(|y| *y < -MM / 2), "{what}: both sides");
+            clean(&mut s, &what);
+        }
+    }
+}
+
+#[test]
+fn a_trombone_too_small_to_fold_is_refused_with_the_least_it_adds() {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 30.0, 0.0);
+    let id = line(&mut s, "A", (0.0, 0.0), (30.0, 0.0));
+    let copper = board(&s).items.clone();
+    let e = s.run("pcb.route.tune_length", json!({"item": id, "style": "trombone", "target": "30.3mm"})).unwrap_err().to_string();
+    assert!(e.contains("a trombone here adds at least") && e.contains("accordion or a sawtooth"), "{e}");
+    assert_eq!(board(&s).items, copper);
+}
+
+#[test]
+fn one_side_keeps_a_trombone_there_and_restyling_goes_both_ways() {
+    let (mut s, id) = folded(false, "45mm", json!({"single_side": true, "side": "left"}));
+    assert!(runs(&s, 0).iter().all(|y| *y >= 0), "{:?}", runs(&s, 0));
+    clean(&mut s, "one side");
+    let (mut s2, two) = folded(false, "45mm", json!({}));
+    s2.run("pcb.tuning.set", json!({"id": two, "style": "sawtooth"})).unwrap();
+    assert_eq!(listed(&mut s2)[0]["single_side"], json!(false), "another style keeps the setting");
+    s2.run("pcb.tuning.set", json!({"id": two, "style": "trombone"})).unwrap();
+    let p = listed(&mut s2)[0].clone();
+    assert!(p["single_side"] == json!(false) && p["difference"].as_i64().unwrap().abs() < 30_000, "{p}");
+    clean(&mut s2, "restyled");
+    assert!(id > 0);
+}
+
+/// A trombone saved before it folded: opening, saving and an edit that changes nothing leave its copper.
+#[test]
+fn a_pattern_marked_trombone_keeps_its_copper_until_it_is_changed() {
+    let (mut s, id) = folded(false, "45mm", json!({}));
+    s.run("pcb.tuning.set", json!({"id": id, "style": "sawtooth", "amplitude": "2mm", "space": "0.4mm"})).unwrap();
+    let t = &mut s.project.boards[0].tunings[0];
+    t.settings.style = coppercraft_model::tuning::TuningStyle::Trombone;
+    let saved = serde_json::to_string(board(&s)).unwrap();
+    let opened: Board = serde_json::from_str(&saved).unwrap();
+    assert_eq!(serde_json::to_string(&opened).unwrap(), saved);
+    s.project.boards[0] = opened.into();
+    let copper = board(&s).items.clone();
+    let id = board(&s).tunings[0].id.0;
+    let r = s.run("pcb.tuning.set", json!({"id": id})).unwrap();
+    assert_eq!(r["redrawn"], json!(false), "{r}");
+    assert_eq!(board(&s).items, copper);
 }

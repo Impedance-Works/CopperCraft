@@ -53,10 +53,12 @@ fn another_style_gets_its_own_sizes_and_keeps_the_side_and_the_length() {
 #[test]
 fn a_style_with_no_room_keeps_the_old_bumps_and_says_how_much_is_missing() {
     let (mut s, id) = placed();
-    // Copper just beyond the sawtooth, the whole way along: no room for a trombone's height.
-    let up = sides(&s, id).0;
-    let y = if up { 1.2 } else { -1.2 };
-    line(&mut s, "B", (0.5, y), (59.5, y));
+    // Copper just beyond the sawtooth the whole way along, and close on the other side of the
+    // track but for a short gap: a trombone has room for short runs only.
+    let up = if sides(&s, id).0 { 1.0 } else { -1.0 };
+    line(&mut s, "B", (0.5, up), (59.5, up));
+    line(&mut s, "C", (0.5, -0.55 * up), (16.0, -0.55 * up));
+    line(&mut s, "C", (18.4, -0.55 * up), (59.5, -0.55 * up));
     let copper = board(&s).items.clone();
     let b = board(&s);
     s.selection = b.tuning(Id(id)).unwrap().lanes[0].members.iter().map(|m| Sel::Board { board: 0, id: m.0 }).collect();
@@ -113,7 +115,7 @@ fn a_trombone_put_by_hand_grows_as_high_as_its_target_needs() {
         assert_eq!(got["size"], "auto", "{got}");
         assert_eq!(got["short"], 0, "pair {pair}: {got}");
         // The height kept with the pattern is one that draws it again.
-        assert!(got["amplitude"].as_i64().unwrap() > 2_500_000, "{got}");
+        assert!(got["amplitude"].as_i64().unwrap() > 500_000, "{got}");
         s.run("pcb.tuning.set", json!({"id": id, "target": "35mm"})).unwrap();
         let got = s.run("pcb.tuning.list", json!({})).unwrap()["patterns"][0].clone();
         assert!(got["difference"].as_i64().unwrap().abs() < 1_000, "pair {pair}: {got}");
