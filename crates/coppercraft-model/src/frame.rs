@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn zone_letters_continue_past_600_zones() {
-        assert_eq!((24, 599, 600).map(zone_letter), ["AA".to_string(), "ZZ".into(), "AAA".into()]);
+        assert_eq!([24, 599, 600].map(zone_letter), ["AA".to_string(), "ZZ".into(), "AAA".into()]);
         let project = Project::default();
         let t = template(&project, DEFAULT).unwrap();
         let sheet = Sheet { size: pt(280_000_000, 200_000_000), frame: crate::sch::SheetFrame { y_zones: 601, ..Default::default() }, ..Default::default() };
