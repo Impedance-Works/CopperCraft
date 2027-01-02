@@ -567,7 +567,9 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
                     pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => {
                         let (start, end) = (arc.start_point(), arc.end_point());
                         let (sg, eg) = (goes(*l, i.net, start), goes(*l, i.net, end));
-                        on_arc(arc, q) && (arc.is_circle() || (!(sg && eg) && !(sg && start.distance(q) <= TOUCH as f64) && !(eg && end.distance(q) <= TOUCH as f64)))
+                        let near = |p: Point| p.distance(q) <= TOUCH as f64;
+                        let leaves = [(sg, eg), (sg, near(start)), (eg, near(end))].contains(&(true, true));
+                        on_arc(arc, q) && (arc.is_circle() || !leaves)
                     }
                     _ => false,
                 };
