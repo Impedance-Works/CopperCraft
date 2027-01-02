@@ -228,6 +228,13 @@ fn an_edit_too_far_out_goes_to_egui_and_comes_back() {
     let track = |x| only(pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 });
     // All of these arcs pass near the origin: only the middle of the circle moves out.
     let arc = |r| only(pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc: coppercraft_model::geom::Arc { centre: pt(r, 0), radius: r, start: 180.0, sweep: 0.001 }, width: 200_000 });
+    // The pad stays where it is: only the ends of its slot go out.
+    let hole = |long| {
+        let mut b = slotted(&pcb::Board::default());
+        let pcb::Kind::Pad(pad) = &mut b.items[0].kind else { panic!() };
+        pad.hole.as_mut().unwrap().slot = Some(long);
+        b
+    };
     let s = example();
     let part = |x: Coord| {
         let mut b = pcb::Board::clone(&s.project.boards[0]);
@@ -236,7 +243,7 @@ fn an_edit_too_far_out_goes_to_egui_and_comes_back() {
         c.footprint.bodies = vec![body];
         b
     };
-    for (what, near, far) in [("track", track(0), track(FURTHEST + 1_000)), ("arc", arc(1_000_000), arc(3 * FURTHEST)), ("body", part(0), part(2 * FURTHEST))] {
+    for (what, near, far) in [("track", track(0), track(FURTHEST + 1_000)), ("arc", arc(1_000_000), arc(3 * FURTHEST)), ("hole", hole(1_800_000), hole(3 * FURTHEST)), ("body", part(0), part(2 * FURTHEST))] {
         assert_eq!(left(&mut BoardCache::build(1, &far), &far), Some(Plain::Far), "{what}: built far out");
         let mut cache = BoardCache::build(1, &near);
         assert_eq!(left(&mut cache, &near), None, "{what}");
