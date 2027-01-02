@@ -453,22 +453,23 @@ pub(super) fn ink(own: Option<u32>, usual: impl Into<i64>) -> i64 {
 
 /// The line and fill colours Altium stores for a shape without its own, as the screen draws it:
 /// `part` is whether it belongs to a symbol rather than the sheet. A sheet shape is blue with the
-/// sheet's pale fill; a symbol's lines and arcs are blue and its box, ellipse and text are the body
-/// colours. The screen's `0x0000FF` and `0xE8F0FF` are turned to Altium's byte order by `rgb`.
+/// sheet's pale fill; a symbol's lines, arcs and polygons are blue and its box and ellipse are the
+/// body colours; text on either is the designator blue. The screen's `0x0000FF`, `0xE8F0FF` and
+/// `0x000080` are turned to Altium's byte order by `rgb`.
 pub(in crate::writeback) fn shape_colours(s: &Shape, part: bool) -> (i64, i64) {
     let blue = i64::from(crate::sch::rgb(0x0000FF));
     let area = i64::from(crate::sch::rgb(0xE8F0FF));
+    let text = i64::from(crate::sch::rgb(0x000080));
+    if matches!(s, Shape::Text(_)) {
+        return (text, BODY);
+    }
     if !part {
-        return match s {
-            Shape::Text(_) => (LINE, BODY),
-            _ => (blue, area),
-        };
+        return (blue, area);
     }
     match s {
         Shape::Rect { filled, .. } | Shape::RoundRect { filled, .. } => (LINE, if *filled { LINE } else { BODY }),
         Shape::Polygon { filled, .. } => (blue, if *filled { blue } else { BODY }),
         Shape::Ellipse { .. } => (LINE, BODY),
-        Shape::Text(_) => (LINE, BODY),
         _ => (blue, BODY),
     }
 }

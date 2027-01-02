@@ -187,6 +187,21 @@ fn a_shape_without_a_colour_comes_back_as_the_screen_draws_it() {
 }
 
 #[test]
+fn a_text_without_a_colour_comes_back_as_the_screen_draws_it() {
+    const DESIGNATOR: u32 = 0x000080;
+    const DESIGNATOR_ALTIUM: i64 = 8_388_608;
+    let (doc, back) = written("sheet-text-colour", sheet(vec![plain(Kind::Shape(Shape::Text(text(0.0))))]));
+    assert_eq!(of(&doc, T::Label)[0].get_i64("COLOR"), Some(DESIGNATOR_ALTIUM));
+    assert_eq!(back.items[0].style.color, Some(DESIGNATOR));
+
+    let symbol = Symbol { shapes: vec![Shape::Text(text(0.0))], ..Default::default() };
+    let (doc, back) = written("part-text-colour", sheet(vec![plain(Kind::Component(component(symbol, 0.0)))]));
+    assert_eq!(of(&doc, T::Label)[0].get_i64("COLOR"), Some(DESIGNATOR_ALTIUM));
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    assert_eq!(c.symbol.style(0).color, Some(DESIGNATOR));
+}
+
+#[test]
 fn a_shape_with_its_own_colour_keeps_it() {
     let styles = || vec![Style { color: Some(INK), ..Default::default() }, Style { color: Some(INK), fill: Some(0xFF_FF00), ..Default::default() }];
     let shapes = || vec![Shape::Line { a: pt(0, 0), b: pt(10 * STEP, 0), width: STEP }, Shape::Rect { a: pt(0, 0), b: pt(10 * STEP, 10 * STEP), width: STEP, filled: true }];
