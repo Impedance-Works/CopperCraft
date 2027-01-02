@@ -140,6 +140,7 @@ pub(super) fn written(v: &Value) -> (Vec<(PathBuf, usize)>, Vec<String>) {
             warnings.push(w.to_string());
         }
     }
+    warnings.sort_by_key(|w| crate::shell::msgs::short_warning(w).is_none());
     (files, warnings)
 }
 

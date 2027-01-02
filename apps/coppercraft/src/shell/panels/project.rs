@@ -48,6 +48,9 @@ impl Shell {
 
     /// Close a sheet's or board's tab; the project keeps the document.
     pub(in crate::shell) fn pn_close_doc(&mut self, kind: DocKind, i: usize) {
+        if kind == DocKind::Pcb {
+            self.via_forget_picked();
+        }
         if let Some(id) = self.pn_doc_id(kind, i) {
             self.pn.closed.insert(id);
             self.rebuild_docs();
@@ -107,7 +110,7 @@ impl Shell {
             self.rebuild_docs();
         }
         if let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i)) {
-            self.active = at;
+            self.activate_doc(at);
             self.home.active = false;
         }
     }

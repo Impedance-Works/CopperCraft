@@ -3,6 +3,7 @@
 
 use crate::pair::offset;
 use crate::search::Piece;
+use crate::shove::closest;
 use coppercraft_geom::{Arc, Coord, Point, pt};
 
 /// Two nanometres over half the pitch, so rounding never brings the tracks inside the gap.
@@ -25,9 +26,34 @@ fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.0 * b.0 + a.1 * b.1
 }
 
+/// The cosine of the sharpest turn: a right angle, with room for points rounded to nanometres.
+pub(crate) const SQUARE: f64 = -0.02;
+
 /// No turn past a right angle: an acute corner traps acid, and the outside track runs far beyond it.
 pub(crate) fn turns(path: &[Point]) -> bool {
-    path.windows(3).all(|w| dot(unit(w[0], w[1]), unit(w[1], w[2])) > -0.1)
+    path.windows(3).all(|w| dot(unit(w[0], w[1]), unit(w[1], w[2])) > SQUARE)
+}
+
+/// A track of this `width` a person would draw: no sharp corner, also not one made of two bends with
+/// a short piece between them, and no piece that runs back on top of another.
+pub(crate) fn clean(path: &[Point], width: Coord) -> bool {
+    let segs: Vec<_> = path.windows(2).map(|w| (w[0], w[1], unit(w[0], w[1]))).collect();
+    let near = |a: Point, b: Point, c: Point, d: Point| [(a, c, d), (b, c, d), (c, a, b), (d, a, b)].into_iter().any(|(p, x, y)| closest(p, x, y).distance(p) < width as f64);
+    turns(path) && segs.iter().enumerate().all(|(i, a)| segs[i + 1..].iter().all(|b| dot(a.2, b.2) > -0.7 || !near(a.0, a.1, b.0, b.1)))
+}
+
+/// The first small step to one side in a track that goes on as before, how far it moves: no more
+/// than `width`. One right at the start, on the pad, is not seen.
+pub(crate) fn step(path: &[Point], width: Coord) -> Option<Point> {
+    path.windows(4).find(|w| w[1].distance(w[2]) < width as f64 && dot(unit(w[0], w[1]), unit(w[2], w[3])) > 0.99).map(|w| w[2] - w[1])
+}
+
+/// How far a track goes back on itself, left and right and up and down: what it moves one way that
+/// it has to move the other way again.
+pub(crate) fn detour(path: &[Point]) -> f64 {
+    let Some((a, b)) = path.first().zip(path.last()) else { return 0.0 };
+    let all: Coord = path.windows(2).map(|w| (w[1].x - w[0].x).abs() + (w[1].y - w[0].y).abs()).sum();
+    (all - (b.x - a.x).abs() - (b.y - a.y).abs()) as f64
 }
 
 /// A centreline moved sideways by `s` (positive: left). None when a segment is too short for its

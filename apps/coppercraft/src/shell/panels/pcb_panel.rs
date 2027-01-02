@@ -94,6 +94,22 @@ fn net_rows(b: &pcb::Board) -> Vec<NetRow> {
     rows
 }
 
+fn filter_nets(b: &pcb::Board, nets: &[NetRow], class: &Option<String>, search: &str) -> Vec<usize> {
+    let of: Option<HashSet<&str>> = b.classes.iter().find(|c| Some(&c.name) == class.as_ref()).map(|c| c.nets.iter().map(String::as_str).collect());
+    (0..nets.len()).filter(|&i| of.as_ref().is_none_or(|c| c.contains(nets[i].name.as_str())) && super::project_find::holds(&nets[i].name, search)).collect()
+}
+
+fn filter_parts(b: &pcb::Board, class: &Option<String>, search: &str) -> Vec<usize> {
+    let of: Option<HashSet<&str>> = b.component_classes.iter().find(|c| Some(&c.name) == class.as_ref()).map(|c| c.components.iter().map(String::as_str).collect());
+    let holds = |s: &str| super::project_find::holds(s, search);
+    let mut shown: Vec<usize> = (0..b.components.len()).filter(|&i| {
+        let c = &b.components[i];
+        of.as_ref().is_none_or(|o| o.contains(c.designator.as_str())) && (holds(&c.designator) || holds(&c.footprint.name))
+    }).collect();
+    shown.sort_by_cached_key(|&i| designator_key(&b.components[i].designator));
+    shown
+}
+
 /// The routing of a net.
 pub(super) fn net_items(b: &pcb::Board, board: usize, net: pcb::NetId) -> Vec<Sel> {
     b.items.iter().filter(|i| i.net == Some(net)).map(|i| Sel::Board { board, id: i.id.0 }).collect()
@@ -146,7 +162,7 @@ pub(super) fn pick_chips(ui: &mut Ui, picks: &mut query::Picks) {
 }
 
 impl Shell {
-    pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
+    pub(in crate::shell) fn pn_pcb(&mut self, ui: &mut Ui) {
         let Some(bi) = self.board_index() else {
             return empty(ui, "", "Open a PCB document to list its nets and parts.", |_| {});
         };
@@ -234,23 +250,19 @@ impl Shell {
         ui.add_space(4.0);
     }
 
-    /// The heading of the middle list, with the button that shows its search box, and the box.
+    /// The heading of the middle list, with the button that puts the cursor in its search box, and the box.
     fn pcb_find(&mut self, ui: &mut Ui, name: &str, count: usize) {
         let top = ui.cursor().top();
         section(ui, name, Some(count), None);
         let at = Rect::from_min_size(pos2(ui.max_rect().right() - 27.0, top + 1.0), vec2(23.0, 22.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
         let p = &mut self.pn.pcb;
-        let turned = tool(&mut child, Glyph::Search, "Search", "Search this list", true).clicked();
-        if turned {
-            p.finding = !p.finding;
-            p.search.clear();
+        if tool(&mut child, Glyph::Search, "Search", "Search this list", true).clicked() {
+            p.finding = true;
         }
-        if p.finding {
-            let r = prop_rows::entry(ui, vec2(ui.available_width(), CONTROL), &mut p.search, "Search this list", false);
-            if turned {
-                r.request_focus();
-            }
+        let r = prop_rows::entry(ui, vec2(ui.available_width(), CONTROL), &mut p.search, "Search this list", false);
+        if std::mem::take(&mut p.finding) {
+            r.request_focus();
         }
     }
 
@@ -260,10 +272,7 @@ impl Shell {
         let p = &mut self.pn.pcb;
         let nets = p.nets.get((edits, bi), || Rc::new(net_rows(b))).clone();
         let (class, search) = (p.class.clone(), p.search.trim().to_lowercase());
-        let shown = p.shown.get((edits, bi, PcbMode::Nets, class.clone(), search.clone()), || {
-            let of: Option<HashSet<&str>> = b.classes.iter().find(|c| Some(&c.name) == class.as_ref()).map(|c| c.nets.iter().map(String::as_str).collect());
-            Rc::new((0..nets.len()).filter(|&i| of.as_ref().is_none_or(|c| c.contains(nets[i].name.as_str())) && super::project_find::holds(&nets[i].name, &search)).collect())
-        }).clone();
+        let shown = p.shown.get((edits, bi, PcbMode::Nets, class.clone(), search.clone()), || Rc::new(filter_nets(b, &nets, &class, &search))).clone();
         self.pcb_find(ui, "Nets", shown.len());
         let (routed, mm) = (self.titled("Routed"), self.units_mm);
         let cols = [Col { title: "Name", width: 0.0, right: false }, Col { title: "Pads", width: 40.0, right: true }, Col { title: &routed, width: 76.0, right: true }];
@@ -287,18 +296,10 @@ impl Shell {
 
     fn pcb_parts(&mut self, ui: &mut Ui, bi: usize, below: f32) {
         let Some(b) = self.session.project.boards.get(bi) else { return };
+        let edits = self.session.edits;
         let p = &mut self.pn.pcb;
         let (class, search) = (p.class.clone(), p.search.trim().to_lowercase());
-        let shown = p.shown.get((self.session.edits, bi, PcbMode::Components, class.clone(), search.clone()), || {
-            let of: Option<HashSet<&str>> = b.component_classes.iter().find(|c| Some(&c.name) == class.as_ref()).map(|c| c.components.iter().map(String::as_str).collect());
-            let holds = |s: &str| super::project_find::holds(s, &search);
-            let mut shown: Vec<usize> = (0..b.components.len()).filter(|&i| {
-                let c = &b.components[i];
-                of.as_ref().is_none_or(|o| o.contains(c.designator.as_str())) && (holds(&c.designator) || holds(&c.footprint.name))
-            }).collect();
-            shown.sort_by_cached_key(|&i| designator_key(&b.components[i].designator));
-            Rc::new(shown)
-        }).clone();
+        let shown = p.shown.get((edits, bi, PcbMode::Components, class.clone(), search.clone()), || Rc::new(filter_parts(b, &class, &search))).clone();
         self.pcb_find(ui, "Components", shown.len());
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let cols = [("Designator", 72.0), ("Footprint", 0.0), ("Layer", 84.0)].map(|(title, width)| Col { title, width, right: false });
@@ -420,5 +421,56 @@ mod tests {
         let before = kept(&s);
         texts(&mut s, &ctx);
         assert_eq!(kept(&s), before);
+    }
+
+    #[test]
+    fn the_search_box_is_above_the_nets_and_filters_them_ignoring_case() {
+        let mut s = shell();
+        let ctx = egui::Context::default();
+        let shown = texts(&mut s, &ctx);
+        assert!(shown.iter().any(|t| t == "Search this list"), "the search box is shown: {shown:?}");
+        assert!(shown.iter().any(|t| t == "VIN") && shown.iter().any(|t| t == "GND"), "{shown:?}");
+        s.pn.pcb.search = "vIn".into();
+        let shown = texts(&mut s, &ctx);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 1);
+        assert!(shown.iter().any(|t| t == "VIN") && !shown.iter().any(|t| t == "GND"), "{shown:?}");
+        s.pn.pcb.search = "nothing here".into();
+        let shown = texts(&mut s, &ctx);
+        assert!(shown.iter().any(|t| t == "No nets match"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "VIN" || t == "GND"), "{shown:?}");
+        assert_eq!(shown.iter().filter(|t| t.as_str() == "No nets match").count(), 1);
+    }
+
+    #[test]
+    fn a_chosen_net_stays_chosen_while_the_search_changes() {
+        let mut s = shell();
+        let vin = s.session.project.boards[0].net("VIN").unwrap();
+        s.pcb_pick_net(0, vin);
+        let ctx = egui::Context::default();
+        s.pn.pcb.search = "gnd".into();
+        let shown = texts(&mut s, &ctx);
+        assert_eq!(s.net_hl, Some((0, vin)));
+        assert!(shown.iter().any(|t| t == "GND") && !shown.iter().any(|t| t == "VIN"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Primitives in VIN"), "{shown:?}");
+        s.pn.pcb.search = "vin".into();
+        let shown = texts(&mut s, &ctx);
+        assert_eq!(s.net_hl, Some((0, vin)));
+        assert!(shown.iter().any(|t| t == "VIN") && shown.iter().any(|t| t == "Primitives in VIN"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_big_net_list_draws_only_the_rows_in_view_and_keeps_the_filter() {
+        let mut s = shell();
+        s.session.project.boards[0].nets = (0..5000).map(|i| pcb::Net { name: format!("NET_{i}") }).collect();
+        let ctx = egui::Context::default();
+        texts(&mut s, &ctx);
+        let kept = Rc::as_ptr(s.pn.pcb.shown.now().unwrap());
+        let rows = texts(&mut s, &ctx).iter().filter(|t| t.starts_with("NET_")).count();
+        assert!((5..50).contains(&rows), "{rows} rows");
+        assert_eq!(Rc::as_ptr(s.pn.pcb.shown.now().unwrap()), kept, "the same rows as the frame before");
+        s.pn.pcb.search = "NET_499".into();
+        let shown = texts(&mut s, &ctx);
+        assert_eq!(s.pn.pcb.shown.now().unwrap().len(), 11);
+        assert!(!shown.iter().any(|t| t == "NET_1"), "{shown:?}");
     }
 }
