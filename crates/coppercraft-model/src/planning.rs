@@ -59,9 +59,14 @@ pub fn clip(ring: &[Point], a: Point, b: Point) -> Option<(Point, Point, usize)>
 
 /// `poly` cut in two by the chord through a-b, when a-b crosses its edge exactly twice.
 fn cut(poly: &[Point], a: Point, b: Point) -> Option<[Vec<Point>; 2]> {
-    // Reach a little past the ends, which sit on the board edge, so they count as crossings.
+    // Extend past the ends so that the segment through a-b spans the whole polygon, even when the
+    // stored ends are inside it after the outline was redrawn.
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let k = 1_000.0 / dx.hypot(dy).max(1.0);
+    let reach = poly
+        .iter()
+        .map(|p| ((p.x - a.x) as f64).hypot((p.y - a.y) as f64).max(((p.x - b.x) as f64).hypot((p.y - b.y) as f64)))
+        .fold(0.0, f64::max);
+    let k = (reach + 1.0) / dx.hypot(dy).max(1.0);
     let (a, b) = (pt(a.x - (dx * k) as i64, a.y - (dy * k) as i64), pt(b.x + (dx * k) as i64, b.y + (dy * k) as i64));
     let c = crossings(poly, a, b);
     if c.len() != 2 {
@@ -149,6 +154,15 @@ mod tests {
     fn rect(w: i64, h: i64) -> Board {
         let c = [pt(0, 0), pt(mm(w), 0), pt(mm(w), mm(h)), pt(0, mm(h))];
         Board { outline: (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn split_lines_keep_cutting_after_the_outline_grows() {
+        let mut b = rect(40, 20);
+        let opts = b.options.get_or_insert_with(BoardOptions::default);
+        opts.splits.push(SplitLine { id: Id(1), a: pt(mm(10), 0), b: pt(mm(10), mm(20)) });
+        b.outline = rect(100, 50).outline;
+        assert_eq!(regions(&b).len(), 2);
     }
 
     #[test]
