@@ -1,9 +1,9 @@
 //! Where a steered pair can start and finish: the pads, vias and open track ends of its two nets.
 //! See [`crate::live_pair`].
 
-use crate::index::Ob;
+use crate::index::{Index, Ob};
 use crate::pair_steer::NEAR;
-use crate::{InteractiveRoute, ItemRef, Pair};
+use crate::{ItemRef, Pair};
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
@@ -61,16 +61,16 @@ pub(crate) fn pad_net(board: &Board, r: &str) -> Result<NetId, String> {
 
 /// The net of the copper at `p`, on `layer` or any; else the nearest copper of one of `paired`'s
 /// nets just beside it (a click in the gap between the two tracks).
-pub(crate) fn net_at(r: &InteractiveRoute, p: Point, layer: Option<usize>, paired: &HashSet<NetId>) -> Option<NetId> {
+pub(crate) fn net_at(ix: &Index, p: Point, layer: Option<usize>, paired: &HashSet<NetId>) -> Option<NetId> {
     let probe = Shape::capsule(p, p, 0);
-    let layers = || (0..r.ix.world.layers.len()).filter(move |l| layer.is_none_or(|w| w == *l));
+    let layers = || (0..ix.world.layers.len()).filter(move |l| layer.is_none_or(|w| w == *l));
     let on = layers().find_map(|l| {
-        let mut on: Vec<&Ob> = r.ix.near(l, Rect::new(p, p)).map(|i| &r.ix.obs[i]).filter(|o| o.net.is_some() && distance(&probe, &o.shape).0 <= 0.0).collect();
+        let mut on: Vec<&Ob> = ix.near(l, Rect::new(p, p)).map(|i| &ix.obs[i]).filter(|o| o.net.is_some() && distance(&probe, &o.shape).0 <= 0.0).collect();
         on.sort_by_key(|o| !matches!(o.key, Some(ItemRef::Pad { .. })));
         on.first().and_then(|o| o.net)
     });
     let beside = || {
-        let near = layers().flat_map(|l| r.ix.near(l, Rect::new(p, p).inflate(BESIDE))).map(|i| &r.ix.obs[i]);
+        let near = layers().flat_map(|l| ix.near(l, Rect::new(p, p).inflate(BESIDE))).map(|i| &ix.obs[i]);
         let near = near.filter_map(|o| Some((distance(&probe, &o.shape).0, o.net.filter(|n| paired.contains(n))?)));
         near.filter(|(d, _)| *d <= BESIDE as f64).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, n)| n)
     };
@@ -238,12 +238,12 @@ pub(crate) enum Miss {
 
 impl Miss {
     /// In words, with what to do.
-    pub fn say(&self, r: &InteractiveRoute, pair: &Pair) -> String {
+    pub fn say(&self, board: &Board, ix: &Index, pair: &Pair) -> String {
         let name = |o: &OwnEnd| o.part.clone().unwrap_or_else(|| {
-            let net = r.board.net_name(if o.side == 0 { pair.pos } else { pair.neg }).unwrap_or("?");
+            let net = board.net_name(if o.side == 0 { pair.pos } else { pair.neg }).unwrap_or("?");
             format!("the {} of {net} at ({:.2}, {:.2}) mm", ["pad", "via", "track end"][usize::from(o.kind.min(2))], o.at.x as f64 / 1e6, o.at.y as f64 / 1e6)
         });
-        let on = |o: &OwnEnd| o.layer.map_or_else(|| "every layer".into(), |l| layer_title(r, l));
+        let on = |o: &OwnEnd| o.layer.map_or_else(|| "every layer".into(), |l| layer_title(board, ix, l));
         match self {
             Miss::Nothing => format!("no pad, via or open track end of both nets of pair {} here", pair.name),
             Miss::Split(ends) => {
@@ -259,8 +259,8 @@ impl Miss {
 }
 
 /// A layer as a person knows it.
-pub(crate) fn layer_title(r: &InteractiveRoute, l: usize) -> String {
-    r.ix.world.layers[l].title(r.board.stack.copper_count().max(2))
+pub(crate) fn layer_title(board: &Board, ix: &Index, l: usize) -> String {
+    ix.world.layers[l].title(board.stack.copper_count().max(2))
 }
 
 /// The two ends of a pair, positive first, and the layer they are on (None: any).
