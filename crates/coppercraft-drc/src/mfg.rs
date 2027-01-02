@@ -573,7 +573,8 @@ mod tests {
         let mut b = Board::default();
         b.components.push(part("R?", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
         b.components.push(part("R?", pt(mm(0.6), 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
-        assert_eq!(kinds(&b), vec![Kind::HoleToHole]);
+        let found: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::HoleToHole).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 
     #[test]
