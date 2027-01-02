@@ -346,7 +346,7 @@ mod overbar_tests {
     fn part_names_draw_overbars_without_markup() {
         const MIL: i64 = 25_400;
         let part = |name: &str| {
-            let pin = sch::Pin { number: "1".into(), name: name.into(), at: pt(-50 * MIL, 0), length: 100 * MIL, angle: 180.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+            let pin = sch::Pin { number: "1".into(), name: name.into(), at: pt(-50 * MIL, 0), length: 100 * MIL, angle: 180.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
             let symbol = sch::Symbol { pins: vec![pin], shapes: vec![sch::Shape::Rect { a: pt(-50 * MIL, -50 * MIL), b: pt(50 * MIL, 50 * MIL), width: 254_000, filled: false }], ..Default::default() };
             let c = sch::Component { designator: name.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(500 * MIL, 500 * MIL), rotation: 0.0, mirror: false }, symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
             sch::Kind::Component(c)
@@ -460,7 +460,7 @@ mod mark_tests {
         let width = wire.strokes[0].1;
         for violation in [None, Some("pin_conflict".into())] {
             let cross = drawn(sch::Kind::NoErc { at: pt(500 * MIL, 500 * MIL), violation });
-            assert!(cross.strokes.len() >= 2 && cross.strokes.iter().all(|s| (s.1 - width).abs() < 0.01), "{cross.strokes:?} vs {width}");
+            assert!(cross.strokes.len() >= 2 && cross.strokes.iter().all(|s| (s.1 - width).abs() < 0.01), "{:?} vs {width}", cross.strokes);
         }
     }
 
