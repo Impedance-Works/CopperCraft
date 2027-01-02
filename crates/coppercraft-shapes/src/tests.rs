@@ -109,6 +109,18 @@ fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
 }
 
 #[test]
+fn the_layer_stack_table_total_is_the_finished_thickness() {
+    let b = Board::new(Id(1), "T");
+    let t = FabTable { id: Id(2), kind: TableKind::LayerStack, layer: Layer::Mechanical(1), at: Point::ZERO, height: 1_000_000 };
+    let rows = crate::table::rows(&b, &t);
+    let last = rows.last().unwrap();
+    assert_eq!(last[0], "Total");
+    let listed: i64 = b.stack.layers.iter().map(|l| l.thickness).sum();
+    assert_eq!(last[3], format!("{:.4}", b.thickness() as f64 / 1e6));
+    assert!(b.thickness() > listed, "the default masks are part of the finished board");
+}
+
+#[test]
 fn a_via_on_a_layer_the_stack_lacks_still_has_a_drill_hole() {
     let b = board(FOUR[2], vec![item(1, via(FOUR[0], Layer::Copper(9)))]);
     let d = drills(&b);

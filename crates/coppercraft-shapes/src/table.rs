@@ -60,7 +60,7 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
                 let dk = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();
                 rows.push(vec![l.name.clone(), kind.into(), l.material.clone(), if l.thickness > 0 { format!("{:.4}", l.thickness as f64 / 1e6) } else { String::new() }, dk]);
             }
-            let total: Coord = board.stack.layers.iter().map(|l| l.thickness).sum();
+            let total = board.thickness();
             rows.push(vec!["Total".into(), String::new(), String::new(), format!("{:.4}", total as f64 / 1e6), String::new()]);
             ("LAYER STACK", rows)
         }
