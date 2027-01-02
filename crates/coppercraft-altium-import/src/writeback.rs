@@ -363,17 +363,24 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
+    let mut symbols = std::collections::HashMap::new();
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
         let mut scratch = imported.clone();
         for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
             let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-            sheets.push(crate::sheet(&mut scratch, &doc, name, &mut vec![]).into());
+            let sheet = crate::sheet(&mut scratch, &doc, name, &mut vec![]);
+            symbols.extend(crate::sch::symbol_ids(&doc, &sheet));
+            sheets.push(sheet.into());
         }
     }
     // A board part has the parameters of the sheets under the top alone, as at import.
     let mut compiled = Project { sheets: sheets.clone(), ..imported.clone() };
     compiled.params.extend(project.params.iter().filter(|p| p.name.eq_ignore_ascii_case(coppercraft_connect::top::TOP_PARAM) && coppercraft_model::param(&imported.params, &p.name).is_none()).cloned());
     let compiled = coppercraft_connect::top::only(std::borrow::Cow::Owned(compiled));
+    // And the names of parts on repeated sheets, as the import worked them out.
+    let drawn = Project { sheets: sheets.clone(), ..imported.clone() };
+    let design = coppercraft_connect::channels::parts(&drawn);
+    let channels = Channels { drawn: &drawn, symbols: &symbols, design: &design };
     if whole && !sheets.is_empty() {
         let original = Project { sheets: sheets.clone(), ..imported.clone() };
         report.warnings.extend(added.since(&original, &file_name(source)));
@@ -393,7 +400,8 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
                 let linked = added.linked(board);
                 let board = linked.as_ref().unwrap_or(board);
-                write_board(board, &copper::Known::of(board), &compiled.sheets, Some(&project.models), &mut doc, &name, &mut report);
+                let read = AsRead { sheets: &compiled.sheets, channels: Some(&channels) };
+                write_board(board, &copper::Known::of(board), read, Some(&project.models), &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match sheet_of(project, &name).map(|k| &project.sheets[k]) {
@@ -589,10 +597,34 @@ impl Move {
     }
 }
 
+/// The sheets of the files, and what names the parts on the repeated ones.
+#[derive(Default, Clone, Copy)]
+struct AsRead<'a> {
+    sheets: &'a [Shared<Sheet>],
+    channels: Option<&'a Channels<'a>>,
+}
+
+impl AsRead<'_> {
+    /// Name the parts of repeated sheets on `b`, read from the file, as the import of that revision did.
+    fn name(&self, imported: u32, b: &mut Board) {
+        // An older import kept the sheet's names, and is compared with them.
+        if let Some(c) = self.channels.filter(|_| imported >= crate::pcb::CHANNEL_REV) {
+            coppercraft_connect::channels::key_board_by_path(c.drawn, c.symbols, c.design, b);
+            coppercraft_connect::channels::name_board(c.design, b);
+        }
+    }
+}
+
+struct Channels<'a> {
+    drawn: &'a Project,
+    symbols: &'a std::collections::HashMap<coppercraft_model::Id, String>,
+    design: &'a coppercraft_connect::channels::Design<'a>,
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
 /// project's 3D models when `doc` is the file the board is from. One written from scratch gets
 /// its design rules, layer stack and 3D bodies elsewhere.
-fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     // Nothing here looks at the fill of a plane, or at a pour's hash: see [`as_written`] and
     // [`pours_to_repour`].
     let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported, board.layer_pairs.clone()).0;
@@ -610,7 +642,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         b
     });
     let board = adjusted.as_ref().unwrap_or(board);
-    crate::params_from_schematic(sheets, &mut reference);
+    crate::params_from_schematic(as_read.sheets, &mut reference);
+    as_read.name(board.imported, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
     }
@@ -927,7 +960,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         setup::check_profiles(board, &reference, file, report);
     }
     let left = std::mem::take(&mut report.left);
-    net::board(design, &read(doc), &reference, file, known, &left, report);
+    let mut now = read(doc);
+    as_read.name(board.imported, &mut now);
+    net::board(design, &now, &reference, file, known, &left, report);
 }
 
 /// The component that owns record `i` of a primitive stream.
