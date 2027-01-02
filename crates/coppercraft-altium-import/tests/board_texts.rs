@@ -163,7 +163,7 @@ fn text_that_wraps_in_altium_is_said() {
     let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6, 1), outline(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5, 1)];
     let w = said("wrong", wrong.clone());
     assert_eq!(w.len(), 1);
-    assert!(w[0].starts_with("B.PcbDoc: 3 texts in a box have a justification or an outline font not measured against Altium") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts in a box have a justification or an outline font not measured against Altium") && w[0].contains("differ from Altium: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
     wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5, 1)));
     let w = said("many", wrong);
     assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check them before making Gerbers"), "{}", w[0]);

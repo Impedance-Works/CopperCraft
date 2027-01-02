@@ -593,8 +593,12 @@ fn an_arrow_line_needs_the_newest_sheet_number() {
     assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
     // One inside a part's symbol too.
     let mut s = base.clone();
-    let part = s.items.iter_mut().find_map(|i| match &mut i.kind { sch::Kind::Component(c) => Some(c), _ => None }).unwrap();
-    part.symbol.shapes.push(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 1 });
+    let arrow = sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 1 };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { shapes: vec![arrow], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
     assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
 }
 
