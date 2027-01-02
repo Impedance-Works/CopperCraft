@@ -9,9 +9,9 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The commands project.variant.update takes.
-const CHANGES: [&str; 8] = ["add", "rename", "remove", "fit", "exclude", "set_active", "set_param", "alternate"];
+const CHANGES: [&str; 9] = ["add", "rename", "remove", "fit", "set_flags", "exclude", "set_active", "set_param", "alternate"];
 
-cmd!(UPDATE, "project.variant.update", "Update Variants", "Make several changes to the variants as one undo step, as OK in Variant Management does. `changes` is a list run in order, each with the `command` (project.variant.add, rename, remove, fit, exclude, set_active, set_param or alternate) and its `params`, which may be left out when it takes none. When one is refused none of them is made, and the error says which.", edits: true,
+cmd!(UPDATE, "project.variant.update", "Update Variants", "Make several changes to the variants as one undo step, as OK in Variant Management does. `changes` is a list run in order, each with the `command` (project.variant.add, rename, remove, fit, set_flags, exclude, set_active, set_param or alternate) and its `params`, which may be left out when it takes none. When one is refused none of them is made, and the error says which.", edits: true,
     example: json!({"changes": [{"command": "project.variant.add", "params": {"name": "Lite"}}, {"command": "project.variant.fit", "params": {"variant": "Lite", "designators": ["R1"], "fitted": false}}]}),
     run: |s, v| {
         #[derive(Deserialize)]

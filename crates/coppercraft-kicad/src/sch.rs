@@ -12,7 +12,7 @@ use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Coord, Placement, Point, distance_to_segment, mm as to_nm};
 use coppercraft_model::sch::{Component, Kind, LabelPlace, LabelRoom, PortIo, PowerPort, Shape, Sheet, SheetEntry, SheetSymbol, Side, junction_points, masked};
 use coppercraft_model::sch_look;
-use coppercraft_model::{Id, Project, param};
+use coppercraft_model::{Id, Project, Variant, param};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Where a model sheet's items land on a KiCad page: shifted to be non-negative, then Y flipped.
@@ -141,6 +141,8 @@ pub struct Plan<'a> {
     pub page: Vec<u32>,
     /// Designators not fitted in the active variant.
     pub not_fitted: HashSet<String>,
+    /// The project's named variants, by designator.
+    pub variants: Vec<(String, Variant)>,
 }
 
 /// The sheet symbols of compiled sheet `k` drawn as item `id`, with the sheet each opens: one, or
@@ -233,7 +235,8 @@ pub fn plan<'a>(project: &'a Project, name: &str) -> Plan<'a> {
         s.uses.sort_by_key(|u| u.compiled);
     }
     let not_fitted = coppercraft_connect::variants::view(project, None, None).map(|v| v.not_fitted.into_iter().collect()).unwrap_or_default();
-    Plan { design, root_file, root_uuid, root_sheet, sheets, synth_children, page, not_fitted }
+    let variants = crate::vars::named(project, None);
+    Plan { design, root_file, root_uuid, root_sheet, sheets, synth_children, page, not_fitted, variants }
 }
 
 fn prop(name: &str, value: &str, x: f64, y: f64, hide: bool) -> Node {
@@ -516,7 +519,12 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
     for num in pin_numbers {
         n = n.child(node("pin").str(num).child(node("uuid").str(&uuid(&format!("{seed}/pin/{num}")))));
     }
-    (n.child(instances(ctx.name, refs.iter().copied(), unit as i64)), sym)
+    let paths = refs.iter().map(|(path, name)| {
+        let off = ctx.plan.not_fitted.contains(*name);
+        let vars = crate::vars::symbol(&ctx.plan.variants, name, off);
+        node("path").str(path).child(node("reference").str(name)).child(node("unit").int(unit as i64)).children(vars)
+    });
+    (n.child(node("instances").child(node("project").str(ctx.name).children(paths))), sym)
 }
 
 /// A part's symbol, called what each use of its sheet calls it.
