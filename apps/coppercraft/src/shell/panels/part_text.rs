@@ -54,7 +54,7 @@ impl Shown {
         let row = |section, label: &str, prop: &str, ed, now| Field { section, label: label.into(), prop: prop.into(), ed, now, choices: vec![] };
         let mut all = vec![
             row("General", "Size", "size", Ed::Len, len_text(self.drawn.size, mm)),
-            row("General", "Font", "", Ed::Font("Default"), json!(self.style.font).to_string()),
+            row("General", "Font", "", Ed::Font("Default"), json!(self.style.font.clone().unwrap_or_else(|| self.font.clone())).to_string()),
         ];
         if alone {
             all.extend([row("Location", "X", "x", Ed::Len, len_text(self.drawn.at.x, mm)), row("Location", "Y", "y", Ed::Len, len_text(self.drawn.at.y, mm))]);

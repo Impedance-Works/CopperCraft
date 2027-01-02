@@ -364,8 +364,7 @@ impl W {
                 _ if name.eq_ignore_ascii_case(drawn) || name.eq_ignore_ascii_case("Comment") => COMMENT_TEXT,
                 _ => return None,
             };
-            let font = part_text::get(c, key).font;
-            (!font.is_default()).then_some(font)
+            part_text::get(c, key).font
         };
         let place = |w: &mut W, r: R, name: &str| -> R {
             let chosen = chosen_face(name);

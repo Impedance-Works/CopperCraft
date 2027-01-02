@@ -167,7 +167,10 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
             let rotation = one.rotation.or(a.rotation);
             let c = component(s, &t);
             let mut style = part_text::get(c, t.names().0);
-            style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
+            let font = super::board::font_arg(&style.font.clone().unwrap_or_default(), a.font.as_deref(), a.bold, a.italic)?;
+            if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
+                style.font = Some(font);
+            }
             if a.locked != Some(false) && (at.is_some() || rotation.is_some() || a.autoposition.is_some()) {
                 refuse_locked(&style, &one.designator, t.comment)?;
             }
