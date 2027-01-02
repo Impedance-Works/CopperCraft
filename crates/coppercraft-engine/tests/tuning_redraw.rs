@@ -3,7 +3,7 @@
 
 use super::tuning_patterns::{MM, board, faults, joined, line, pad, session};
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{Arc, pt};
+use coppercraft_model::geom::{Arc, Point, pt};
 use coppercraft_model::pcb;
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningCorners, TuningSettings};
 use coppercraft_model::{Id, Origin};
