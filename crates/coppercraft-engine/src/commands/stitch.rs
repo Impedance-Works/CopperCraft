@@ -12,6 +12,8 @@ use coppercraft_route::{Anchor, TeardropOptions, ViaSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_TEARDROPS, &PCB_VIA_STITCH, &PCB_VIA_SHIELD, &PCB_VIA_STITCH_REMOVE]
@@ -37,13 +39,43 @@ fn repour_changed(b: &mut pcb::Board) -> Result<Vec<Id>> {
     coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours this changes: {e}")))
 }
 
+fn cancelled() -> Error {
+    Error::Refused("cancelled, nothing was changed".into())
+}
+
 /// Stop for Cancel, or go on with the step shown.
 fn going(step: &str, done: usize, total: usize) -> Result<()> {
     if coppercraft_model::progress::report(step, done, total) {
         Ok(())
     } else {
-        Err(Error::Refused("cancelled, nothing was changed".into()))
+        Err(cancelled())
     }
+}
+
+/// [`watching`] work that can fail: cancelled, whatever it made of that.
+fn stoppable<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let (out, stopped) = watching(work);
+    if stopped { Err(cancelled()) } else { out }
+}
+
+/// Run `work` with its reports going to the one that is listening, keeping Cancel once said so a
+/// step inside work that cannot stop still ends here. Returns whether it was cancelled.
+fn watching<T>(work: impl FnOnce() -> T) -> (T, bool) {
+    let Some(to) = coppercraft_model::progress::sink() else { return (work(), false) };
+    let stopped = Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    let through: coppercraft_model::progress::Sink = Arc::new(move |step, done, total| {
+        if flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        let go = to(step, done, total);
+        if !go {
+            flag.store(true, Ordering::Relaxed);
+        }
+        go
+    });
+    let out = coppercraft_model::progress::watch(through, work);
+    (out, stopped.load(Ordering::Relaxed))
 }
 
 fn all_teardrops(b: &pcb::Board, ids: &HashSet<Id>) -> bool {
@@ -141,7 +173,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
         b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
     }
     let mut kept = ids;
-    let (dropped, pours) = settle(b, &mut kept, refill)?;
+    let (dropped, pours) = stoppable(|| settle(b, &mut kept, refill))?;
     if kept.is_empty() {
         let name = b.net_name(n).unwrap_or("?").to_string();
         return Err(Error::Refused(format!("no {what} via of {name} fits: every spot is too close to other copper, a keepout or the board edge, or outside {name}'s pour (try a smaller via or grid, or a bigger pour)")));
@@ -192,19 +224,20 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             Some(ns) => Some(ns.iter().map(|n| net(b, n)).collect::<Result<Vec<_>>>()?),
         };
         // Teardrops in scope go first: removing them, or making them afresh.
-        let spots: HashSet<Id> = only.clone().unwrap_or_default();
         let before = b.items.len();
-        let old: Vec<Id> = b.items.iter().filter(|i| is_teardrop(i) && nets.as_ref().is_none_or(|ns| i.net.is_some_and(|n| ns.contains(&n)))).filter(|i| only.is_none() || near_selected(b, i, &spots)).map(|i| i.id).collect();
+        let old: Vec<Id> = coppercraft_route::teardrops_in_scope(b, &objects, nets.as_deref(), only.as_ref(), !add);
         b.items.retain(|i| !old.contains(&i.id));
         let removed = before - b.items.len();
         if !add {
-            let pours = repour(b, refill)?;
+            let pours = stoppable(|| repour(b, refill))?;
             unselect(s, a.board, &old);
             return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
         let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
-        going("Placing teardrops", 0, 0)?;
-        let made = coppercraft_route::teardrops(b, &o);
+        let (made, stopped) = watching(|| coppercraft_route::teardrops(b, &o));
+        if stopped || made.cancelled {
+            return Err(cancelled());
+        }
         going("Checking teardrops", 0, 0)?;
         let ids: Vec<Id> = made.drops.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
@@ -212,22 +245,10 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } }.into());
         }
         let mut kept = ids;
-        let (dropped, pours) = settle(b, &mut kept, refill)?;
+        let (dropped, pours) = stoppable(|| settle(b, &mut kept, refill))?;
         unselect(s, a.board, &old);
         Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
-
-/// Whether a teardrop sits on a selected via, track end or component pad.
-fn near_selected(b: &pcb::Board, t: &pcb::Item, sel: &HashSet<Id>) -> bool {
-    let pcb::Kind::Region { polygon, .. } = &t.kind else { return false };
-    let hit = |p: coppercraft_model::geom::Point| polygon.contains(p);
-    b.items.iter().filter(|i| sel.contains(&i.id)).any(|i| match &i.kind {
-        pcb::Kind::Via(v) => hit(v.at),
-        pcb::Kind::Track { a, b, .. } => hit(*a) || hit(*b),
-        pcb::Kind::Pad(p) => hit(p.at),
-        _ => false,
-    }) || b.components.iter().filter(|c| sel.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if hit(c.placement.apply(p.at)))))
-}
 
 cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pours with stitching vias on a `grid`, tying its copper on every layer together (usually GND). A via goes only where it sits wholly inside the net's pour and clears other copper, keepouts and the board edge; `area` ([[x1, y1], [x2, y2]]) or `pour` (an id) limits where. Via size defaults to the net's RoutingVias rule. Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
     example: json!({"board": 0, "net": "GND", "grid": "2.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),

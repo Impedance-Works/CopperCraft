@@ -371,7 +371,7 @@ fn foot(ui: &mut Ui, a: &mut State, context: &str, act: &mut Option<Act>) {
         // Nothing can be sent while a question waits, so it gets this row's height.
         if a.held.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                dim_chip(ui, context, "With each message the agent is told what you have open and selected, and gets the rules for that editor");
+                kit::workspace_chip(ui, context).on_hover_text("With each message the agent is told what you have open and selected, and gets the rules for that editor");
                 for (i, f) in a.files.iter().enumerate() {
                     let name = f.file_name().unwrap_or_default().to_string_lossy();
                     if ui.small_button(format!("{name}  x")).on_hover_text("Remove this file").clicked() {
@@ -419,8 +419,4 @@ fn about(s: Setting) -> &'static str {
         Setting::Ask => "Reading and checking run freely. The agent asks before each change.",
         Setting::Allow => "The agent changes the open design without asking; you can undo it. It still asks before it works with files or the network.",
     }
-}
-
-fn dim_chip(ui: &mut Ui, text: &str, tip: &str) {
-    kit::workspace_chip(ui, text).on_hover_text(tip);
 }

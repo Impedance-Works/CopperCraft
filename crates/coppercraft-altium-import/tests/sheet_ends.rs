@@ -150,7 +150,7 @@ fn put(s: &mut Sheet, kind: Kind) {
 }
 
 fn part(k: usize, at: Point, (rotation, mirror): (f64, bool)) -> Component {
-    let pin = |n: i64| Pin { number: n.to_string(), name: format!("P{n}"), at: pt(n * 1_100_000, n * MM), length: 2_500_000 + n * 100_000, angle: n as f64 * 90.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+    let pin = |n: i64| Pin { number: n.to_string(), name: format!("P{n}"), at: pt(n * 1_100_000, n * MM), length: 2_500_000 + n * 100_000, angle: n as f64 * 90.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator: format!("U{}", k + 1), part: 1, part_count: 1, placement: Placement { at, rotation, mirror }, symbol: Default::default(), lib_ref: "Chip".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.symbol.pins = (0..4).map(pin).collect();
     c
@@ -187,10 +187,8 @@ fn drawn() -> Project {
     p
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-sheet-ends-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// Everything that connects, or carries a connection, moved by `d`.
@@ -233,7 +231,8 @@ fn altium(dir: &Path) -> (Project, PathBuf) {
 
 #[test]
 fn ends_moved_over_the_originals_stay_on_their_wires() {
-    let dir = folder("move");
+    let tmp = folder("move");
+    let dir = tmp.path().to_path_buf();
     let (was, src) = altium(&dir.join("in"));
     check(&SchDoc::read(&dir.join("in/Top.SchDoc")).unwrap(), "before");
     for (k, d) in [pt(MM, 0), pt(-3 * MM, 7 * MM), pt(100_000, -300_000), pt(1, 2), pt(2_540_000, -1_270_000)].into_iter().enumerate() {
@@ -244,14 +243,14 @@ fn ends_moved_over_the_originals_stay_on_their_wires() {
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         check(&SchDoc::read(&to.join("Top.SchDoc")).unwrap(), &format!("moved by {d:?}"));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Things that meet with no corner of a wire where they do: a pin on another part's pin, on a port,
 /// and on the side of a level and of an upright wire. Moved together, they still meet.
 #[test]
 fn ends_that_meet_without_a_corner_still_meet_when_moved() {
-    let dir = folder("meet");
+    let tmp = folder("meet");
+    let dir = tmp.path().to_path_buf();
     let mut p = Project::new("mm");
     let mut s = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(420 * MM, 297 * MM), ..Default::default() };
     for k in 0..24 {
@@ -290,7 +289,6 @@ fn ends_that_meet_without_a_corner_still_meet_when_moved() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Each wire that began on one of `from` begins on its fellow in `to`.
@@ -305,7 +303,8 @@ fn rewire(s: &mut Sheet, from: &[Point], to: &[Point]) {
 
 #[test]
 fn parts_turned_mirrored_and_added_end_where_their_wires_are() {
-    let dir = folder("turn");
+    let tmp = folder("turn");
+    let dir = tmp.path().to_path_buf();
     let (was, src) = altium(&dir.join("in"));
     for (k, turn) in TURNS.into_iter().enumerate() {
         let mut p = was.clone();
@@ -349,7 +348,6 @@ fn parts_turned_mirrored_and_added_end_where_their_wires_are() {
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         check(&SchDoc::read(&to.join("Top.SchDoc")).unwrap(), &format!("turned {turn:?}"));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The projects of the corpus: in its folder, and in those directly in it, as public designs have
@@ -379,7 +377,8 @@ fn real_sheets_keep_every_end_on_its_step() {
         let (files, _) = render_new(&was).unwrap();
         let mut moved = was.clone();
         moved.sheets.iter_mut().for_each(|s| move_all(s, pt(MM, 3 * MM)));
-        let to = folder(&format!("corpus{n}"));
+        let tmp = folder(&format!("corpus{n}"));
+        let to = tmp.path().to_path_buf();
         let written = export(&moved, &f, &to).unwrap().files;
         let (mut all, mut on, mut on_moved, mut off, mut off_lines, mut lost) = (0, 0, 0, 0, 0, (0, 0));
         for (k, s) in was.sheets.iter().enumerate() {
@@ -410,7 +409,6 @@ fn real_sheets_keep_every_end_on_its_step() {
             on += count(&bare).1;
             on_moved += count(&moved).1;
         }
-        std::fs::remove_dir_all(to).unwrap();
         println!("ends: {all}, on a corner in the original {on}, moved {on_moved}; new and off their step: {off} ends, {off_lines} corners");
         found.push(((off, off_lines), lost, on_moved == on));
     }

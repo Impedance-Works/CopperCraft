@@ -247,7 +247,7 @@ impl Sx<'_> {
             if !hidden(p) && name != "Footprint" {
                 let s = style(p);
                 let at = place.unapply(self.point(p2(p, "at")));
-                shown.push(ParamText { name: called.into(), at, size: text_size(s.height), angle: p.find("at").map_or(0.0, |a| num(a, 2)), justify: justify(&s), show_name: yes(p, "show_name") });
+                shown.push(ParamText { name: called.into(), at, size: text_size(s.height), angle: p.find("at").map_or(0.0, |a| num(a, 2)), justify: justify(&s), show_name: yes(p, "show_name"), font: None });
             }
             if !matches!(name, "Reference" | "Footprint" | "Description") {
                 params.push(Param { name: name.into(), value });
@@ -320,7 +320,7 @@ impl Sx<'_> {
             attrs: PartAttrs { kind, locked: said("locked", "yes"), ..Default::default() },
         };
         let id = self.push(n, Kind::Component(component), Style::default());
-        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), drawing });
+        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), out: ["in_bom", "in_pos_files", "on_board"].map(|word| said(word, "no")), drawing });
         self.field_vars.clear();
     }
 

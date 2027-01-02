@@ -2,7 +2,7 @@
 //! [`coppercraft_model::stroke_font`].
 
 use coppercraft_geom::{Coord, Point, pt};
-pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
+pub use coppercraft_model::stroke_font::{strokes, strokes_sized, strokes_spaced};
 
 /// The lines of `t` and the point in its own frame each starts from, before its angle: when it
 /// has a box whose width its words run past, the lines Altium wraps them to, a guessed line apart
@@ -14,8 +14,8 @@ pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     use coppercraft_model::pcb::TextFont;
     let Some(b) = t.text_box.filter(|b| b.width > 0) else { return vec![(t.text.clone(), Point::ZERO)] };
     let measure = |s: &str| match &t.font {
-        TextFont::TrueType { family, bold, italic } => crate::ttf::advance_styled(s, family, *bold, *italic, t.height),
-        font => coppercraft_model::stroke_font::width_spaced(s, t.height, font.altium_spacing()),
+        TextFont::TrueType { family, bold, italic } => crate::ttf::advance_sized(s, family, *bold, *italic, t.wide()),
+        font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
     };
     let lines = coppercraft_model::sch::wrap_by(t.text.trim(), b.width * 11 / 10, measure);
     if lines.len() <= 1 {
@@ -55,7 +55,7 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
     }
     let segs: Vec<(Point, Point)> = text_lines(t)
         .into_iter()
-        .flat_map(|(line, off)| strokes_spaced(&line, t.height, t.mirror, t.font.altium_spacing()).into_iter().map(move |(a, b)| (a + off, b + off)))
+        .flat_map(|(line, off)| strokes_sized(&line, t.height, t.wide(), t.mirror, t.font.altium_spacing()).into_iter().map(move |(a, b)| (a + off, b + off)))
         .collect();
     let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
     let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
@@ -71,7 +71,7 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
     let polys: Vec<coppercraft_geom::Polygon> = text_lines(t)
         .into_iter()
         .flat_map(|(line, off)| {
-            crate::ttf::outlines(&line, family, *bold, *italic, t.height, t.mirror).into_iter().map(move |p| coppercraft_geom::Polygon {
+            crate::ttf::outlines_sized(&line, family, *bold, *italic, t.height, t.wide(), t.mirror).into_iter().map(move |p| coppercraft_geom::Polygon {
                 outline: p.outline.iter().map(|&q| q + off).collect(),
                 holes: p.holes.iter().map(|h| h.iter().map(|&q| q + off).collect()).collect(),
             })
@@ -106,7 +106,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextFont};
         let text = "R1.1 +3V3 USB_DD";
         let plotted = |font| {
-            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
             let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
             assert_eq!(r.min.x, 2_000_000);
             r.max.x - r.min.x
@@ -123,7 +123,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
         let height = 1_000_000;
         let word = "SHUTTER SYNC MODULE";
-        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 3_000_000), text: word.into(), height, stroke: 150_000, angle: 0.0, mirror: false, font: TextFont::StrokeAltium, text_box: None };
+        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 3_000_000), text: word.into(), height, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: TextFont::StrokeAltium, text_box: None };
         let plain = board_text(&t);
         let r_plain: Rect = plain.iter().flat_map(|(a, b)| [*a, *b]).collect();
         let wide = coppercraft_model::stroke_font::width_spaced(word, height, true) * 11 / 10;
@@ -165,6 +165,7 @@ mod tests {
             at: pt(0, 0),
             text: words.into(),
             height,
+            width: None,
             stroke: 150_000,
             angle: 0.0,
             mirror: false,
@@ -177,10 +178,59 @@ mod tests {
     }
 
     #[test]
+    fn a_boxed_text_set_wider_wraps_by_the_width_of_its_letters() {
+        use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
+        let height = 1_000_000;
+        let words = "AA AA";
+        let fonts = [
+            (TextFont::StrokeAltium, coppercraft_model::stroke_font::width_spaced(words, height, true) as f64),
+            (TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }, crate::ttf::advance_styled(words, "Liberation Sans", false, false, height) as f64),
+        ];
+        for (font, normal) in fonts {
+            let wide = 2 * height;
+            let box_width = (normal * 1.5) as i64;
+            let t = Text {
+                layer: Layer::TopOverlay,
+                at: pt(0, 0),
+                text: words.into(),
+                height,
+                width: Some(wide),
+                stroke: 150_000,
+                angle: 0.0,
+                mirror: false,
+                font,
+                text_box: Some(TextBox { width: box_width, height: 5_000_000, justify: 3 }),
+            };
+            let narrow = Text { width: None, ..t.clone() };
+            assert_eq!(text_lines(&narrow).len(), 1, "as typed, the words fit the box");
+            assert_eq!(text_lines(&t).len(), 2, "twice as wide, they wrap");
+            let one: coppercraft_geom::Rect = board_text(&narrow).iter().flat_map(|(a, b)| [*a, *b]).collect();
+            let two: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
+            assert!(two.width() < one.width() && two.height() > one.height(), "{two:?} vs {one:?}");
+        }
+    }
+
+    #[test]
+    fn text_set_wider_or_narrower_plots_that_wide() {
+        use coppercraft_model::pcb::{Layer, Text, TextFont};
+        let width = |glyph, font| {
+            let t = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "HELLO".into(), height: 1_000_000, width: glyph, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
+            r.max.x - r.min.x
+        };
+        let tt = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
+        for font in [TextFont::Stroke, tt] {
+            let (normal, wide, narrow) = (width(None, font.clone()), width(Some(2_000_000), font.clone()), width(Some(500_000), font.clone()));
+            assert_eq!(width(Some(1_000_000), font.clone()), normal);
+            assert!(wide > normal * 3 / 2 && narrow < normal * 3 / 4, "{font:?}: {normal} {wide} {narrow}");
+        }
+    }
+
+    #[test]
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use coppercraft_geom::Placement;
         use coppercraft_model::pcb::{Layer, Text};
-        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
+        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
         let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
         // Mirrored text runs left from `at`, and its first glyph (A) is at the right.
         assert!(r.max.x <= 10_000_000 && r.min.x < 9_000_000, "{r:?}");

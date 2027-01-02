@@ -178,8 +178,12 @@ mod tests {
     #[test]
     fn a_corner_pulled_past_its_neighbour_does_not_fold_back() {
         // The neighbour is 400 long and the via goes 900 its way.
-        for (a, b) in dragged(&[&[[2000, 400], [2000, 0], [5000, 0]]], (0, 900)) {
+        let t = dragged(&[&[[2000, 400], [2000, 0], [5000, 0]]], (0, 900));
+        assert_eq!(t.len(), 3, "{t:?}");
+        for &(a, b) in &t {
             assert!(octilinear(b - a) && a != b, "{a:?} {b:?}");
         }
+        let via = pt(5000, 900);
+        assert!(t.iter().any(|&(a, b)| a == via || b == via), "{t:?}");
     }
 }

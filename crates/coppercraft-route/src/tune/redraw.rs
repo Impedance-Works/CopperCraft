@@ -28,6 +28,12 @@ pub struct Redraw {
     pub side: Option<i8>,
     /// Refuse what does not reach the target, even when it is no worse than what is there.
     pub reach: bool,
+    /// Keep the side the bumps are on, and in turn on both only if they are now, and take what
+    /// fits, even short of the target: for a change of height along a run that stays.
+    pub hold: bool,
+    /// The net length to end at whatever the target and `clip` say, with the bumps' size as it
+    /// is: for sliding a pattern that fills its run, which would otherwise take all it finds.
+    pub length: Option<Coord>,
 }
 
 /// A pattern drawn again.
@@ -85,6 +91,8 @@ pub(super) struct Plan<'a> {
     pub low: f64,
     /// The sides to try, the one the bumps are on first.
     pub sides: Vec<f64>,
+    /// The old bumps go to both sides.
+    pub alternates: bool,
     /// Bumps on the other pieces of the run.
     pub planned: Vec<Planned>,
     /// Where the first leg of a bump had something in the way, and on which side.
@@ -258,12 +266,13 @@ fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, host
         let old = bumps.iter().map(|p| (p.0, p.0)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         let w = tracks[0].s.width as f64;
         let grows = single || n == 0 && free.0 < run.0 - w || n + 1 == count && free.1 > run.1 + w;
-        let sides = want.side.map_or(vec![now, -now], |s| vec![f64::from(s)]);
+        let sides = want.side.map_or(if want.hold { vec![now] } else { vec![now, -now] }, |s| vec![f64::from(s)]);
+        let alternates = want.hold && [now, -now].iter().all(|side| bumps.iter().any(|p| p.1 * side > SAME));
         let pattern = Pattern::new(&TuneOptions::default(), tracks[0].s.width as f64, 2.0 * tracks[0].off.abs());
         // Lower than half as high as asked is not worth a bump, but in an imported pattern: those
         // have low ones where there is little room.
         let low = if t.origin.is_some() { pattern.least } else { f64::MAX };
-        out.push(Plan { flat, ix, frame, pattern, middle: -tracks[0].off, tracks, run, free, grows, old, low, sides, planned: vec![], trouble: RefCell::default() });
+        out.push(Plan { flat, ix, frame, pattern, middle: -tracks[0].off, tracks, run, free, grows, old, low, sides, alternates, planned: vec![], trouble: RefCell::default() });
     }
     if out.is_empty() {
         return Err(format!("the two tracks of tuning pattern {id} do not run side by side, so it cannot be drawn again: turn it into tracks (pcb.tuning.convert), or delete it (pcb.tuning.delete) and tune the pair"));
@@ -309,15 +318,22 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     let hosts = straighten(&mut flat, id)?;
     let ix = Index::new(&flat);
     let (mut plans, mut ends) = plans(board, (&flat, &ix), t, &hosts, (want, meets))?;
+    let least = plans[0].pattern.least;
+    if want.hold && (set.amplitude as f64) < least {
+        return Err(format!("a bump on a track this wide cannot be lower than {}", mm(least)));
+    }
     let first = &plans[0].tracks[0].s;
-    let sizes = sizes_of(set, first.width, gap(&flat, &ix, plans[0].tracks[0].net, first.layer));
+    let sizes = match want.length {
+        Some(_) => vec![(set.amplitude, set.space)],
+        None => sizes_of(set, first.width, gap(&flat, &ix, plans[0].tracks[0].net, first.layer)),
+    };
     let auto = sizes.len() > 1;
     let nets: Vec<NetId> = plans[0].tracks.iter().map(|t| t.net).collect();
     let before: Vec<Coord> = nets.iter().map(|n| net_length(board, *n)).collect();
     let longest = nets.iter().map(|n| net_length(&flat, *n)).max().unwrap_or(0);
     let most = before.iter().copied().max().unwrap_or(0);
     let near = near_enough(set);
-    let target = set.target.filter(|_| set.clip);
+    let target = want.length.or(set.target.filter(|_| set.clip));
     // An imported pattern that is not on its target stays as long as it is until its target or
     // size is changed, and one that was short of it before may be so after.
     let came = t.origin.is_some() && set.clip == t.settings.clip && set.target == t.settings.target && !want.reach;
@@ -338,7 +354,7 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     };
     // An imported pattern can have tighter corners than ours.
     let tight = if t.origin.is_some() { radius(board, t) } else { f64::MAX };
-    let ask = Ask { ways: ways(set), both: !set.single_side && set.style != TuningStyle::Trombone, grow: want.run.is_none() && set.clip, uneven: false, all: false };
+    let ask = Ask { ways: ways(set), both: !set.single_side && set.style != TuningStyle::Trombone && (!want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern { least: new.least.min(tight), ..new }).collect();
@@ -346,14 +362,14 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     });
     let sized: Vec<(Coord, Vec<Pattern>)> = sized.collect();
     // No use looking for the last bit of room when it is refused all the same.
-    let refuse = keeps || !was_short && set.clip;
+    let refuse = !want.hold && (keeps || !was_short && set.clip);
     let best = best_size(&mut plans, &sized, ask, (need, near as f64, refuse));
     let run = plans.iter().map(|p| p.run.1 - p.run.0).fold(0.0, f64::max);
     let (best, gain, space) = best.ok_or_else(|| format!("no room for a bump on this run: legs {} apart need as much straight track clear of other copper, and it has {} ({}move `from` and `to` further apart, or move what is beside it)", mm(sized.iter().map(|s| s.1[0].u).fold(f64::MAX, f64::min)), mm(run), if auto { "" } else { "lower the space or amplitude, " }))?;
     // An imported pattern can be short of its target; a change must not leave it further off.
     let after = longest + gain.round() as Coord;
     let missing = |now: Coord| aim.map_or(0, |t| (t - now).max(0));
-    let refused = |now: Coord| missing(now) > near && (keeps || set.clip && !was_short && (auto || want.reach || set.target != t.settings.target || now < most - NEAR));
+    let refused = |now: Coord| !want.hold && missing(now) > near && (keeps || set.clip && !was_short && (auto || want.reach || set.target != t.settings.target || now < most - NEAR));
     let short = missing(after);
     if refused(after) && keeps {
         return Err(format!("drawn like this the bumps have room to bring the net to {}, {} short of the {} it is now (raise `amplitude`, lower `space`, set `single_side` false, or give the length you want as `target`)", mm(after as f64), mm(short as f64), mm((after + short) as f64)));

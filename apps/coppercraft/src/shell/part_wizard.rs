@@ -234,7 +234,7 @@ impl Wizard {
                 self.vals.insert("size".into(), sz);
             }
             if let Some((w, l)) = g.body {
-                let keys: &[(&str, f64)] = if g.kind == "dfn" { &[("body_w", w), ("body_l", l)] } else { &[("body", w)] };
+                let keys: &[(&str, f64)] = if coppercraft_parts::ipc::fields(g.kind).contains(&"body") { &[("body", w)] } else { &[("body_w", w), ("body_l", l)] };
                 for (k, v) in keys {
                     if self.vals.contains_key(*k) {
                         self.vals.insert((*k).into(), v.to_string());
@@ -251,6 +251,14 @@ impl Wizard {
         let mut w = Wizard { open: true, ..Default::default() };
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         (w.mpn, w.manufacturer, w.description, w.value, w.datasheet) = (s("mpn"), s("manufacturer"), s("description"), s("value"), s("datasheet"));
+        (w.library, w.file) = (s("library"), s("file"));
+        if let Some(params) = v.get("params").and_then(Value::as_array) {
+            for p in params {
+                if let (Some(n), Some(val)) = (p.get("name").and_then(Value::as_str), p.get("value").and_then(Value::as_str)) {
+                    w.params += &format!("{} = {}\n", n.trim(), val.trim());
+                }
+            }
+        }
         if !s("prefix").is_empty() {
             w.prefix = s("prefix");
         }
@@ -333,7 +341,7 @@ impl Wizard {
         fp.insert("generator".into(), json!(self.generator_name()));
         for (k, _, _) in gen_fields(self.generator_name()) {
             let t = self.vals.get(*k).map(|s| s.trim()).unwrap_or("");
-            if t.is_empty() || k.starts_with("ep_") || *k == "lead_span" && t.is_empty() {
+            if t.is_empty() || k.starts_with("ep_") {
                 continue;
             }
             fp.insert((*k).into(), t.parse::<f64>().map(|n| json!(n)).unwrap_or_else(|_| json!(t)));
@@ -518,3 +526,5 @@ impl Shell {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wizard_tests;

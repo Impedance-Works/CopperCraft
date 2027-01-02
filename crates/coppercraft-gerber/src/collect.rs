@@ -97,6 +97,7 @@ enum Target {
 struct Ctx<'a> {
     copper: Copper,
     flip: Flip,
+    profile_width: Coord,
     /// The mask and paste growth of the pad or via being collected: its own, else its rule's, else the
     /// options'.
     mask_exp: Coord,
@@ -290,6 +291,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     let mut cx = Ctx {
         copper,
         flip: board.flip(),
+        profile_width: opts.profile_width,
         mask_exp: opts.mask_expansion,
         paste_exp: opts.paste_expansion,
         tented: Sides::default(),
@@ -455,7 +457,7 @@ impl Ctx<'_> {
             Kind::Pad(p) => self.pad(p, xf),
             Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } => {
                 let o = xf.ring(&polygon.outline);
-                self.out.edge.extend((0..o.len()).map(|i| Prim::Draw(o[i], o[(i + 1) % o.len()], coppercraft_geom::mm(0.1))));
+                self.out.edge.extend((0..o.len()).map(|i| Prim::Draw(o[i], o[(i + 1) % o.len()], self.profile_width)));
             }
             Kind::Region { kind: RegionKind::Cutout | RegionKind::KeepOut, .. } => {}
             Kind::Track { .. } | Kind::Arc { .. } | Kind::Fill { .. } | Kind::Region { .. } => {
@@ -561,5 +563,23 @@ impl Ctx<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_geom::mm;
+    use coppercraft_model::Id;
+
+    #[test]
+    fn a_board_cutout_uses_the_profile_line_width() {
+        let ring = vec![pt(0, 0), pt(mm(2.0), 0), pt(mm(2.0), mm(2.0)), pt(0, mm(2.0))];
+        let cutout = Item { id: Id(1), origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(ring), kind: RegionKind::BoardCutout } };
+        let board = Board { name: "c".into(), items: vec![cutout.into()], ..Default::default() };
+        let width = mm(0.2);
+        let c = collect(&board, &Options { profile_width: width, ..Options::default() });
+        assert!(!c.edge.is_empty(), "the cutout is plotted");
+        assert!(c.edge.iter().all(|p| matches!(p, Prim::Draw(_, _, w) if *w == width)), "{:?}", c.edge);
     }
 }

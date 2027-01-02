@@ -233,7 +233,7 @@ impl Model {
 impl Open {
     fn new(s: &Session, part: Option<String>) -> Open {
         let p = &s.project;
-        let varied = p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty());
+        let varied = p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.not_in_bom.is_empty() || !v.not_in_pos_files.is_empty() || !v.not_on_board.is_empty() || !v.overrides.is_empty());
         let variant = p.variants.iter().position(|v| v.active).unwrap_or(0);
         Open { draft: None, model: Kept::default(), params: Kept::default(), tables: Default::default(), variant, part, search: String::new(), varied, typing: None, asked: Asked::Nothing, refused: None }
     }

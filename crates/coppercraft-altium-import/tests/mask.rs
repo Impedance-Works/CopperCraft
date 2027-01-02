@@ -3,9 +3,9 @@
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Records, RuleRecord, build};
 use coppercraft_altium_import::{board_read_otherwise, import, writeback};
-use coppercraft_model::Project;
+use coppercraft_model::{Id, Project};
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Kind, Layer, Pad, Sides, Via, ViaMask};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, Pad, Rule, RuleKind, Sides, Via, ViaMask};
 use std::path::{Path, PathBuf};
 
 const NONE: Sides = Sides { top: false, bottom: false };
@@ -13,10 +13,8 @@ const TOP: Sides = Sides { top: true, bottom: false };
 const BOTTOM: Sides = Sides { top: false, bottom: true };
 const BOTH: Sides = Sides { top: true, bottom: true };
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-mask-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn two_layers() -> PcbDoc {
@@ -57,7 +55,8 @@ fn pads(p: &Project) -> Vec<Pad> {
 
 #[test]
 fn via_and_pad_tenting_is_read_and_written_back() {
-    let dir = folder("tent");
+    let tmp = folder("tent");
+    let dir = tmp.path().to_path_buf();
     let mut doc = two_layers();
     part(&mut doc, "BOTTOM");
     // Bare on both sides; covered on top; covered; bare with its own 2 mil; covered on top, in a
@@ -140,14 +139,14 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     assert!(new.vias().iter().all(|v| v.mask_from_rule() == Some(v.tented() == (false, false) && v.x() != 3_000_000)), "covered from the rules");
     assert_eq!(sorted(&fresh), sorted(&p));
     assert_eq!(pads(&fresh).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Altium flashes what it last worked out from a rule, and keeps doing so when the rule is
 /// switched off.
 #[test]
 fn a_switched_off_rule_leaves_the_expansion_altium_last_worked_out() {
-    let dir = folder("off");
+    let tmp = folder("off");
+    let dir = tmp.path().to_path_buf();
     let mut doc = two_layers();
     let rule = |kind: &str, on: &str| RuleRecord::from_pairs(&[("RULEKIND", kind), ("NAME", kind), ("ENABLED", on), ("PRIORITY", "1"), ("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", "9mil")]);
     doc.rules_mut().push(rule("SolderMaskExpansion", "FALSE"));
@@ -182,13 +181,13 @@ fn a_switched_off_rule_leaves_the_expansion_altium_last_worked_out() {
     let (src, _) = save(&doc, &dir);
     let p = import(&src).unwrap().project;
     assert_eq!((pads(&p)[0].expansion.mask, vias(&p)[0].mask.expansion), (None, None));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A rule can cover vias that have no flag of their own for it (#934).
 #[test]
 fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
-    let dir = folder("rule");
+    let tmp = folder("rule");
+    let dir = tmp.path().to_path_buf();
     let board = |sides: &[(&str, &str)]| {
         let mut doc = two_layers();
         part(&mut doc, "BOTTOM");
@@ -250,7 +249,6 @@ fn a_solder_mask_rule_covers_the_vias_that_follow_it() {
     let (src, _) = save(&board(&[("ISTENTINGTOP", "FALSE")]), &dir);
     let got = import(&src).unwrap();
     assert!(open(&got.project) == [BOTH; 3] && !said(&got.warnings) && board_read_otherwise(11, &got.project).is_none());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Every area on a paste or mask layer: its layer as its part sees it, its box in mil, its record.
@@ -268,7 +266,8 @@ fn areas(p: &Project) -> Vec<(Layer, [i64; 4], u32)> {
 /// setting, kept in a stream of its own.
 #[test]
 fn copper_left_bare_opens_the_mask_and_is_written_back() {
-    let dir = folder("bare");
+    let tmp = folder("bare");
+    let dir = tmp.path().to_path_buf();
     let mut doc = two_layers();
     part(&mut doc, "BOTTOM");
     for (kind, by) in [("SolderMaskExpansion", "2mil"), ("PasteMaskExpansion", "-1mil")] {
@@ -336,13 +335,34 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     let (_, fresh) = read(&writeback::render_new(p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, &dir);
     let boxes = |p: &Project| { let mut v: Vec<_> = areas(p).into_iter().map(|(l, b, _)| (format!("{l:?}"), b)).collect(); v.sort(); v };
     assert_eq!(boxes(&fresh), boxes(p));
-    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A region the file keeps only in ShapeBasedRegions6 opens the mask like one in Regions6.
+#[test]
+fn copper_left_bare_in_a_shape_based_region_opens_the_mask() {
+    let tmp = folder("shape-bare");
+    let dir = tmp.path().to_path_buf();
+    let mut doc = two_layers();
+    let ring = [(0, 0), (40, 0), (40, 30), (0, 30)].map(|(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None });
+    doc.shape_regions_mut().push(build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("KIND", "0")]), &ring, true));
+    let rec = PropRecord::from_pairs(&[("PRIMITIVEINDEX", "0"), ("PRIMITIVEOBJECTID", "Region"), ("TYPE", "Mask"), ("PASTEMASKEXPANSIONMODE", "None"), ("SOLDERMASKEXPANSIONMODE", "Manual"), ("SOLDERMASKEXPANSION_MANUAL", "4mil")]);
+    let mut file = doc.to_compound();
+    for (name, data) in [("Header", vec![1, 0, 0, 0]), ("Data", Records { items: vec![rec], tail: vec![] }.encode())] {
+        file.streams.push(Stream { path: format!("/ExtendedPrimitiveInformation/{name}"), data });
+    }
+    let (src, original) = save(&PcbDoc::from_compound(file), &dir);
+    let got = import(&src).unwrap();
+    let p = &got.project;
+    assert_eq!(areas(p), [(Layer::TopSolder, [-4, -4, 44, 34], 0)]);
+    assert!(!got.warnings.iter().any(|w| w.contains("not imported")), "{:?}", got.warnings);
+    assert!(render(p, &src) == original, "an untouched board changed");
 }
 
 /// A via of the file covered in an edit is one Altium covers too.
 #[test]
 fn a_via_covered_by_an_edit_has_its_own_mask() {
-    let dir = folder("cover");
+    let tmp = folder("cover");
+    let dir = tmp.path().to_path_buf();
     let mut doc = two_layers();
     let mut v = build::via();
     v.set_layers(1, 32);
@@ -360,18 +380,18 @@ fn a_via_covered_by_an_edit_has_its_own_mask() {
     let (out, _) = read(&render(&p, &src), &dir);
     let v = &out.vias()[0];
     assert_eq!((v.tented(), v.mask_from_rule(), v.mask_expansion().0), ((true, true), Some(false), 30_000));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Altium stores an empty text as a length of 2 with no bytes after it, and stops reading the
 /// texts at one that has them (#1083).
 #[test]
 fn an_empty_text_is_stored_as_altium_does() {
-    let dir = folder("empty");
+    let tmp = folder("empty");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = save(&two_layers(), &dir);
     let mut p = import(&src).unwrap().project;
     for (k, text) in ["A", "", "\u{e9}", ""].into_iter().enumerate() {
-        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = coppercraft_model::pcb::Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         p.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9_000 + k as u64), origin: None, net: None, kind: Kind::Text(text) }.into());
     }
     let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
@@ -379,14 +399,14 @@ fn an_empty_text_is_stored_as_altium_does() {
     assert_eq!(raw, [&[0, 0, 0, 0, 4, 0, 0, 0, b'A', 0, 0, 0][..], &[1, 0, 0, 0, 2, 0, 0, 0], &[2, 0, 0, 0, 4, 0, 0, 0, 0xE9, 0, 0, 0], &[3, 0, 0, 0, 2, 0, 0, 0]].concat());
     let (doc, _) = read(&bytes, &dir);
     assert_eq!(doc.texts().iter().map(|t| doc.text_string(t)).collect::<Vec<_>>(), ["A", "", "\u{e9}", ""]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A track the file says more of than a track here holds is named, so that nothing makes it one with
 /// another.
 #[test]
 fn tracks_with_settings_of_their_own_are_named() {
-    let dir = folder("own");
+    let tmp = folder("own");
+    let dir = tmp.path().to_path_buf();
     let mut doc = two_layers();
     // Plain, its own opening, none, as the rule says, locked, in a union, and on a drawing layer.
     for k in 0..7 {
@@ -412,5 +432,23 @@ fn tracks_with_settings_of_their_own_are_named() {
     let of: Vec<u32> = b.own_settings.iter().map(|o| b.items.iter().find(|i| i.id == o.id).unwrap().origin.as_ref().unwrap().index).collect();
     assert_eq!(of, [1, 3, 4, 5]);
     assert!(render(&p, &src) == original, "an untouched board changed");
-    std::fs::remove_dir_all(&dir).ok();
+}
+
+
+/// A via's mask expansion that its rule gives, written as its own so Altium covers it, follows the
+/// rule again when the new file is read.
+#[test]
+fn a_vias_mask_from_a_rule_does_not_become_manual_in_a_new_file() {
+    let tmp = folder("via-rule");
+    let dir = tmp.path().to_path_buf();
+    let mut rule = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
+    rule.set("EXPANSION", "4mil");
+    let via = Via { at: pt(0, 0), diameter: 406_400, hole: 203_200, from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { open: NONE, expansion: None, protection: None } };
+    let b = Board { name: "B".into(), file: "B.PcbDoc".into(), rules: vec![rule], items: vec![Item { id: Id(1), origin: None, net: None, kind: Kind::Via(via.clone()) }.into()], ..Default::default() };
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0 == "B.PcbDoc").unwrap().1;
+    let (doc, back) = read(&bytes, &dir);
+    assert_eq!(doc.vias()[0].mask_from_rule(), Some(false), "Altium covers it only with its own expansion");
+    assert_eq!(vias(&back)[0], via);
 }

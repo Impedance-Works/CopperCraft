@@ -39,11 +39,13 @@ pub(super) fn shows(c: &Component, designator: bool, known: &Known) -> bool {
 pub(super) fn role(it: &Item, t: &Text, c: Option<&Component>, known: &Known) -> (String, Option<bool>) {
     let words = |c: &Component, designator| if designator { c.designator.clone() } else { comment(c).unwrap_or_default().to_string() };
     let own = c.and_then(|c| {
-        let designator = match c.footprint.items.iter().position(|x| std::ptr::eq(x, it)) {
-            Some(k) => [true, false].into_iter().find(|&d| chosen(c, d, known) == Some(k))?,
-            None => t.text == ".Designator",
+        let (designator, in_fp) = match c.footprint.items.iter().position(|x| std::ptr::eq(x, it)) {
+            Some(k) => ([true, false].into_iter().find(|&d| chosen(c, d, known) == Some(k))?, true),
+            None => (t.text == ".Designator", false),
         };
-        Some((words(c, designator), Some(designator)))
+        // A footprint's own special string, such as .Designator, stays as it was typed.
+        let text = if in_fp && (t.text.starts_with('.') || t.text.starts_with("'.")) { t.text.clone() } else { words(c, designator) };
+        Some((text, Some(designator)))
     });
     own.unwrap_or_else(|| (t.text.clone(), None))
 }
@@ -53,7 +55,7 @@ pub(super) fn role(it: &Item, t: &Text, c: Option<&Component>, known: &Known) ->
 pub(super) fn hidden<'a>(c: &'a Component, known: &'a Known) -> impl Iterator<Item = Item> + 'a {
     let has_comment = comment(c).is_some();
     [(true, true, ".Designator"), (false, has_comment, ".Comment")].into_iter().filter(move |&(d, has, _)| has && !shows(c, d, known)).map(|(_, _, text)| {
-        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, width: None, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) }
     })
 }

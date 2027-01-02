@@ -403,7 +403,8 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, setup: [f64; 3], warnin
     let numbers = self::setup(root);
     let layers = was.stack != now.stack;
     let looks = !same_looks(&looks(was.fab.as_ref()), &looks(now.fab.as_ref()));
-    if !layers && !looks && setup == numbers {
+    let silk = was.silk_over_mask != now.silk_over_mask;
+    if !layers && !looks && !silk && setup == numbers {
         return Ok(text.into());
     }
     let n = rows(&now.stack).copper.len();
@@ -429,6 +430,22 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, setup: [f64; 3], warnin
             (_, Some(at)) => e.replace(at, &new),
             (Some(s), None) => e.append(s, &new),
             (None, None) => fresh = fresh.child(new),
+        }
+    }
+    if silk {
+        let setting = node("subtractmaskfromsilk").atom(if now.silk_over_mask { "no" } else { "yes" });
+        match old.and_then(|s| s.find("pcbplotparams")) {
+            Some(plot) => match plot.find("subtractmaskfromsilk") {
+                Some(at) => e.replace(at, &setting),
+                None => e.append(plot, &setting),
+            },
+            None => {
+                let plot = node("pcbplotparams").child(setting);
+                match old {
+                    Some(s) => e.append(s, &plot),
+                    None => fresh = fresh.child(plot),
+                }
+            }
         }
     }
     let list = root.find("layers");
@@ -536,7 +553,23 @@ pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
 pub(super) fn kept(old: &str, new: &str, was: &Board, now: &Board, r: &mut Report) -> Result<(), String> {
     let Some((old, new)) = super::kept::apart(old, new)? else { return Ok(()) };
     let (a, b) = (old.root(), new.root());
-    let list = |root: Ref, name: &str, skip: &[&str]| root.find(name).map(|n| without(n.to_node(), skip));
+    let silk = was.silk_over_mask != now.silk_over_mask;
+    let list = |root: Ref, name: &str, skip: &[&str]| {
+        let n = without(root.find(name)?.to_node(), skip);
+        if !silk || name != "setup" {
+            return Some(n);
+        }
+        match n {
+            Node::List(v) => Some(Node::List(v.into_iter().filter_map(|c| match c {
+                Node::List(mut p) if p.first().and_then(Node::text) == Some("pcbplotparams") => {
+                    p.retain(|x| x.head() != Some("subtractmaskfromsilk"));
+                    (p.len() > 1).then_some(Node::List(p))
+                }
+                c => Some(c),
+            }).collect())),
+            n => Some(n),
+        }
+    };
     let mut lost: Vec<String> = vec![];
     let skip = [&SETUP[..], &["stackup"]].concat();
     for (name, skip) in [("general", &["thickness"][..]), ("setup", &skip)] {

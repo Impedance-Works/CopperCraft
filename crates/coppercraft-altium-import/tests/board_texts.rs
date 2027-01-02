@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -49,11 +49,9 @@ fn project(parts: Vec<Component>, items: Vec<Item>) -> Project {
 fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Project) {
     let (files, _) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-board-texts-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    doc.write(&dir.join("B.PcbDoc")).unwrap();
-    let back = import(&dir.join("B.PcbDoc")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+    let back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     (doc, back)
 }
 
@@ -93,12 +91,8 @@ fn a_part_has_one_designator_and_keeps_its_other_texts() {
     assert_eq!(on("NAMEON"), [true, true, false, true]);
     assert_eq!(on("COMMENTON"), [false, true, false, false]);
 
-    let mut want = texts(&p.boards[0]);
-    // The designator made here comes back as the words it shows.
-    let top = format!("{:?}", Layer::TopOverlay);
-    want.remove(&("R1".into(), top.clone(), ".Designator".into())).unwrap();
-    want.insert(("R1".into(), top, "R1".into()), 1);
-    assert_eq!(texts(&back.boards[0]), want);
+    // A special string such as .Designator stays as it was typed.
+    assert_eq!(texts(&back.boards[0]), texts(&p.boards[0]));
     assert!(back.boards[0].components.iter().zip(&p.boards[0].components).all(|(a, b)| a.params.iter().any(|x| x.name == "Comment") && a.designator == b.designator));
 }
 
@@ -151,12 +145,10 @@ fn text_that_wraps_in_altium_is_said() {
     };
     let said = |name: &str, items: Vec<Item>| {
         let (files, _) = render_new(&project(vec![], items)).unwrap();
-        let dir = std::env::temp_dir().join(format!("coppercraft-wrapped-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-        std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
-        let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
-        std::fs::remove_dir_all(&dir).ok();
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+        let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
         warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
@@ -179,12 +171,10 @@ fn wrapped_text_says_what_may_differ_from_altium() {
     t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
     t.text_box = Some(TextBox { width: 20_000_000, height: 5_000_000, justify: 3 });
     let (files, _) = render_new(&project(vec![], vec![it])).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-wrapped-says-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
-    let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::Builder::new().prefix("wrapped-says").tempdir().unwrap();
+    std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+    let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
     let w: Vec<_> = warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect();
     assert_eq!(w.len(), 1);
     assert!(w[0].contains("1 text that Altium sets on several lines in a box is drawn wrapped here") && w[0].contains("the gap between lines is a guess and the box's height and how its lines line up are ignored, so the lines and where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);

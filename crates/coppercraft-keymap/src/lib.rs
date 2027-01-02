@@ -9,8 +9,6 @@ pub enum Error {
     Toml(String),
     #[error("invalid stroke {0:?}")]
     Stroke(String),
-    #[error("empty key chord")]
-    EmptyChord,
     #[error("unknown context {0:?}")]
     Context(String),
 }
@@ -253,9 +251,6 @@ impl Keymap {
             .into_iter()
             .map(|b| {
                 let keys = parse_chord(&b.keys)?;
-                if keys.is_empty() {
-                    return Err(Error::EmptyChord);
-                }
                 Ok(Binding { keys, command: b.command, context: b.context, when: b.when })
             })
             .collect::<Result<_, Error>>()?;

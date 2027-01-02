@@ -166,11 +166,14 @@ fn versions(policy: &str) -> Option<(String, String)> {
     Some((field("Installed:")?, field("Candidate:")?))
 }
 
-/// The release a package belongs to, from where the repository's list says its file is.
+/// The build a package is, from where the repository's list says its file is, after "version+" when
+/// the list says which version that is.
 fn release(show: &str) -> Option<String> {
     let file = show.lines().find_map(|l| l.strip_prefix("Filename: "))?;
     let tag = file.split_once("releases/download/")?.1.split_once('/')?.0;
-    Some(tag.trim_start_matches('v').trim_end_matches("-beta").to_string())
+    let build = tag.trim_start_matches('v').trim_end_matches("-beta");
+    let version = show.lines().find_map(|l| l.strip_prefix("Coppercraft-Version: ").or_else(|| l.strip_prefix("CopperCraft-Version: "))).map(str::trim);
+    Some(version.filter(|v| *v != build).map_or_else(|| build.to_string(), |v| format!("{v}+{build}")))
 }
 
 #[cfg(test)]
@@ -194,6 +197,8 @@ mod tests {
         assert_eq!(versions("coppercraft:\n  Installed: (none)\n  Candidate: 1.34.10\n"), None);
         assert_eq!(release("Package: coppercraft\nFilename: releases/download/v2026.12.24.3410-beta/a.deb\n").as_deref(), Some("2026.12.24.3410"));
         assert_eq!(release("Filename: releases/download/v0.1.3/a.deb\n").as_deref(), Some("0.1.3"));
+        let beta = "CopperCraft-Version: 0.3.0\nFilename: releases/download/v2026.12.31.625000-beta/a.deb\n";
+        assert_eq!(release(beta).as_deref(), Some("0.3.0+2026.12.31.625000"));
         assert_eq!(release("Filename: pool/a.deb\n"), None);
     }
 

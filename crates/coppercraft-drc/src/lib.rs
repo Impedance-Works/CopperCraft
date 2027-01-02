@@ -15,6 +15,7 @@ mod holds;
 mod holes;
 mod islands;
 mod keepout;
+pub use keepout::kept_out;
 mod length;
 mod live;
 mod material;
@@ -24,6 +25,7 @@ mod missing_layer;
 mod no_net;
 pub mod names;
 mod cut_off;
+mod plane;
 mod rats;
 mod scopes;
 mod parallel;
@@ -38,15 +40,16 @@ pub mod world;
 pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{GroupNet, LengthGroup, length_groups, pair_apart, within_pair};
+pub use hispeed::{GroupNet, LengthGroup, PairPad, length_groups, net_pads, pair_apart, pair_apart_with_pads, side_by_side, unchecked_lengths, within_pair};
 pub use mfg::text_box;
 pub use near::check_near;
-pub use length::{Delay, net_delays, net_length};
+pub use length::{Delay, net_delays, net_delays_each, net_length, net_lengths};
 pub use routing::acute_angles;
+pub use scopes::UncheckedRule;
 pub use cut_off::{CutOff, cut_off};
 pub use live::LiveRats;
 pub use holds::{joins, parted};
-pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
+pub use rats::{Rat, fab_warnings, open_nets, pad_ratsnest, ratsnest, ratsnest_in_drag, shorts};
 pub use select::query;
 pub use world::Info;
 
@@ -192,8 +195,15 @@ pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
     effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && !vias::by_template(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
 }
 
+/// How many rules a run checks: the enabled rules of kinds the checker reads, which is the length
+/// of [`evaluated_rules`]. Rules switched off, rules that check nothing and kinds DRC does not read
+/// are not counted.
+pub fn checked_rule_count(board: &Board) -> usize {
+    evaluated_rules(board).len()
+}
+
 /// The rule guides routing, but DRC reports nothing under it.
-fn silent(r: &Rule) -> bool {
+pub fn silent(r: &Rule) -> bool {
     r.get("DRCCHECK") == Some("FALSE")
 }
 
@@ -323,6 +333,9 @@ pub enum Kind {
     /// Pads or vias of the board's Altium file that the model cannot hold, so files for a fab can be
     /// wrong ([`Board::not_held`]). One for each sentence of the import.
     ImportLoss,
+    /// Two split-plane pours of different nets on one internal plane layer partly overlap, so only
+    /// one net's copper is made where they cross.
+    SplitPlaneOverlap,
 }
 
 impl Kind {
@@ -425,15 +438,27 @@ struct Ctx<'a> {
 /// batch DRC leaves that rule kind out imports this way). Only a differential pair rule stays on:
 /// it still takes its tracks from the Width rule.
 pub fn check(board: &Board) -> Vec<Violation> {
-    let mut rules = effective_rules(board);
-    for r in rules.iter_mut().filter(|r| silent(r) && r.kind() != RuleKind::DiffPairsRouting) {
-        r.set_enabled(false);
-    }
+    let rules = checked_rules(board);
     let mut out = check_rules(board, &rules);
     let at = coppercraft_model::panel::outline_box(board);
     let at = if at.is_empty() { Point::ZERO } else { at.centre() };
     out.extend(board.not_held.iter().map(|w| Violation { kind: Kind::ImportLoss, message: w.clone(), at, items: vec![] }));
     out
+}
+
+/// The rules [`check`] runs with: [`effective_rules`] with silent rules switched off, but not
+/// differential pair rules, which still take their tracks from the Width rule.
+fn checked_rules(board: &Board) -> Vec<Rule> {
+    let mut rules = effective_rules(board);
+    for r in rules.iter_mut().filter(|r| silent(r) && r.kind() != RuleKind::DiffPairsRouting) {
+        r.set_enabled(false);
+    }
+    rules
+}
+
+/// The ShortCircuit rules [`check`] applies, for judging shorts without running the other checks.
+fn short_rules(board: &Board) -> Vec<Rule> {
+    checked_rules(board).into_iter().filter(|r| r.kind() == RuleKind::ShortCircuit).collect()
 }
 
 /// One violation per pair of items, at their closest pieces (a pour is many pieces).
@@ -475,6 +500,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    cx.split_plane_overlaps(board);
     cx.report_stranded();
     step(4, "Checking for open connections");
     cx.routing(board);
@@ -753,6 +779,9 @@ impl<'a> Ctx<'a> {
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
     /// touches, itself or through other copper of the tie. A pad is no such piece.
     fn tie_nets(&self) -> HashMap<usize, HashSet<NetId>> {
+        if self.ties.is_empty() {
+            return HashMap::new();
+        }
         let mut parts: HashMap<(Id, usize), Vec<usize>> = HashMap::new();
         for (i, o) in self.objs.iter().enumerate() {
             if let Some(&tie) = self.ties.get(&o.owner) {
@@ -826,17 +855,18 @@ impl<'a> Ctx<'a> {
         Some((d, Violation { kind, message, at, items: vec![ka, kb] }))
     }
 
-    /// Clearance and shorts, from one sweep over each layer, then what is not connected.
-    fn pairs(&mut self, board: &Board) {
+    /// The clearance and short faults from one sweep over each layer, nearest first per pair.
+    /// `bare_holes` adds what bare holes open, which only the clearance check needs.
+    fn faults(&self, margin: Coord, bare_holes: bool) -> Vec<Violation> {
         let clearances = Clearances::of(self.rules);
-        // At least TOUCH, so copper of two nets that near is a short on a board without a clearance too.
-        let margin = clearances.reach().max(TOUCH as Coord);
         let tie_nets = self.tie_nets();
         let mut closest = Nearest::default();
+        let empty: HashSet<(usize, usize)> = HashSet::new();
         for layer in 0..self.copper.count() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
             idx.sort_by_key(|&i| self.objs[i].geo.bbox.min.x);
-            let opened = self.opened(&idx);
+            let opened;
+            let opened = if bare_holes { opened = self.opened(&idx); &opened } else { &empty };
             for (a, &i) in idx.iter().enumerate() {
                 let bi = self.objs[i].geo.bbox;
                 for &j in &idx[a + 1..] {
@@ -847,12 +877,19 @@ impl<'a> Ctx<'a> {
                     if bj.min.y > bi.max.y + margin || bj.max.y < bi.min.y - margin {
                         continue;
                     }
-                    let Some((d, v)) = self.pair_fault(&clearances, &tie_nets, &opened, margin, i, j) else { continue };
+                    let Some((d, v)) = self.pair_fault(&clearances, &tie_nets, opened, margin, i, j) else { continue };
                     closest.add(d, v);
                 }
             }
         }
-        self.out.extend(closest.found);
+        closest.found
+    }
+
+    /// Clearance and shorts, from one sweep over each layer, then what is not connected.
+    fn pairs(&mut self, board: &Board) {
+        // At least TOUCH, so copper of two nets that near is a short on a board without a clearance too.
+        let margin = Clearances::of(self.rules).reach().max(TOUCH as Coord);
+        self.out.extend(self.faults(margin, true));
         let mut joined = self.connected();
         self.unrouted(board, &mut joined);
         self.find_stranded(board, &mut joined);

@@ -153,6 +153,114 @@ fn the_other_files_of_the_projects_folder_are_in_the_tree() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+struct Assets {
+    s: Shell,
+    dir: PathBuf,
+    model_labels: Vec<String>,
+    model_files: Vec<String>,
+    picture_label: String,
+    picture_file: String,
+    unused_model: String,
+    unused_picture: String,
+}
+
+/// A saved project with models, a picture and unused files in those folders.
+fn saved_with_assets(name: &str) -> Assets {
+    let dir = temp(name);
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    let next = |s: &mut Shell| s.session.project.new_id();
+    let mut models = vec![
+        coppercraft_model::Model::new(next(&mut s), "parts/Box.STEP".into(), b"ISO-10303-21; one".to_vec()),
+        coppercraft_model::Model::new(next(&mut s), "other/Box.stp".into(), b"ISO-10303-21; two".to_vec()),
+        coppercraft_model::Model::new(next(&mut s), "Connector 2.54mm.step".into(), b"ISO-10303-21; three".to_vec()),
+        coppercraft_model::Model::new(next(&mut s), "".into(), b"ISO-10303-21; four".to_vec()),
+    ];
+    let short = models[3].sha256().chars().take(8).collect::<String>();
+    let model_files: Vec<String> = models.iter().map(|m| dir.join(coppercraft_model::file::model_path(m)).display().to_string()).collect();
+    let mut model_labels = vec!["Box".to_string(), "Box 2".into(), "Connector 2.54mm".into(), short];
+    model_labels.sort_by_key(|name| name.to_lowercase());
+    for m in models {
+        s.session.project.models.push(m);
+    }
+    let used_hash = s.session.project.add_image(b"used picture".to_vec());
+    let unused_hash = s.session.project.add_image(b"unused picture".to_vec());
+    let id = next(&mut s);
+    let image = coppercraft_model::sch::Image { a: coppercraft_model::geom::Point::ZERO, b: coppercraft_model::geom::Point::ZERO, hash: used_hash.clone(), keep_aspect: false, border: false };
+    s.session.project.sheets[0].items.push(coppercraft_model::sch::Item { id, origin: None, style: Default::default(), kind: coppercraft_model::sch::Kind::Image(image) }.into());
+    s.engine_now("project.save_as", json!({"path": dir.join("led.ccprj")})).unwrap();
+    let unused_model = format!("{}.step", "0123456789abcdef".repeat(4));
+    std::fs::write(dir.join("models").join(&unused_model), "not used").unwrap();
+    let unused_picture = format!("{unused_hash}.png");
+    std::fs::write(dir.join(coppercraft_model::file::image_path(&unused_hash)), b"not used picture").unwrap();
+    let picture_label = used_hash.chars().take(8).collect::<String>();
+    let picture_file = dir.join(coppercraft_model::file::image_path(&used_hash)).display().to_string();
+    s.pn.marks.git_changed();
+    while { frame(&ctx, &mut s, vec![]); s.pn.marks.reading_git() } {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Assets { s, dir, model_labels, model_files, picture_label, picture_file, unused_model, unused_picture }
+}
+
+#[test]
+fn project_models_and_pictures_have_named_folded_folders() {
+    let mut a = saved_with_assets("model-names");
+    let before = rows(&mut a.s);
+    assert!(before.iter().any(|r| r == "  3D Models") && before.iter().any(|r| r == "  Pictures"), "{before:?}");
+    assert!(!before.iter().any(|r| r.contains("Box") || r.contains("Connector")), "folders start folded: {before:?}");
+    let nodes = &a.s.pn.tree.nodes;
+    let models = nodes.iter().position(|n| n.label == "3D Models").unwrap();
+    let pictures = nodes.iter().position(|n| n.label == "Pictures").unwrap();
+    assert_eq!(nodes[models].note, "4");
+    assert_eq!(nodes[pictures].note, "1");
+    assert!(!nodes[models].is_open(&a.s.pn.tree.folds) && !nodes[pictures].is_open(&a.s.pn.tree.folds), "folded at the start");
+    a.s.pn.tree.reveal(["models".to_string(), "pictures".to_string()], vec![]);
+    rows(&mut a.s);
+    let nodes = &a.s.pn.tree.nodes;
+    let models = nodes.iter().position(|n| n.label == "3D Models").unwrap();
+    let pictures = nodes.iter().position(|n| n.label == "Pictures").unwrap();
+    let labels: Vec<String> = nodes[models + 1..nodes[models].end].iter().map(|n| n.label.clone()).collect();
+    assert_eq!(labels, a.model_labels);
+    let got: std::collections::HashSet<String> = nodes[models + 1..nodes[models].end].iter().map(|n| n.file.clone()).collect();
+    let want: std::collections::HashSet<String> = a.model_files.iter().cloned().collect();
+    assert_eq!(got, want, "hover shows the real path");
+    let picture_labels: Vec<String> = nodes[pictures + 1..nodes[pictures].end].iter().map(|n| n.label.clone()).collect();
+    assert_eq!(picture_labels, [a.picture_label.clone()]);
+    assert_eq!(nodes[pictures + 1].file, a.picture_file);
+    std::fs::remove_dir_all(&a.dir).ok();
+}
+
+#[test]
+fn used_models_and_pictures_leave_other_files_and_unused_ones_stay() {
+    let ctx = egui::Context::default();
+    let mut a = saved_with_assets("model-split");
+    rows(&mut a.s);
+    let nodes = &a.s.pn.tree.nodes;
+    let named = |name: &str| nodes.iter().position(|n| n.label == name).unwrap_or_else(|| panic!("no row {name}"));
+    let (models, pictures, files) = (named("3D Models"), named("Pictures"), named("Other Files"));
+    assert!(models < pictures && pictures < files, "the project's own assets come before Other Files");
+    let others: Vec<String> = nodes[files + 1..nodes[files].end].iter().map(|n| n.label.clone()).collect();
+    assert!(others.contains(&a.unused_model), "{others:?}");
+    assert!(others.contains(&a.unused_picture), "{others:?}");
+    for path in &a.model_files {
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().to_string();
+        assert!(!others.contains(&name), "a used model stays out of Other Files: {others:?}");
+    }
+    let picture = std::path::Path::new(&a.picture_file).file_name().unwrap().to_string_lossy().to_string();
+    assert!(!others.contains(&picture), "a used picture stays out of Other Files: {others:?}");
+    // The rows keep their hover path and right-click action.
+    a.s.pn.tree.reveal(["models".to_string(), "pictures".to_string()], vec![]);
+    let texts = frame(&ctx, &mut a.s, vec![]);
+    let model_file = a.model_files[0].clone();
+    dialog::take_log();
+    click(&ctx, &mut a.s, at(&texts, "Box"), egui::PointerButton::Primary);
+    assert_eq!(dialog::take_log(), [format!("would show {model_file}")]);
+    let texts = frame(&ctx, &mut a.s, vec![]);
+    let menu = click(&ctx, &mut a.s, at(&texts, "Box"), egui::PointerButton::Secondary);
+    assert!(menu.iter().any(|t| t.0 == "Show in Folder"), "{menu:?}");
+    std::fs::remove_dir_all(&a.dir).ok();
+}
+
 #[test]
 fn marks_show_the_last_check_until_the_design_changes() {
     let mut s = example("led-board");
@@ -396,9 +504,37 @@ fn a_layer_stack_row_opens_selects_and_closes_its_boards_page() {
     assert_eq!(tabs(&s), 2);
     assert!(!is_selected(&ctx, &mut s, stacks[0]), "the first stack row is no longer selected");
     assert!(is_selected(&ctx, &mut s, stacks[1]), "the second is selected");
-    s.dt_close_for_test(second);
+    s.st_close(second);
     assert_eq!(tabs(&s), 1);
     assert!(!is_selected(&ctx, &mut s, stacks[1]), "closing the page unselects its row");
+}
+
+#[test]
+fn a_picked_part_is_unmarked_by_a_document_click_or_another_tab() {
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    s.engine("part.new", json!({"id": "MY-PART", "prefix": "U"})).unwrap();
+    let sheet = s.session.project.sheets[0].name.clone();
+    let board = s.session.project.boards[0].name.clone();
+    let texts = frame(&ctx, &mut s, vec![]);
+    click(&ctx, &mut s, at(&texts, "MY-PART"), egui::PointerButton::Primary);
+    assert_eq!(s.pn.tree.selected().len(), 1, "the part is picked");
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the picked part is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, &sheet)), "the document row is not marked beside it");
+    click(&ctx, &mut s, at(&texts, &sheet), egui::PointerButton::Primary);
+    assert!(s.pn.tree.selected().is_empty(), "a document click clears the picked part");
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(is_selected(&ctx, &mut s, at(&texts, &sheet)), "the document row is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the part row is not marked");
+    click(&ctx, &mut s, at(&texts, "MY-PART"), egui::PointerButton::Primary);
+    assert_eq!(s.pn.tree.selected().len(), 1, "the part is picked again");
+    let board_tab = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page == Page::Design(0)).expect("the board tab");
+    s.show_doc(board_tab);
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(s.pn.tree.selected().is_empty(), "another tab in front clears the picked part");
+    assert!(is_selected(&ctx, &mut s, at(&texts, &board)), "only the tab's row is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the part row is not marked");
 }
 
 /// A board's arrow folds its Layer Stack row; its name still opens the board.

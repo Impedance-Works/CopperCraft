@@ -2,6 +2,7 @@
 //! the old folder than that.
 
 use super::{carry::Named, vcs};
+use crate::altium_kept;
 use crate::{Command, Error, params};
 use coppercraft_engine_core::{MovedModels, ProjectLib};
 use serde::Deserialize;
@@ -100,8 +101,8 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
 /// autosaves, outputs and the old project file (saved under the new name) are not news.
 fn left_behind(old_dir: &Path, new_dir: &Path, carried: &[PathBuf], renamed: &[&Path]) -> Vec<String> {
     let mut folders: std::collections::BTreeSet<&Path> = carried.iter().flat_map(|c| c.ancestors().skip(1)).collect();
-    // The save writes these two itself, with only what the project uses.
-    folders.extend(["", "models", "images"].map(Path::new).into_iter().filter(|f| new_dir.join(f).is_dir()));
+    // The save writes these itself, with only what the project uses.
+    folders.extend(["", "models", "images", coppercraft_altium_import::kept::DIR].map(Path::new).into_iter().filter(|f| new_dir.join(f).is_dir()));
     let mut left = vec![];
     for folder in &folders {
         for path in files_in(&old_dir.join(folder)) {
@@ -124,6 +125,23 @@ fn projects_in(dir: &Path) -> Vec<PathBuf> {
     entries.flatten().map(|e| e.path()).filter(|p| {
         p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccprj")) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
     }).collect()
+}
+
+/// Add a short line to a save's `note`, beside one it already has.
+pub(super) fn add_note(out: &mut serde_json::Value, note: &str) {
+    let old = out.get("note").and_then(serde_json::Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+    let text = match old {
+        Some(old) => format!("{old} {note}"),
+        None => note.to_string(),
+    };
+    out["note"] = json!(text);
+}
+
+/// Add the `note` of a save that first put copies of the Altium files beside the project.
+pub(super) fn tell_copies(out: &mut serde_json::Value, first: bool, file: &Path) {
+    if first && let Some(note) = altium_kept::told(file) {
+        add_note(out, &note);
+    }
 }
 
 /// The file this session's project was opened from or last saved to.
@@ -173,6 +191,9 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
     if let Some(lib) = lib {
         s.list_project_lib(&lib.path);
     }
+    // Before the `.ccprj` that lists them, so that a save which stops halfway leaves none without.
+    let project = ext_is(&dest, &["ccprj"]);
+    let lacks = if project { altium_kept::before_save(s, &dest) } else { None };
     if replaces(s, &dest) {
         s.way = None;
         let saved = file::save_replacing_with(&s.project, path, library).map_err(|e| {
@@ -182,6 +203,10 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
         s.project.left.know(&dest, &[]);
         let mut said = saved.warnings;
         said.extend(remember_originals(s, &saved.file));
+        said.extend(lacks);
+        if project {
+            altium_kept::after_save(s, &saved.file);
+        }
         return Ok((saved.file, said));
     }
     let renamed = s.make_way(&dest);
@@ -202,6 +227,10 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
     let mut said = saved.warnings;
     said.extend(renamed.into_iter().map(|(was, now)| format!("{was}, which is new here, is now called {now}: the project on disk has another {was}")));
     said.extend(remember_originals(s, &saved.file));
+    said.extend(lacks);
+    if project {
+        altium_kept::after_save(s, &saved.file);
+    }
     Ok((saved.file, said))
 }
 
@@ -209,7 +238,7 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
 /// not say it. What to say when that fails.
 fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
     let (Some(link), Some(store)) = (s.project.altium.as_ref().filter(|_| ext_is(file, &["ccprj"])), &s.altium_originals) else { return vec![] };
-    let e = link.remember(store, file).err();
+    let e = link.remember(store, file).err().map(|e| e.to_string()).or_else(|| crate::altium_exports::saved_as(&s.project, link, store, &crate::altium_exports::holder(s), file).err());
     e.map(|e| format!("where the Altium files are could not be kept in {} ({e}). Once the project is opened again, give project.find_altium that place as `source`", store.display())).into_iter().collect()
 }
 
@@ -386,6 +415,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
     let mut absent = s.sheets_not_opened();
+    let first_copies = coppercraft_model::file::destination(&s.project, &a.path).is_ok_and(|to| altium_kept::first_copies(&to));
     let (path, kept, models) = save_to(s, &a.path, lib.as_mut())?;
     let still = coppercraft_model::file::sheets_not_opened(&s.project, &path);
     absent.retain(|n| !still.contains(n));
@@ -399,10 +429,12 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
         let old_file = current(s);
         let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
-        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
+        let comments = old_file.as_deref().map(coppercraft_model::review::path_of);
+        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref(), comments.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
-    let repo = vcs::ensure_repo(&path)?;
+    let comments = super::review::saved(s, old.as_deref(), &path);
+    let (repo, driver) = vcs::ensure_repo(&path)?;
     s.path = Some(path.clone());
     if let Some(models) = models {
         copied.extend(models.made.iter().cloned());
@@ -418,15 +450,21 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let count = left.len();
     let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
         .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
+        .chain(s.tell_clashes(true))
+        .chain(comments)
         .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
+    tell_copies(&mut out, first_copies, &path);
+    if driver {
+        add_note(&mut out, super::vcs::DRIVER_NOTE);
+    }
     super::kicad_keep::after_save(s, old.as_deref(), &mut out);
     Ok((out, old, moved))
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Export Set and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Export Set and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one. `note` says when the save sets up the merge driver of a git repository that was there before or first keeps copies of the Altium files.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         let (mut out, old, moved) = save_elsewhere(s, v, false)?;
@@ -450,7 +488,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Export Set and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Export Set and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in. `note` says when the save sets up the merge driver of a git repository that was there before or first keeps copies of the Altium files.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty, on_disk) = (s.project.clone(), s.path.clone(), s.dirty, s.on_disk.clone());
@@ -545,6 +583,32 @@ mod tests {
 
     fn files(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_carries_comments_when_git_cannot_be_set_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("coppercraft-save-as-attributes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("a/one.ccprj")})).unwrap();
+        s.run("review.add", json!({"board": 0, "at": [0, 0], "text": "kept"})).unwrap();
+        let attrs = dir.join("b/.gitattributes");
+        std::fs::write(&attrs, "*.txt text\n").unwrap();
+        std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Permissions do not stop root.
+        let protected = std::fs::OpenOptions::new().write(true).open(&attrs).is_err();
+        let result = s.run("project.save_as", json!({"path": dir.join("b/two.ccprj")}));
+        std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if protected {
+            let refusal = result.unwrap_err().to_string();
+            assert!(refusal.contains("git repository"), "{refusal}");
+            assert_eq!(coppercraft_model::review::load(&dir.join("b/two.ccprj")).unwrap().entries.len(), 1);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Two projects in one folder would share sheet and board files, so a save that would make

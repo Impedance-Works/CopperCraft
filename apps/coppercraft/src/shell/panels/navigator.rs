@@ -519,7 +519,7 @@ impl Shell {
     }
 
     pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
-        let (kind, at) = match (self.pn_board(), self.pn_sheet()) {
+        let (kind, at) = match (self.board_index(), self.sheet_index()) {
             (Some(bi), _) => (DocKind::Pcb, bi),
             (_, Some(si)) => (DocKind::Schematic, si),
             _ => {
@@ -712,7 +712,7 @@ mod tests {
         assert!(first.is_ok(), "{first:?}");
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id));
         s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x - 25400 * 500, y], [x - 25400 * 900, y]]})).unwrap();
-        s.pn_net(0, id).ok();
+        assert!(s.pn_net(0, id).is_ok());
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id), "an edit looks the net up again");
     }
 

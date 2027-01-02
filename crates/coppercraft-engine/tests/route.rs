@@ -92,7 +92,7 @@ fn stop_mode_refuses_naming_the_blocker_and_changes_nothing() {
     part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
     let before = s.project.clone();
     let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "stop"})).unwrap_err().to_string();
-    assert!(err.contains("U1.1") && err.contains("shove"), "{err}");
+    assert!(err.contains("Pad U1-1") && err.contains("shove"), "{err}");
     assert_eq!(s.project, before);
 }
 
@@ -190,6 +190,31 @@ fn soic(s: &mut Session) {
     }
     let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
     s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+}
+
+/// R3 at (20, 4) with its pad on the bottom layer; returns that layer.
+fn bottom_pad(s: &mut Session) -> Layer {
+    part(s, "R3", p(20.0, 4.0), 0, 1.0, false);
+    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
+        pad.layer = bottom;
+    }
+    bottom
+}
+
+/// An SOIC-8 U1 mirrored to the bottom, its pad 7 on the other copper layer.
+fn mirrored_soic(s: &mut Session) {
+    soic(s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    c.placement.mirror = true;
+    for item in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut item.kind
+            && pad.name == "7"
+        {
+            pad.layer = Layer::Copper(1);
+        }
+    }
 }
 
 #[test]
@@ -363,7 +388,7 @@ fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
     let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
     let before = s.project.clone();
     let err = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap_err().to_string();
-    assert!(err.contains("U1.1") && err.contains("cannot be pushed"), "{err}");
+    assert!(err.contains("Pad U1-1") && err.contains("cannot be pushed"), "{err}");
     assert_eq!(s.project, before);
     // Without Push Obstacles the drag goes through as before (DRC shows the clash).
     s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm"})).unwrap();
@@ -373,12 +398,7 @@ fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
 #[test]
 fn route_to_a_bottom_pad_drops_a_via_by_itself() {
     let mut s = session();
-    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
-    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
-    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
-        pad.layer = bottom;
-    }
+    let bottom = bottom_pad(&mut s);
     let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
     assert_eq!(r["vias"], json!(1), "{r}");
     let b = &s.project.boards[0];
@@ -390,12 +410,7 @@ fn route_to_a_bottom_pad_drops_a_via_by_itself() {
 #[test]
 fn routing_again_to_a_bottom_pad_adds_no_second_via() {
     let mut s = session();
-    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
-    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
-    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
-        pad.layer = bottom;
-    }
+    bottom_pad(&mut s);
     for again in 0..3 {
         let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
         assert_eq!(r["vias"], json!(i32::from(again == 0)), "{r}");
@@ -444,16 +459,7 @@ fn fanout_goes_out_from_the_middle_of_the_pads_not_the_origin() {
 #[test]
 fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
     let mut s = session();
-    soic(&mut s);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
-    c.placement.mirror = true;
-    for item in &mut c.footprint.items {
-        if let Kind::Pad(pad) = &mut item.kind
-            && pad.name == "7"
-        {
-            pad.layer = Layer::Copper(1);
-        }
-    }
+    mirrored_soic(&mut s);
     let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
     assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
     let b = &s.project.boards[0];
@@ -477,16 +483,7 @@ fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
 #[test]
 fn a_route_from_a_pad_of_a_bottom_part_starts_on_the_side_of_the_pad() {
     let mut s = session();
-    soic(&mut s);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
-    c.placement.mirror = true;
-    for item in &mut c.footprint.items {
-        if let Kind::Pad(pad) = &mut item.kind
-            && pad.name == "7"
-        {
-            pad.layer = Layer::Copper(1);
-        }
-    }
+    mirrored_soic(&mut s);
     let b = &s.project.boards[0];
     for (pad, side) in [("U1.2", Layer::Copper(1)), ("U1.7", Layer::Copper(0))] {
         let r = InteractiveRoute::start(b, Start::Pad(pad.into()), None, Options::default()).unwrap();
@@ -552,7 +549,8 @@ fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
     }
     let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
     assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
-    assert!(r["fanned"].as_array().unwrap().contains(&json!("U1.7")), "{r}");
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    assert_eq!(r["skipped"], json!([]), "{r}");
     // With the via in the middle of a pad there is one spot: a hole beside it refuses the pad by name.
     let mut s = session();
     soic(&mut s);
@@ -561,7 +559,7 @@ fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
     assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
     let why = r["skipped"][0]["why"].as_str().unwrap();
     assert_eq!(r["skipped"][0]["pad"], "U1.2", "{r}");
-    assert!(why.contains("the hole of J1.1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
+    assert!(why.contains("the hole of Pad J1-1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
 }
 
 /// A round through-hole pad of the same net where the pad's via would go.
@@ -607,7 +605,7 @@ fn fanout_vias_of_one_command_keep_clear_of_each_other() {
 fn a_routed_via_keeps_clear_of_holes_of_its_own_net() {
     let mut s = session();
     let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["24.6mm", "10mm"], "via", ["25mm", "15mm"]]})).unwrap_err().to_string();
-    assert!(err.contains("the hole of R2.1 (A)"), "{err}");
+    assert!(err.contains("the hole of Pad R2-1 (A)"), "{err}");
     s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1", "via", ["25mm", "15mm"]]})).unwrap();
     assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
 }
@@ -622,4 +620,80 @@ fn stitching_keeps_hole_to_hole_clearance() {
     assert!(r["added"].as_u64().unwrap() > 10, "{r}");
     assert_eq!(r["dropped_by_drc"], 0, "{r}");
     assert_eq!(hole_errors(&s), Vec::<String>::new());
+}
+
+/// A script recorded before routing by mouse carried straight on gives the copper it always did:
+/// "flip" keeps the straight leg first for every later point.
+#[test]
+fn a_recorded_route_with_a_flip_gives_the_same_copper() {
+    let mut s = session();
+    s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["8mm", "12mm"], "flip", ["12mm", "15mm"], ["18mm", "13mm"], "R2.1"]})).unwrap();
+    let mut got: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter_map(|i| match i.kind {
+        Kind::Track { a, b, .. } => Some(if a.x <= b.x { (a, b) } else { (b, a) }),
+        _ => None,
+    }).collect();
+    got.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+    let corners = [(5.0, 10.0), (10.0, 15.0), (16.0, 15.0), (18.0, 13.0), (22.0, 13.0), (25.0, 10.0)];
+    let want: Vec<(Point, Point)> = corners.windows(2).map(|w| (p(w[0].0, w[0].1), p(w[1].0, w[1].1))).collect();
+    assert_eq!(got, want);
+}
+
+/// A track of net A started just beside copper of its net or of no net, and ending in empty space
+/// or on another pad of its net: it is kept, or the command says what stopped it.
+#[test]
+fn a_track_beside_copper_is_kept_or_says_why() {
+    let start = p(10.0, 10.0);
+    for net_name in [Some("A"), None] {
+        for kind in ["pad", "track", "pour"] {
+            for end in ["free", "pad"] {
+                for delta in [0.01_f64, 0.1, 0.15, 0.2, 0.3] {
+                    let mut s = session();
+                    part(&mut s, "S", start, 0, 0.01, false);
+                    let y = start.y + mm(delta);
+                    match kind {
+                        "pad" => {
+                            let mut a = json!({"board": 0, "at": [start.x, y + mm(0.2)], "size": ["0.4mm", "0.4mm"], "name": "X"});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.place.pad", a).unwrap();
+                        }
+                        "track" => {
+                            let mut a = json!({"board": 0, "layer": 0, "points": [[9_500_000, y + mm(0.125)], [10_500_000, y + mm(0.125)]], "width": "0.25mm"});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.place.line", a).unwrap();
+                        }
+                        _ => {
+                            let mut a = json!({"board": 0, "layer": "top", "points": [[9_500_000, y], [10_500_000, y], [10_500_000, y + mm(1.0)], [9_500_000, y + mm(1.0)]], "settings": {"remove_islands": false}});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.pour.add", a).unwrap();
+                        }
+                    }
+                    let target = if end == "pad" { json!("R2.1") } else { json!([p(12.0, 10.0).x, p(12.0, 10.0).y]) };
+                    let label = format!("{kind} net {net_name:?} to {end} at {delta} mm");
+                    match s.run("pcb.route.interactive", json!({"board": 0, "from": [start.x, start.y], "layer": 0, "width": "0.25mm", "to_points": [target]})) {
+                        Ok(r) => {
+                            assert_eq!(r["reached"], json!(true), "{label}: {r}");
+                            assert!(!r["ids"].as_array().unwrap().is_empty(), "{label}: no track kept: {r}");
+                            let b = &s.project.boards[0];
+                            let net_a = b.net("A").unwrap();
+                            assert!(b.items.iter().any(|i| i.net == Some(net_a) && matches!(i.kind, Kind::Track { a, b, .. } if a == start || b == start)), "{label}: track gone: {r}");
+                        }
+                        Err(e) => {
+                            let why = e.to_string();
+                            assert!(net_name.is_none(), "{label}: same-net copper left the track out: {why}");
+                            assert!(why.contains("blocked by") && why.contains("the route stops at") && why.contains(kind), "{label}: left out without saying why: {why}");
+                            let b = &s.project.boards[0];
+                            let net_a = b.net("A").unwrap();
+                            assert!(!b.items.iter().any(|i| i.net == Some(net_a) && matches!(i.kind, Kind::Track { a, b, .. } if a == start || b == start)), "{label}: refused but left a track: {why}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

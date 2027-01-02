@@ -2,7 +2,7 @@
 
 use coppercraft_model::pcb::{Board, Kind, Layer, Text, TextFont};
 use coppercraft_model::{Project, part_text::special, sch::wrap_by};
-use coppercraft_shapes::ttf::advance_styled;
+use coppercraft_shapes::ttf::advance_sized;
 use std::collections::BTreeMap;
 
 /// Whether `t`, with its values filled in, has several lines in its box: from a line break, or as its
@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 /// 2% wider do, and the next, 40% wider and more, wrap. A single word has no place to break.
 fn wraps(t: &Text) -> bool {
     let measure = |s: &str| match &t.font {
-        TextFont::TrueType { family, bold, italic } => advance_styled(s, family, *bold, *italic, t.height),
-        font => coppercraft_model::stroke_font::width_spaced(s, t.height, font.altium_spacing()),
+        TextFont::TrueType { family, bold, italic } => advance_sized(s, family, *bold, *italic, t.wide()),
+        font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
     };
     t.text_box.is_some_and(|b| b.width > 0 && wrap_by(t.text.trim(), b.width * 11 / 10, measure).len() > 1)
 }

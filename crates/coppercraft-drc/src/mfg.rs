@@ -48,7 +48,7 @@ fn boxes(shapes: &[&Shape]) -> Vec<Rect> {
 }
 
 /// The largest length `key` of any rule of `kind`, so a sweep can skip pairs further apart.
-fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
+pub(crate) fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
     of_kind(rules, kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(0).max(0)
 }
 
@@ -70,9 +70,9 @@ pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let mut r = Rect::EMPTY;
     for (line, off) in font::text_lines(t) {
         let q: Rect = match &t.font {
-            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&line, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a + off, *b + off]).collect(),
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_sized(&line, t.height, t.wide(), t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a + off, *b + off]).collect(),
             coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
-                shapes::ttf::outlines(&line, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().map(|&q| q + off)).collect()
+                shapes::ttf::outlines_sized(&line, family, *bold, *italic, t.height, t.wide(), t.mirror).iter().flat_map(|p| p.outline.iter().map(|&q| q + off)).collect()
             }
         };
         r = r.union(q);
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn silk_text_and_mask_layer_openings_count_for_silk_to_mask() {
         let mut b = Board::default();
-        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         b.components[0].footprint.items.truncate(1);
@@ -438,6 +438,35 @@ mod tests {
             b.items[0] = window.into();
             assert_eq!(kinds(&b).len(), found, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn a_boxed_text_box_wraps_and_follows_its_letter_width() {
+        use coppercraft_model::pcb::{Text, TextBox, TextFont};
+        let height = 1_000_000;
+        let words = "AA AA";
+        let normal = coppercraft_model::stroke_font::width_spaced(words, height, true);
+        let text = |width, text_box| Text {
+            layer: Layer::TopOverlay,
+            at: pt(0, 0),
+            text: words.into(),
+            height,
+            width,
+            stroke: 0,
+            angle: 0.0,
+            mirror: false,
+            font: TextFont::StrokeAltium,
+            text_box,
+        };
+        let plain = Rect::new(pt(0, 0), pt(normal, height));
+        let b = |t: &Text| super::text_box(t, Place::FREE).unwrap().into_iter().collect::<Rect>();
+        let boxed = text(None, Some(TextBox { width: normal * 6 / 10, height: 5_000_000, justify: 3 }));
+        let narrow = b(&boxed);
+        assert!(narrow.width() < plain.width() && narrow.height() > plain.height(), "{narrow:?} vs {plain:?}");
+        let wider = text(Some(2 * height), Some(TextBox { width: normal * 15 / 10, height: 5_000_000, justify: 3 }));
+        let one = b(&text(None, Some(TextBox { width: normal * 15 / 10, height: 5_000_000, justify: 3 })));
+        let two = b(&wider);
+        assert!(two.width() < one.width() && two.height() > one.height(), "{two:?} vs {one:?}");
     }
 
     #[test]

@@ -2,12 +2,24 @@
 
 use crate::sexpr::{Node, node};
 use crate::fields::{Field, field};
+use crate::save::nodes;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
-use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text, component_labels, pin_label};
+use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Style, Text, component_labels, pin_label};
 use coppercraft_model::sch_look::TEXT_H;
 use coppercraft_model::Param;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// The part `c` with the hidden power pins shown that join no net on a sheet made here, and that
+/// KiCad would join to every other of their name. A part on an `imported` sheet stays as it is.
+pub fn pins_apart(c: &Component, imported: bool) -> Cow<'_, Component> {
+    let apart = |p: &coppercraft_model::sch::Pin| p.electrical == PinType::Power && p.joins_only_elsewhere();
+    if imported || !c.symbol.pins.iter().any(apart) { return Cow::Borrowed(c) }
+    let mut c = c.clone();
+    c.symbol.pins.iter_mut().filter(|p| apart(p)).for_each(|p| p.hidden = false);
+    Cow::Owned(c)
+}
 
 pub type PtFn<'a> = &'a dyn Fn(Point) -> (f64, f64);
 
@@ -34,6 +46,8 @@ pub struct SymLib {
     pub entries: Vec<Entry>,
     by_key: HashMap<String, String>,
     names: Unique,
+    /// A symbol here has a rectangle with rounded corners, which KiCad 9 cannot read.
+    rounded: bool,
 }
 
 fn prefix_of(designator: &str) -> String {
@@ -92,12 +106,29 @@ pub(crate) fn xy_node(name: &str, p: (f64, f64)) -> Node {
 
 /// The nodes for one schematic shape. `seed` adds uuids (on a sheet; none in a library).
 pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
+    drawn_nodes(shape, pt, seed, &|width| stroke(mm(width)), &fill)
+}
+
+/// A shape of a symbol, with the line and the inside the app draws it with.
+fn symbol_nodes(shape: &Shape, style: &Style, pt: PtFn) -> Vec<Node> {
+    drawn_nodes(shape, pt, None, &|width| nodes::stroke(width, style.dash, style.color), &|_| nodes::fill(shape, style))
+}
+
+/// The first version of a symbol library that has rounded rectangles.
+const ROUNDED: i64 = 20250829;
+
+/// The radius of a rectangle's corners; 0 for a square one and for other shapes.
+fn corner(shape: &Shape) -> Coord {
+    if let Shape::RoundRect { radius, .. } = shape { radius.x.min(radius.y) } else { 0 }
+}
+
+fn drawn_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>, stroke: &dyn Fn(Coord) -> Node, fill: &dyn Fn(bool) -> Node) -> Vec<Node> {
     let uid = |n: Node| match seed {
         Some(s) => n.child(node("uuid").str(&uuid(&format!("{s}/shape")))),
         None => n,
     };
     let poly = |points: Vec<(f64, f64)>, w: i64, filled: bool| {
-        uid(node("polyline").child(pts(&points)).child(stroke(mm(w))).child(fill(filled)))
+        uid(node("polyline").child(pts(&points)).child(stroke(w)).child(fill(filled)))
     };
     match shape {
         Shape::Line { a, b, width } => vec![poly(vec![pt(*a), pt(*b)], *width, false)],
@@ -110,11 +141,13 @@ pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
             vec![poly(v, *width, *filled)]
         }
         Shape::Rect { a, b, width, filled } | Shape::RoundRect { a, b, width, filled, .. } => {
+            let radius = corner(shape);
             vec![uid(
                 node("rectangle")
                     .child(xy_node("start", pt(*a)))
                     .child(xy_node("end", pt(*b)))
-                    .child(stroke(mm(*width)))
+                    .children((radius > 0).then(|| node("radius").num(mm(radius))))
+                    .child(stroke(*width))
                     .child(fill(*filled)),
             )]
         }
@@ -125,12 +158,12 @@ pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
                     node("circle")
                         .child(xy_node("center", c))
                         .child(node("radius").num(mm(arc.radius)))
-                        .child(stroke(mm(*width)))
+                        .child(stroke(*width))
                         .child(fill(false)),
                 )];
             }
             let (s, m, e) = arc_nodes(arc, pt);
-            vec![uid(node("arc").child(s).child(m).child(e).child(stroke(mm(*width))).child(fill(false)))]
+            vec![uid(node("arc").child(s).child(m).child(e).child(stroke(*width)).child(fill(false)))]
         }
         Shape::Ellipse { centre, radius, width, filled } => {
             if radius.x == radius.y {
@@ -138,7 +171,7 @@ pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
                     node("circle")
                         .child(xy_node("center", pt(*centre)))
                         .child(node("radius").num(mm(radius.x)))
-                        .child(stroke(mm(*width)))
+                        .child(stroke(*width))
                         .child(fill(*filled)),
                 )];
             }
@@ -156,7 +189,7 @@ pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
         Shape::Bezier { points, width } => {
             let v: Vec<_> = points.iter().map(|&p| pt(p)).collect();
             if v.len() == 4 {
-                vec![uid(node("bezier").child(pts(&v)).child(stroke(mm(*width))).child(fill(false)))]
+                vec![uid(node("bezier").child(pts(&v)).child(stroke(*width)).child(fill(false)))]
             } else {
                 vec![poly(v, *width, false)]
             }
@@ -239,6 +272,7 @@ impl SymLib {
         }
         let name = self.unique_name(if c.lib_ref.is_empty() { "Symbol" } else { &c.lib_ref });
         let node = build_component(&name, c);
+        self.rounded |= c.symbol.shapes.iter().any(|s| corner(s) > 0);
         self.entries.push(Entry { name: name.clone(), node });
         self.by_key.insert(key, name.clone());
         name
@@ -262,7 +296,7 @@ impl SymLib {
     /// The whole `.kicad_sym` file.
     pub fn file(&self) -> Node {
         node("kicad_symbol_lib")
-            .child(node("version").int(20241209))
+            .child(node("version").int(if self.rounded { ROUNDED } else { 20241209 }))
             .child(node("generator").str(GENERATOR))
             .child(node("generator_version").str(GENERATOR_VERSION))
             .children(self.entries.iter().map(|e| e.node.clone()))
@@ -299,8 +333,8 @@ fn build_component(name: &str, c: &Component) -> Node {
         .child(prop_lib("Datasheet", "", 0.0, true))
         .child(prop_lib("Description", &c.description, 0.0, true));
     let mut common = node("symbol").str(&format!("{name}_0_1"));
-    for s in &c.symbol.shapes {
-        common = common.children(shape_nodes(s, &id, None));
+    for (i, s) in c.symbol.shapes.iter().enumerate() {
+        common = common.children(symbol_nodes(s, &c.symbol.style(i), &id));
     }
     // Pins that belong to every unit of a part with several are drawn on each: KiCad's unit 0.
     let shared = |p: &&coppercraft_model::sch::Pin| units > 1 && p.part == 0;

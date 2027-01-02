@@ -1,13 +1,13 @@
 //! Picked tracks or arcs of a differential pair that are no single stretch: they move whole, as
-//! anything selected does, as far as there is room.
+//! anything selected does, as far as there is room. So do the two vias of a pair.
 
 use coppercraft_model::geom::{Point, Rect};
 use coppercraft_model::{Id, Shared, pcb};
 use coppercraft_route::{Room, extent};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use super::{Check, Line, STILL, half, in_the_way, pair, scaled};
+use super::{Check, Line, STILL, half, in_the_way, pair, scaled, via_lead};
 use crate::{Result, Session};
 
 type Copper = Vec<(Line, i64)>;
@@ -30,7 +30,7 @@ fn changed<'a>(was: &'a Items, now: &'a Items) -> impl Iterator<Item = usize> + 
 /// What the move from `was`, the copper of `room`, to `now` brings too close to either half, or the
 /// halves to each other.
 fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb::NetId; 2], i64)) -> Option<String> {
-    let ((nets, gap), was) = (own, &room.board().items);
+    let (nets, was) = (own.0, &room.board().items);
     let changed = changed(was, now);
     let gone: HashSet<Id> = changed.clone().map(|i| now[i].id).collect();
     let before = nets.map(|n| lines(changed.clone().filter_map(|i| was.get(i)), n, layer));
@@ -38,12 +38,15 @@ fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb
     for (net, (was_, now_)) in nets.into_iter().zip(before.iter().zip(&after)) {
         let Some(like) = was.iter().find(|i| i.net == Some(net) && gone.contains(&i.id)) else { continue };
         let push = (check == Check::Fixed).then_some(&nets[..]);
-        let narrowed = half(Some(own), Some(net)).and_then(|h| room.narrowed(like.id, (was_, now_), &gone, h, pair::SLACK)).map(Some);
+        let narrowed = half(Some(own), Some(net)).and_then(|h| room.narrowed(like.id, (was_, now_), &gone, h, (pair::most(own.1), pair::SLACK))).map(Some);
         if let Some(it) = narrowed.or_else(|| room.blocker(like.id, was_, now_, &gone, push)) {
             return Some(in_the_way(room.board(), it.as_ref()));
         }
     }
-    (pair::gap(&after) + pair::SLACK < pair::gap(&before).min(gap as f64)).then(|| "the two halves of the pair would come too close to each other any farther: drag one of them at a time".into())
+    // Coupled halves keep their gap; ones farther apart may come as close as the rules allow.
+    let had = pair::gap(&before);
+    let floor = if had <= pair::most(own.1) { had } else { own.1 as f64 };
+    (pair::gap(&after) + pair::SLACK < floor).then(|| "the two halves of the pair would come too close to each other any farther: drag one of them at a time".into())
 }
 
 /// The copper round all that a move of the items `at` of `b` by `d` can reach: they and what touches them.
@@ -67,19 +70,27 @@ pub(in crate::commands) fn drag_loose(s: &mut Session, board: usize, pairs: &pai
         return Ok(None);
     }
     let Some(room) = around(b, &at, layer, ours, d) else { return Ok(None) };
-    let (few, next) = (Shared::new(room.board().clone()), s.project.next_id);
+    tried(s, board, room.board().clone(), d, |s, d| {
+        let out = go(s, d)?;
+        Ok(blocker(&room, &s.project.boards[board].items, layer, check, (nets, gap)).map_or(Ok(out), Err))
+    }).map(Some)
+}
+
+/// Move with `go` as much of `d` as fits, trying on `few`, the copper nearby, in the place of the
+/// board; then write what moved to the whole of it.
+fn tried(s: &mut Session, board: usize, few: pcb::Board, d: Point, go: impl Fn(&mut Session, Point) -> Result<std::result::Result<Value, String>>) -> Result<Value> {
+    let (few, next) = (Shared::new(few), s.project.next_id);
     let whole = std::mem::replace(&mut s.project.boards[board], few.clone());
     let mut to = |t: f64| -> Result<std::result::Result<Value, String>> {
         (s.project.boards[board], s.project.next_id) = (few.clone(), next);
-        let out = go(s, scaled(d, t))?;
-        Ok(blocker(&room, &s.project.boards[board].items, layer, check, (nets, gap)).map_or(Ok(out), Err))
+        go(s, scaled(d, t))
     };
     let out = farthest(d, &mut to);
     let near = std::mem::replace(&mut s.project.boards[board], whole);
     let out = out?;
     if out["moved"] == 0 {
         s.project.next_id = next;
-        return Ok(Some(out));
+        return Ok(out);
     }
     // Only what moved is written: a copy of the rest would count as an edit of it.
     let mut moved: Vec<_> = changed(&few.items, &near.items).map(|i| near.items[i].clone()).collect();
@@ -90,7 +101,85 @@ pub(in crate::commands) fn drag_loose(s: &mut Session, board: usize, pairs: &pai
         }
     }
     items.append(&mut moved);
+    Ok(out)
+}
+
+/// The via of the other half of the pair that via `id` is one of, and the pair's name: the nearest
+/// of that net through the same layers, no farther off than three via widths, that has none of this
+/// net nearer.
+fn twin(b: &pcb::Board, pairs: &pair::Pairs, id: Id) -> Option<(Id, String)> {
+    let via = |i: &pcb::Item| if let pcb::Kind::Via(v) = &i.kind { Some(v.clone()) } else { None };
+    let own = b.items.iter().find(|i| i.id == id)?;
+    let (v, net) = (via(own)?, own.net?);
+    let (name, other) = pairs.twin_of(net)?;
+    let nearest = |from: &pcb::Via, of: pcb::NetId| {
+        let same = b.items.iter().filter(|i| i.net == Some(of)).filter_map(|i| Some((i.id, via(i)?))).filter(|(_, w)| (w.from, w.to) == (from.from, from.to));
+        same.min_by(|x, y| x.1.at.distance(from.at).total_cmp(&y.1.at.distance(from.at)))
+    };
+    let (j, w) = nearest(&v, other)?;
+    let close = w.at.distance(v.at) <= 3.0 * v.diameter.max(w.diameter) as f64;
+    (close && nearest(&w, net)?.0 == id).then_some((j, name))
+}
+
+/// Drag the via `picks` of `board`, and the other via of its pair when not among them, by `d`, the
+/// tracks of both leaving them at 45 degrees; both stop where either runs out of room. None when
+/// `picks` are no via of a pair, or there is no clean shape for the tracks there.
+pub(in crate::commands) fn drag_vias(s: &mut Session, board: usize, pairs: &pair::Pairs, picks: &[Id], d: Point, check: Check) -> Result<Option<Value>> {
+    let Some(b) = s.project.boards.get(board) else { return Ok(None) };
+    let Some((other, name)) = picks.first().and_then(|&id| twin(b, pairs, id)) else { return Ok(None) };
+    if !picks[1..].iter().all(|&p| p == other) {
+        return Ok(None);
+    }
+    let both = [picks[0], other];
+    let mine = |i: &&pcb::Item| both.contains(&i.id);
+    let nets: Vec<pcb::NetId> = b.items.iter().map(|i| &**i).filter(mine).filter_map(|i| i.net).collect();
+    let Ok(nets) = <[pcb::NetId; 2]>::try_from(nets) else { return Ok(None) };
+    let gap = pairs.gap(b, nets[0]);
+    // Both vias and all that is on them, where they are and where they are asked to go.
+    let ours: Vec<Rect> = b.items.iter().filter(|i| i.net.is_some_and(|n| nets.contains(&n))).filter_map(|i| extent(&i.kind)).collect();
+    let near: Vec<Rect> = b.items.iter().map(|i| &**i).filter(mine).filter_map(|i| extent(&i.kind)).collect();
+    let hull = ours.into_iter().filter(|r| near.iter().any(|n| n.intersects(r))).reduce(Rect::union);
+    let Some(room) = hull.and_then(|h| Room::through(b, &[((h.min, h.max), 0), ((h.min + d, h.max + d), 0)])) else { return Ok(None) };
+    let unclean = std::cell::Cell::new(false);
+    let mut out = tried(s, board, room.board().clone(), d, |s, d| {
+        let (mut followed, mut added) = (0, 0);
+        if unclean.get() {
+            return Ok(Err(String::new()));
+        }
+        for id in both {
+            let Some((f, a)) = via_lead::move_via(s, board, id, d) else {
+                unclean.set(true);
+                return Ok(Err("the tracks would have no clean way to the vias any farther".into()));
+            };
+            (followed, added) = (followed + f, added + a);
+        }
+        let out = json!({"moved": 2, "tracks_followed": followed, "tracks_added": added});
+        Ok(clash(&room, &s.project.boards[board].items, both, (nets, gap), check).map_or(Ok(out), Err))
+    })?;
+    // No room for the partner stops both; no clean shape leaves it where it is.
+    if unclean.get() {
+        return Ok(None);
+    }
+    out["pair"] = json!(name);
     Ok(Some(out))
+}
+
+/// What a move of the vias `both` of a pair brings too close to it, from the copper of `room` to `now`.
+fn clash(room: &Room, now: &Items, both: [Id; 2], own: ([pcb::NetId; 2], i64), check: Check) -> Option<String> {
+    if check == Check::No {
+        return None;
+    }
+    let was = &room.board().items;
+    let layers: BTreeSet<pcb::Layer> = changed(was, now).filter_map(|i| if let pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } = now[i].kind { Some(layer) } else { None }).collect();
+    let tracks = layers.into_iter().filter(|l| l.is_copper()).find_map(|layer| blocker(room, now, layer, check, own));
+    tracks.or_else(|| {
+        let gone: HashSet<Id> = changed(was, now).map(|i| now[i].id).collect();
+        let push = (check == Check::Fixed).then_some(&own.0[..]);
+        both.iter().find_map(|&id| {
+            let Some(pcb::Kind::Via(v)) = now.iter().find(|i| i.id == id).map(|i| &i.kind) else { return None };
+            room.via_blocker(id, v.at, &gone, push).map(|it| in_the_way(room.board(), it.as_ref()))
+        })
+    })
 }
 
 /// Move by `d` with `to`, or as much of it as fits, to 1 um.

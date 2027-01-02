@@ -4,7 +4,7 @@
 
 use super::*;
 use super::connected::{Piece, join_copies, join_touching};
-use super::rats::{nearest_piece, spanning};
+use super::rats::{Open, bit, draw, nearest_piece, open_of, spanning};
 use coppercraft_model::Shared;
 
 /// The ratsnest of the last board asked for, and what helps to work out the next one.
@@ -15,11 +15,19 @@ pub struct LiveRats {
     /// Whether [`Self::board`] was worked out as a drag, and then the nets of what had moved,
     /// when that is known.
     drag: bool,
+    /// The board the drag started from, which [`Self::lines`] are for while one is under way.
+    base: Option<Board>,
     moved: Option<HashSet<NetId>>,
     still: Option<Still>,
-    /// How often the copper that stays still has been joined up.
+    /// The joined copper [`Self::lines`] are drawn from.
+    open: Open,
+    /// The layers a line is not to end on, as [`bit`]s, see [`Self::hide`].
+    hidden: u64,
+    /// How often the copper that stays still has been joined up, and all of a board's.
     #[cfg(test)]
     built: usize,
+    #[cfg(test)]
+    joined_all: usize,
 }
 
 /// The copper of some nets that the objects of `moving` leave where it is, already joined up.
@@ -43,7 +51,13 @@ struct Patch {
     net: NetId,
     geo: Geo,
     pad: bool,
-    pour: bool,
+    kind: ObjectKind,
+}
+
+impl Patch {
+    fn pour(&self) -> bool {
+        self.kind == ObjectKind::Polygon
+    }
 }
 
 /// What differs between two boards that agree in everything but their items and parts.
@@ -144,7 +158,7 @@ fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec
     let infos = &cx.infos;
     let out = cx.objs.into_iter().filter_map(|o| {
         let net = o.net.filter(|n| nets.contains(n))?;
-        Some(Patch { owner: places[o.owner], layer: o.layer, net, pour: infos[o.info].kind == ObjectKind::Polygon, geo: o.geo, pad: o.is_pad })
+        Some(Patch { owner: places[o.owner], layer: o.layer, net, kind: infos[o.info].kind, geo: o.geo, pad: o.is_pad })
     });
     (out.collect(), unplated)
 }
@@ -152,7 +166,7 @@ fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec
 /// Joins the pieces of `copper` that are one object, such as a via on several layers, and those
 /// that touch. Numbers in `uf` start at `from`.
 fn join_up(uf: &mut Uf, copper: &[Patch], from: usize, unplated: &HashSet<usize>) {
-    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| !c.pour && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
+    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| !c.pour() && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
     join_touching(uf, copper.iter().enumerate().map(|(i, c)| Piece { at: from + i, layer: c.layer, group: c.net, geo: &c.geo }).collect());
 }
 
@@ -187,7 +201,8 @@ impl Still {
 
     /// The lines of the nets on `b`. With `dragged`, the objects in it count as joined to the
     /// pours they are in ([`ratsnest_in_drag`]).
-    fn lines(&self, b: &Board, dragged: Option<&HashSet<Id>>) -> Vec<Rat> {
+    fn open(&self, b: &Board, dragged: Option<&HashSet<Id>>) -> Open {
+        let layers = Copper::of(b).0;
         let (moved, mut unplated) = copper(b, &self.nets, |id| self.moving.contains(&id));
         unplated.extend(&self.unplated);
         let still = self.copper.len();
@@ -209,7 +224,14 @@ impl Still {
         // Pads in the order the board has them.
         let mut pads: Vec<(usize, usize)> = (0..still + moved.len()).filter(|&i| all(i).pad).map(|i| (all(i).owner, i)).collect();
         pads.sort_unstable();
-        spanning(pad_islands(&pads, &unplated, &mut uf).into_iter().map(|(root, i)| (root, all(i).net, all(i).geo.bbox.centre())))
+        let pads: Vec<(usize, NetId)> = pad_islands(&pads, &unplated, &mut uf).into_iter().map(|(root, i)| (root, all(i).net)).collect();
+        // The copper in the order of the board's objects, as a ratsnest from nothing has it.
+        let mut order: Vec<usize> = (0..still + moved.len()).collect();
+        order.sort_by_key(|&i| all(i).owner);
+        spanning(&pads, order.into_iter().map(|i| {
+            let c = all(i);
+            (uf.find(i), Some(c.net), c.owner, c.kind, c.pad, bit(layers[c.layer]), &c.geo)
+        }))
     }
 
     /// What [`ratsnest_in_drag`] adds: each moved object inside a pour of its net joins the
@@ -221,9 +243,9 @@ impl Still {
         for c in &b.components {
             ids.extend(c.footprint.items.iter().map(|_| c.id));
         }
-        let shifted: Vec<usize> = (0..still + moved.len()).filter(|&i| !all(i).pour && dragged.contains(&ids[all(i).owner])).collect();
+        let shifted: Vec<usize> = (0..still + moved.len()).filter(|&i| !all(i).pour() && dragged.contains(&ids[all(i).owner])).collect();
         let mut pieces: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-        for i in (0..still + moved.len()).filter(|&i| all(i).pour) {
+        for i in (0..still + moved.len()).filter(|&i| all(i).pour()) {
             pieces.entry(all(i).owner).or_default().push(i);
         }
         for (owner, pieces) in pieces {
@@ -244,7 +266,14 @@ impl Still {
 impl LiveRats {
     /// The ratsnest of `board`, worked out from nothing.
     pub fn of(board: &Board) -> LiveRats {
-        LiveRats { board: Some(board.clone()), lines: ratsnest(board), ..Default::default() }
+        LiveRats::of_hiding(board, &[])
+    }
+
+    /// [`Self::of`] with `hidden` layers, as [`Self::hide`] has them.
+    pub fn of_hiding(board: &Board, hidden: &[Layer]) -> LiveRats {
+        let mut out = LiveRats { hidden: hidden.iter().fold(0, |all, &l| all | bit(l)), ..Default::default() };
+        out.update(board, None);
+        out
     }
 
     /// Lines taken as those of `board`, for a test that tells kept lines from new ones.
@@ -262,15 +291,34 @@ impl LiveRats {
         self.lines().filter(|_| !self.drag && self.board.as_ref() == Some(board))
     }
 
+    /// Have lines end on copper that is not on these layers, where an island has such copper:
+    /// they are the ones the caller does not draw.
+    pub fn hide(&mut self, hidden: &[Layer]) {
+        let hidden = hidden.iter().fold(0, |all, &l| all | bit(l));
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            // The copper is joined as before: only the ends to choose from change.
+            self.lines = draw(&self.open, hidden);
+        }
+    }
+
     /// The ratsnest of `b`. `before` is the board as it was at the start of the drag `b` shows.
     pub fn update(&mut self, b: &Board, before: Option<&Board>) -> &[Rat] {
         // Until something has moved, the drag shows the board itself.
         let before = before.filter(|old| *old != b);
-        if self.board.as_ref() == Some(b) && self.drag == before.is_some() {
+        if self.board.as_ref() == Some(b) && self.drag == before.is_some() && self.base.as_ref() == before {
             return &self.lines;
         }
+        if self.base.as_ref() != before {
+            self.base = before.cloned();
+        }
         if self.partial(b, before).is_none() {
-            self.lines = before.map_or_else(|| ratsnest(b), |old| ratsnest_in_drag(b, old));
+            self.open = open_of(b, before, false);
+            self.lines = draw(&self.open, self.hidden);
+            #[cfg(test)]
+            {
+                self.joined_all += 1;
+            }
             self.still = None;
             self.moved = before.and_then(|old| changed(old, b)).map(|c| c.nets);
         }
@@ -309,8 +357,11 @@ impl LiveRats {
             }
             let still = self.still.as_ref()?;
             // What is kept may cover more nets than changed: their lines come out again, the same.
+            let now = still.open(b, dragged.as_ref().map(|c| &c.ids));
             self.lines.retain(|r| !still.nets.contains(&r.net));
-            self.lines.extend(still.lines(b, dragged.as_ref().map(|c| &c.ids)));
+            self.lines.extend(draw(&now, self.hidden));
+            self.open.retain(|n, _| !still.nets.contains(n));
+            self.open.extend(now);
             self.lines.sort_by_key(|r| r.net);
         }
         self.moved = dragged.map(|c| c.nets);

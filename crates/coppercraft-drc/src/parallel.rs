@@ -15,7 +15,7 @@ impl Constraint {
         // Protel ASCII documents GAP, LIMIT and LAYERKIND. Retain the CopperCraft aliases.
         let gap = rule.length("GAP").or_else(|| rule.length("PARALLELGAP"))?.0;
         let limit = rule.length("LIMIT").or_else(|| rule.length("PARALLELLIMIT"))?.0;
-        let layers = rule.get("LAYERKIND").or_else(|| rule.get("LAYERCHECKING"))
+        let layers = rule.get("LAYERCHECKING").filter(|v| !v.trim().is_empty()).or_else(|| rule.get("LAYERKIND"))
             .unwrap_or("SameLayer").to_ascii_lowercase().replace(' ', "");
         let adjacent = match layers.as_str() {
             "samelayer" => false,
@@ -285,5 +285,17 @@ mod compatibility_tests {
         assert!(violations[0].contains("Adjacent"));
         b.pairs.push(pcb::DiffPair { name: "Pair".into(), positive: "A".into(), negative: "B".into() });
         assert!(found(&b).is_empty());
+    }
+
+    #[test]
+    fn layer_checking_setting_overrides_the_default_layer_kind() {
+        let mut other = track(2, 1, (5.0, 10.5), (30.0, 10.5));
+        let pcb::Kind::Track { layer, .. } = &mut other.kind else { unreachable!() };
+        *layer = Layer::Copper(1);
+        let mut b = board(other);
+        b.rules[0].set("LAYERCHECKING", "AdjacentLayers");
+        let violations = found(&b);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("run parallel"), "{}", violations[0]);
     }
 }

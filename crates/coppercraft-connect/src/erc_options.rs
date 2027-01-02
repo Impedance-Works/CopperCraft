@@ -3,7 +3,7 @@
 //!
 //! The matrix is stored in the project as the parameter `ErcMatrix` (17 rows joined by `|`) and
 //! each level as `ErcLevel.<kind>`; a project with neither has the defaults, which are Altium's but
-//! for an unwired supply pin ([`DEFAULT_MATRIX`]).
+//! for an unwired supply pin and an IO pin on a supply ([`DEFAULT_MATRIX`]).
 
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Param, param};
@@ -75,21 +75,23 @@ pub const SLOTS: usize = ALTIUM_SLOTS + 1;
 /// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
 /// Unspecified Sheet Entry, Unconnected.
 ///
-/// One cell differs on purpose: Altium says nothing of a Power pin wired to nothing, and we warn,
-/// because a part with an open supply pin does not work. [`altium_default_rows`] has Altium's own.
+/// Three cells differ on purpose. Altium says nothing of a Power pin wired to nothing, and we warn,
+/// because a part with an open supply pin does not work. An IO pin on a Power pin or a supply's
+/// output (tying a part's mode or address pin to ground or a rail) is normal and not reported;
+/// an Output on a supply still is. [`altium_default_rows`] has Altium's own.
 ///
 /// The last row and column, Power Output, are CopperCraft's: an output that may feed Power pins,
 /// and clashes with another Output or Power Output. A supply leaves a sheet through an Unspecified
 /// port: Altium's matrix reports every other type of port on Power pins.
 pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNNNNNNNNNNWNNNWWN",
-    "NNWNNNNWWWNWNWNWNW",
+    "NNWNNNNNWWNWNWNWNN",
     "NWEENEEEENEWNEEWNE",
     "NNENNNWEENNWNENWNE",
     "NNNNNNNNNNNNNNNNNN",
     "NNENNNNEENNWNENWNE",
     "NNEWNNWEENNWNENWNE",
-    "NWEENEENEEENNEENWN",
+    "NNEENEENEEENNEENWN",
     "NWEENEEEENEWNEEWWE",
     "NWNNNNNENNEWNNEWNN",
     "NNENNNNEEENWNENWNE",
@@ -99,13 +101,21 @@ pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNENNNNEEENWNENWWE",
     "WWWWNWWNWWWNWWWNWN",
     "WNNNNNNWWNNNWWWWNN",
-    "NWEENEENENENNEENNE",
+    "NNEENEENENENNEENNE",
 ];
 
 /// The 17 rows a .PrjPcb nobody has changed holds.
 pub fn altium_default_rows() -> [String; ALTIUM_SLOTS] {
-    let power = slot(PinType::Power);
-    std::array::from_fn(|i| DEFAULT_MATRIX[i].char_indices().take(ALTIUM_SLOTS).map(|(j, c)| if (i, j) == (power, UNCONNECTED) || (j, i) == (power, UNCONNECTED) { 'N' } else { c }).collect())
+    let (power, io) = (slot(PinType::Power), slot(PinType::Io));
+    std::array::from_fn(|i| DEFAULT_MATRIX[i].char_indices().take(ALTIUM_SLOTS).map(|(j, c)| {
+        if (i, j) == (power, UNCONNECTED) || (j, i) == (power, UNCONNECTED) {
+            'N'
+        } else if (i, j) == (io, power) || (j, i) == (io, power) {
+            'W'
+        } else {
+            c
+        }
+    }).collect())
 }
 
 /// The matrix slot of a pin type.
@@ -157,6 +167,13 @@ pub const LEVEL_PREFIX: &str = "ErcLevel.";
 pub fn is_option(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name == MATRIX_PARAM.to_ascii_lowercase() || name.starts_with(&LEVEL_PREFIX.to_ascii_lowercase())
+}
+
+/// Whether a project parameter sets a check to the level it has anyway, as [`ErcOptions::read_altium`]
+/// has it: then it says nothing.
+pub fn is_stock(p: &Param) -> bool {
+    let kind = p.name.strip_prefix(LEVEL_PREFIX).and_then(crate::erc_kinds::kind).filter(|k| k.altium > 0);
+    kind.is_some_and(|k| Level::parse(&p.value) == Some(k.level.unwrap_or(Level::Error)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,7 +228,7 @@ impl ErcOptions {
         o
     }
 
-    /// Writes the options into a project's parameters, leaving out what is at its default.
+    /// Writes the options into a project's parameters, leaving out the matrix when it is at its default.
     pub fn store(&self, params: &mut Vec<Param>) {
         params.retain(|p| !is_option(&p.name));
         let mut rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();
@@ -294,15 +311,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_matrix_is_symmetric_and_altiums_but_for_open_supply_pins() {
+    fn the_default_matrix_settles_io_on_a_supply_and_keeps_output_clashes() {
         let o = ErcOptions::default();
         for i in 0..SLOTS {
             for j in 0..SLOTS {
                 assert_eq!(o.matrix[i][j], o.matrix[j][i], "slot {i},{j}");
             }
         }
+        assert_eq!(o.pins(PinType::Io, PinType::Power), Level::NoReport);
+        assert_eq!(o.pins(PinType::Io, PinType::PowerOutput), Level::NoReport);
         assert_eq!(o.pins(PinType::Output, PinType::Output), Level::Error);
         assert_eq!(o.pins(PinType::Output, PinType::Power), Level::Error);
+        assert_eq!(o.pins(PinType::Output, PinType::PowerOutput), Level::Error);
         assert_eq!(o.pins(PinType::PowerOutput, PinType::Power), Level::NoReport);
         assert_eq!(o.pins(PinType::PowerOutput, PinType::Output), Level::Error);
         assert_eq!(o.pins(PinType::PowerOutput, PinType::PowerOutput), Level::Error);
@@ -313,8 +333,8 @@ mod tests {
         assert_eq!((open(PinType::Power), open(PinType::Input)), (Level::Warning, Level::Warning));
         assert_eq!([PinType::PowerOutput, PinType::Passive, PinType::Output, PinType::Io].map(open), [Level::NoReport; 4]);
         let altium = altium_default_rows();
-        assert_eq!((altium[7].as_str(), altium[16].as_str()), ("NWEENEENEEENNEENN", "WNNNNNNNWNNNWWWWN"));
-        assert_eq!((0..ALTIUM_SLOTS).filter(|i| altium[*i] != DEFAULT_MATRIX[*i][..ALTIUM_SLOTS]).collect::<Vec<_>>(), [7, 16]);
+        assert_eq!((altium[1].as_str(), altium[7].as_str(), altium[16].as_str()), ("NNWNNNNWWWNWNWNWN", "NWEENEENEEENNEENN", "WNNNNNNNWNNNWWWWN"));
+        assert_eq!((0..ALTIUM_SLOTS).filter(|i| altium[*i] != DEFAULT_MATRIX[*i][..ALTIUM_SLOTS]).collect::<Vec<_>>(), [1, 7, 16]);
     }
 
     #[test]

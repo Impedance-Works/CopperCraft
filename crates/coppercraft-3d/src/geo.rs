@@ -7,12 +7,8 @@ use coppercraft_geom::{Coord, Point};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::i_float::int::point::IntPoint;
 
-pub type Ip = IntPoint<i64>;
-pub type Contour = Vec<Ip>;
-pub type Shape = Vec<Contour>;
-pub type Shapes = Vec<Shape>;
+pub use coppercraft_shapes::overlay::{Contour, Ip, Shape, Shapes, ip, ipf, rewind, ring, signed_area};
 
 /// Point count below which subdividing a planar polygon is unnecessary.
 pub const FACE_REGION_VERTICES: usize = 2_048;
@@ -64,32 +60,6 @@ fn visit_region(shape: &Shape, splits_left: u8, visit: &mut impl FnMut(&Shape)) 
 /// How far a flattened arc may stray from the true one: 10 um.
 pub const TOL: f64 = 10_000.0;
 
-pub fn ip(p: Point) -> Ip {
-    IntPoint::new(p.x, p.y)
-}
-
-fn ipf(x: f64, y: f64) -> Ip {
-    IntPoint::new(x.round() as i64, y.round() as i64)
-}
-
-fn area(c: &[Ip]) -> f64 {
-    let mut a = 0.0;
-    for i in 0..c.len() {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        a += p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64;
-    }
-    a / 2.0
-}
-
-/// A ring wound counter-clockwise (`ccw`) or clockwise.
-pub fn ring(pts: &[Point], ccw: bool) -> Contour {
-    let mut c: Contour = pts.iter().map(|p| ip(*p)).collect();
-    if (area(&c) > 0.0) != ccw {
-        c.reverse();
-    }
-    c
-}
-
 /// A polygon with holes: outline counter-clockwise, holes clockwise.
 pub fn polygon(outline: &[Point], holes: &[Vec<Point>], out: &mut Vec<Contour>) {
     if outline.len() < 3 {
@@ -99,32 +69,59 @@ pub fn polygon(outline: &[Point], holes: &[Vec<Point>], out: &mut Vec<Contour>) 
     out.extend(holes.iter().filter(|h| h.len() > 2).map(|h| ring(h, false)));
 }
 
-fn segments(r: f64, sweep: f64) -> usize {
-    let step = 2.0 * (1.0 - (TOL / r.max(1.0)).min(1.0)).acos();
+fn segments_with(r: f64, sweep: f64, tol: f64) -> usize {
+    let step = 2.0 * (1.0 - (tol / r.max(1.0)).min(1.0)).acos();
     ((sweep / step.max(1e-3)).ceil() as usize).clamp(8, 96)
 }
 
-pub fn circle(c: (f64, f64), r: f64) -> Contour {
-    let n = segments(r, std::f64::consts::TAU);
+fn segments(r: f64, sweep: f64) -> usize {
+    segments_with(r, sweep, TOL)
+}
+
+/// Larger holes are drawn to 1 um, so they stay round when zoomed in, while holes the size of
+/// small vias keep their old sides and a board full of vias no more triangles than before.
+fn hole_segments(r: f64, sweep: f64) -> usize {
+    segments_with(r, sweep, if r > 150_000.0 { 1_000.0 } else { TOL })
+}
+
+fn round(c: (f64, f64), r: f64, n: usize) -> Contour {
     (0..n).map(|i| {
         let a = std::f64::consts::TAU * i as f64 / n as f64;
         ipf(c.0 + r * a.cos(), c.1 + r * a.sin())
     }).collect()
 }
 
+pub fn circle(c: (f64, f64), r: f64) -> Contour {
+    round(c, r, segments(r, std::f64::consts::TAU))
+}
+
+/// A drilled round hole, like [`circle`] but finer on holes bigger than a small via.
+pub fn hole_circle(c: (f64, f64), r: f64) -> Contour {
+    round(c, r, hole_segments(r, std::f64::consts::TAU))
+}
+
 /// Every point within `r` of segment `a`..`b`, as a round-ended stadium.
 pub fn capsule(a: Point, b: Point, r: f64, out: &mut Vec<Contour>) {
+    capsule_with(a, b, r, out, segments);
+}
+
+/// A drilled slot, like [`capsule`] but finer on slots bigger than a small via.
+pub fn hole_capsule(a: Point, b: Point, r: f64, out: &mut Vec<Contour>) {
+    capsule_with(a, b, r, out, hole_segments);
+}
+
+fn capsule_with(a: Point, b: Point, r: f64, out: &mut Vec<Contour>, sides: fn(f64, f64) -> usize) {
     if r <= 0.0 {
         return;
     }
     let (a, b) = ((a.x as f64, a.y as f64), (b.x as f64, b.y as f64));
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let n = sides(r, std::f64::consts::PI);
     if dx.hypot(dy) < 1.0 {
-        out.push(circle(a, r));
+        out.push(round(a, r, sides(r, std::f64::consts::TAU)));
         return;
     }
     let base = dy.atan2(dx) + std::f64::consts::FRAC_PI_2;
-    let n = segments(r, std::f64::consts::PI);
     let mut c = Vec::with_capacity(2 * n + 2);
     for (o, off) in [(b, -std::f64::consts::PI), (a, 0.0)] {
         for i in 0..=n {
@@ -247,9 +244,7 @@ impl Builder {
         for shape in shapes {
             for (i, c) in shape.iter().enumerate() {
                 let mut c = c.clone();
-                if (area(&c) > 0.0) != (i == 0) {
-                    c.reverse();
-                }
+                rewind(&mut c, i == 0);
                 self.ring_wall_but(&c, z0, z1, &skip);
             }
         }
