@@ -194,11 +194,11 @@ mod tests {
         for (command, params) in [
             ("project.new", serde_json::json!({"name": "T"})),
             ("pcb.board.add", serde_json::json!({"name": "B"})),
-            ("pcb.place.pad", serde_json::json!({"at": [0, 0], "net": "A"})),
-            ("pcb.place.pad", serde_json::json!({"at": ["20mm", 0], "net": "A"})),
-            ("pcb.place.line", serde_json::json!({"points": [[0, 0], ["2mm", 0]], "layer": 0, "net": "A"})),
-            ("pcb.place.via", serde_json::json!({"at": ["2mm", 0], "net": "A"})),
-            ("pcb.place.line", serde_json::json!({"points": [["2mm", 0], ["12mm", "3mm"]], "layer": 1, "net": "A"})),
+            ("pcb.place.pad", serde_json::json!({"board": 0, "at": [0, 0], "net": "A"})),
+            ("pcb.place.pad", serde_json::json!({"board": 0, "at": ["20mm", 0], "net": "A"})),
+            ("pcb.place.line", serde_json::json!({"board": 0, "width": "0.2mm", "points": [[0, 0], ["2mm", 0]], "layer": 0, "net": "A"})),
+            ("pcb.place.via", serde_json::json!({"board": 0, "diameter": "0.5mm", "hole": "0.25mm", "at": ["2mm", 0], "net": "A"})),
+            ("pcb.place.line", serde_json::json!({"board": 0, "width": "0.2mm", "points": [["2mm", 0], ["12mm", "3mm"]], "layer": 1, "net": "A"})),
         ] {
             s.run(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
         }
