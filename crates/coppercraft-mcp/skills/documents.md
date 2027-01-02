@@ -5,8 +5,9 @@
  PDFs for people: `export.pdf.schematic {}` (every sheet, vector, full-resolution pictures, one PDF layer per object kind; options `include_hover_notes`, `include_bookmarks`, and `variant` to cross out the parts it leaves off), `export.pdf.assembly {"board": 0}` (top and,
  if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
  `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template; `variant`, if given, must be one the project has).
- Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`) and `variant`, and
- returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
+ Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`). The schematic and
+ assembly PDFs also take `variant`, which defaults to the active variant (`""` for the base design). Each returns
+ `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
  (`+` when there are unsaved or uncommitted changes), so commit first. The default export set puts the fab drawing
  in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
  export sets put the fab drawing in `Documentation/` with the schematic. In the app: File > Schematic PDF.
@@ -64,7 +65,7 @@
  `{"top": "{Board}  REV {Rev}  {Date}", "bottom": "PANEL {PanelX} x {PanelY}  STEP {StepX} x {StepY}"}`. It is placed clear of the
  tooling holes, the fiducials and, when there is room, the V-score lines. The result gives each text as it was asked for (`text`) and as it
  prints (`shows`). Text too long or too tall for its strip is left off, and `warnings` says how much to shorten it or what `height` fits, so
- read `warnings`. Laying the panel out again keeps a strip's text unless you name it; `""` clears it.
+ read `warnings`. Laying the panel out again keeps a strip's text and its text width unless you name it; `""` clears it.
  Values in board text: `{Board}` (the board's name), `{Rev}`, `{Date}`, `{Fab}`; `{PanelX}` `{PanelY}` (the panel's size), `{Columns}`
  `{Rows}` `{Copies}`, `{Strip}` (the strip width), `{Separation}`; `{GapX}` `{GapY}` between copies, `{StepX}` `{StepY}` from one copy to
  the next; `{BoardX}` `{BoardY}`, `{Layers}`, `{Thickness}` of one board; and any project parameter by its name. They work in any board

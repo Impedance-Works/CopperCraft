@@ -99,6 +99,10 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
     for (si, sheet) in project.sheets.iter().enumerate() {
         for (i, item) in sheet.items.iter().enumerate() {
             let sch::Kind::Component(c) = &item.kind else { continue };
+            // Channels keep the numbers they have, unless everything is numbered again.
+            if o.only == Only::Unannotated || locked(c) || !in_scope(si) {
+                used.extend(c.attrs.channels.values().map(|ch| ch.designator.clone()).filter(|d| !d.ends_with('?')));
+            }
             if in_scope(si) && wanted(c) {
                 todo.push((si, i, o.order.key(c.placement.at.x, c.placement.at.y)));
             } else {
@@ -162,17 +166,50 @@ pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
         let sch::Kind::Component(c) = &mut item.kind else { continue };
         let from = sch::part_designator(c);
         let old = std::mem::replace(&mut c.designator, new.clone());
+        let old_channels = c.attrs.channels.clone();
+        forget_channels(c, o.only);
         changes.push(json!({"sheet": si, "id": id, "from": from, "to": sch::part_designator(c)}));
         if o.preview {
             c.designator = old;
+            c.attrs.channels = old_channels;
         }
     }
+    if !o.preview {
+        clear_channels(s, &o);
+    }
     Ok(json!({"annotated": plan.len(), "changes": changes, "preview": o.preview}))
+}
+
+/// Drop the channel names that numbering replaces: those without a number, or all of them when
+/// everything is numbered again or reset. A channel without a name is called after the drawn part.
+fn forget_channels(c: &mut sch::Component, only: Only) {
+    c.attrs.channels.retain(|_, ch| only == Only::Unannotated && !ch.designator.ends_with('?'));
+}
+
+fn clear_channels(s: &mut Session, o: &Opts) {
+    let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
+    for (_, sheet) in s.project.sheets.iter_mut().enumerate().filter(|(si, _)| in_scope(*si)) {
+        for item in &mut sheet.items {
+            let sch::Kind::Component(c) = &mut item.kind else { continue };
+            if locked(c) || c.attrs.channels.is_empty() {
+                continue;
+            }
+            let drop = match o.only {
+                Only::All => true,
+                Only::Unannotated => !c.designator.is_empty() && !c.designator.ends_with('?') && c.attrs.channels.values().any(|ch| ch.designator.ends_with('?')),
+                Only::Reset => c.designator.contains('?') && c.attrs.channels.values().any(|ch| ch.designator != c.designator),
+            };
+            if drop {
+                forget_channels(c, o.only);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::sch;
     use serde_json::json;
 
     /// Parts A (0,1000) B (1000,1000) C (0,0) D (1000,0) mil, all `R?`, in that order on the sheet.
@@ -241,6 +278,96 @@ mod tests {
         assert_eq!(names(&s), ["R10x", "R1", "R2", "R3"]);
         // A scope of a sheet that does not exist is refused with the fix.
         assert!(s.run("sch.tools.annotate", json!({"sheets": [5]})).unwrap_err().to_string().contains("no sheet 5"));
+    }
+
+    /// A sheet used twice, with the second channel's own designator as KiCad import records it.
+    fn repeated_sheet(first: &str, second: &str) -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": first})).unwrap();
+        let a = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let b = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let part = s.project.sheets[1].items.iter().find_map(|i| match &i.kind { sch::Kind::Component(_) => Some(i.id.0), _ => None }).unwrap();
+        for item in &mut s.project.sheets[1].items {
+            if let sch::Kind::Component(c) = &mut item.kind {
+                c.attrs.channels.insert(format!("{}/{part}", a.max(b)), sch::ChannelPart { designator: second.into(), part: 1 });
+            }
+        }
+        s
+    }
+
+    fn expanded_names(s: &Session) -> Vec<String> {
+        let design = coppercraft_connect::channels::expand(&s.project);
+        let mut names: Vec<String> = design.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn annotating_a_part_of_a_repeated_sheet_numbers_every_channel() {
+        let mut s = repeated_sheet("R?", "R?");
+        s.run("sch.tools.annotate", json!({"preview": true})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"], "a preview changes nothing");
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R1.1", "R1.2"]);
+    }
+
+    #[test]
+    fn forced_annotation_drops_channel_names_even_when_the_drawn_name_stays() {
+        let mut p = repeated_sheet("R10", "R20");
+        p.run("sch.tools.annotate", json!({"only": "all", "preview": true})).unwrap();
+        assert_eq!(expanded_names(&p), ["R10", "R20"], "a preview changes nothing");
+        let mut s = repeated_sheet("R1", "R20");
+        s.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R1.1", "R1.2"]);
+    }
+
+    #[test]
+    fn annotating_an_unnumbered_channel_keeps_the_drawn_number() {
+        let mut s = repeated_sheet("R10", "R?");
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R10.1", "R10.2"]);
+    }
+
+    /// Three channels: numbering the third leaves the second's own number alone.
+    #[test]
+    fn annotating_one_unnumbered_channel_keeps_the_numbers_of_the_others() {
+        for (drawn, want) in [("R10", ["R10", "R10.3", "R20"]), ("R?", ["R1", "R1.3", "R20"])] {
+            let mut s = repeated_sheet(drawn, "R20");
+            let c = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "1000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+            for item in &mut s.project.sheets[1].items {
+                let id = item.id.0;
+                if let sch::Kind::Component(part) = &mut item.kind {
+                    part.attrs.channels.insert(format!("{c}/{id}"), sch::ChannelPart { designator: "R?".into(), part: 1 });
+                }
+            }
+            s.run("sch.tools.annotate", json!({})).unwrap();
+            assert_eq!(expanded_names(&s), want, "drawn as {drawn}");
+        }
+    }
+
+    #[test]
+    fn a_new_number_is_not_one_a_channel_has() {
+        let mut s = repeated_sheet("R10", "R1");
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R?"})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R1", "R10", "R2"]);
+    }
+
+    #[test]
+    fn resetting_with_annotate_unnumbers_the_drawn_part_and_its_channels() {
+        let mut s = repeated_sheet("R?", "R20");
+        s.run("sch.tools.annotate", json!({"only": "reset"})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"]);
+    }
+
+    #[test]
+    fn a_start_index_at_the_u32_limit_gives_each_part_its_own_number() {
+        let mut s = grid();
+        let r = s.run("sch.tools.annotate", json!({"start_index": 4_294_967_295_u32})).unwrap();
+        assert_eq!(r["annotated"], 4);
+        assert_eq!(names(&s), ["R4294967295", "R4294967296", "R4294967297", "R4294967298"]);
     }
 
     #[test]

@@ -17,8 +17,11 @@ mod component_mgmt;
 mod bom_doc;
 mod bom_export;
 mod bom_table;
+mod fill_mpns;
 #[cfg(test)]
 mod bom_tests;
+#[cfg(test)]
+mod fill_mpns_tests;
 mod stack_doc;
 mod back_annotate;
 mod board_open;
@@ -110,6 +113,7 @@ mod tiles;
 mod layer_tabs;
 mod flat;
 mod pointer;
+mod tune_target;
 mod tune_tool;
 mod tune_suggest;
 mod tune_suggest_hand;
@@ -507,6 +511,7 @@ pub struct Shell {
     /// Net lengths worked out off the window's thread (shell/props/net_len.rs).
     net_len: props::net_len::NetLen,
     bom: bom_doc::State,
+    fill_mpns: fill_mpns::State,
     oj: outjob_doc::State,
     rp: replace_part::State,
     plan: planning::State,
@@ -561,6 +566,7 @@ pub struct Shell {
     live: Option<live_route::Live>,
     /// The differential pair in progress.
     live_pair: Option<live_pair::LivePair>,
+    pair_ahead: live_pair::ahead::Ahead,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
@@ -668,9 +674,10 @@ impl Shell {
             clean: None,
             kicad_saved: None,
             glide: None,
-            pn: Default::default(),
+            pn: panels::State::new(),
             net_len: Default::default(),
             bom: Default::default(),
+            fill_mpns: Default::default(),
             oj: Default::default(),
             rp: Default::default(),
             plan: Default::default(),
@@ -706,6 +713,7 @@ impl Shell {
             panel_dlg: Default::default(),
             live: None,
             live_pair: None,
+            pair_ahead: Default::default(),
             rec: Default::default(),
             cmp: Default::default(),
             store: Default::default(),
@@ -1271,6 +1279,7 @@ impl eframe::App for Shell {
         self.close_documents_window(&ctx);
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
+        self.fill_mpns_dialog(&ctx);
         self.export_window(&ctx);
         self.convert_window(&ctx);
         self.ask_save_window(&ctx);

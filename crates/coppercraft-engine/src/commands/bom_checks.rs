@@ -75,8 +75,8 @@ fn library_findings(s: &Session, project: &Project, board: Option<&Board>, rows:
         (!parts.is_empty()).then(|| Finding { kind, severity: "error", title: title.into(), parts, details, fix: fix.into() })
     };
     [
-        finding("value_part_number", "The value is not the part number's, so this BOM buys another part than it says", wrong_numbers(&s.library, &rows.lines),
-            "Set the part number of that value, or the value of that part number, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
+        finding("value_part_number", "The value does not match the MPN, so this BOM buys another part than it says", wrong_numbers(&s.library, &rows.lines),
+            "Set the MPN of that value, or the value of that MPN, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
         finding("alternate_footprint", "The alternate part has another footprint than the board", other_footprints(s, project, board, rows),
             "Choose an alternate with the same footprint, or check that it fits and run project.variant.alternate again with `confirm_footprint: true`"),
     ].into_iter().flatten().collect()
@@ -134,7 +134,7 @@ pub fn unconfirmed_footprints(s: &Session, v: &Variant) -> BTreeMap<String, Stri
 /// The parts whose alternate has a footprint the board does not have, unless it was confirmed.
 fn other_footprints(s: &Session, project: &Project, board: Option<&Board>, rows: &Rows) -> Vec<(String, String)> {
     let Some(var) = rows.variant.as_ref() else { return vec![] };
-    let swapped: Vec<_> = rows.lines.iter().filter(|l| l.fitted).filter_map(|l| {
+    let swapped: Vec<_> = rows.lines.iter().filter(|l| l.fitted && l.in_bom).filter_map(|l| {
         let id = unconfirmed(var, &l.designator)?;
         Some((l, s.library.get(id)?))
     }).collect();

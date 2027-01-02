@@ -1046,6 +1046,16 @@ pub(super) mod tests {
         }
     }
 
+    /// Click the last control with this text, when another row has the same word.
+    pub(in crate::shell) fn click_properties_last(ctx: &egui::Context, s: &mut Shell, text: &str) {
+        properties_frame(ctx, s, vec![]);
+        let seen = properties_frame(ctx, s, vec![]);
+        let at = seen.iter().rfind(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {seen:?}")).1.center();
+        for events in super::super::popout::fake::click(at) {
+            properties_frame(ctx, s, events);
+        }
+    }
+
     fn rendered_control(r: &mut Rig, label: &str) -> egui::Rect {
         let shown = frame_texts(r, vec![]);
         let found: Vec<_> = shown.iter().filter(|t| t.0 == label).map(|t| t.1).collect();

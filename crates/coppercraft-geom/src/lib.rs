@@ -287,8 +287,8 @@ impl Arc {
     /// Points along the arc, no further apart than `max_err` from the true curve.
     pub fn flatten(&self, max_err: Coord) -> Vec<Point> {
         let r = self.radius.max(1) as f64;
-        let step = 2.0 * (1.0 - (max_err.max(1) as f64 / r).min(1.0)).acos().to_degrees();
-        let n = ((self.sweep.abs() / step.max(0.5)).ceil() as usize).clamp(2, 720);
+        let step = 4.0 * ((max_err.max(1) as f64 / (2.0 * r)).min(0.5)).sqrt().asin().to_degrees();
+        let n = ((self.sweep.abs() / step).ceil() as usize).max(2);
         (0..=n).map(|i| Point::polar(self.centre, self.radius, self.start + self.sweep * i as f64 / n as f64)).collect()
     }
 }
@@ -463,6 +463,19 @@ mod tests {
         assert!(!Arc::from_angles(Point::ZERO, 5, 0.0, 359.999).is_circle());
         let pts = a.flatten(10);
         assert!(pts.iter().all(|p| (p.length() - 1000.0).abs() < 2.0));
+    }
+
+    #[test]
+    fn flatten_stays_within_max_err() {
+        let r = 100_000_000;
+        let a = Arc::from_angles(Point::ZERO, r, 0.0, 360.0);
+        let pts = a.flatten(400);
+        assert!(pts.len() > 720, "needs more than 720 chords to stay within 400 nm: {}", pts.len());
+        for w in pts.windows(2) {
+            let mid = ((w[0].x as f64 + w[1].x as f64) / 2.0, (w[0].y as f64 + w[1].y as f64) / 2.0);
+            let sag = r as f64 - mid.0.hypot(mid.1);
+            assert!(sag.abs() <= 402.0, "chord strays {sag} nm from the circle, more than max_err");
+        }
     }
 
     #[test]

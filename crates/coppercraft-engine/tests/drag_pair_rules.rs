@@ -359,6 +359,16 @@ fn two_picked_tracks_of_one_half_keep_the_pair_gap() {
 }
 
 #[test]
+fn a_track_dragged_against_an_arc_half_keeps_the_pair_gap() {
+    let mut s = empty();
+    let p = line(&mut s, NETS[0], &[(-5.0, 0.0), (5.0, 0.0)])[0];
+    arc(&mut s, NETS[1], (0.0, -1.45), 1.0, 0.0, 180.0);
+    let before = gap(&s.project.boards[0]);
+    let r = drag(&mut s, &[p], -0.05, None);
+    assert!(gap(&s.project.boards[0]) >= before - 10.0, "{} was {before}: {r}", gap(&s.project.boards[0]));
+}
+
+#[test]
 fn two_picked_tracks_of_an_uncoupled_half_come_as_close_as_the_rules_allow() {
     for mode in [None, Some("shove")] {
         let mut s = empty();

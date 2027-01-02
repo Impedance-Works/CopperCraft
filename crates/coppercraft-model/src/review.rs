@@ -307,17 +307,8 @@ pub fn load(project: &Path) -> std::io::Result<Loaded> {
     }
 }
 
-/// Add lines to the end of the file, choosing them while it is locked so that no other program's
-/// entry can come in between. Nothing is written when `choose` gives none or refuses.
-fn add_lines<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&str) -> Result<Vec<String>, E>) -> Result<(), E> {
-    let path = path_of(project);
-    let mut file = File::options().read(true).append(true).create(true).open(&path)?;
-    file.lock()?;
-    let have = read_all(&mut file)?;
-    let lines = choose(&have)?;
-    if lines.is_empty() {
-        return Ok(());
-    }
+/// Write `lines` after `have`, adding the header to an empty file.
+fn append(file: &mut File, have: &str, lines: Vec<String>) -> std::io::Result<()> {
     let mut out = String::new();
     if have.is_empty() {
         out = format!("{{\"format\":\"{FORMAT}\"}}\n");
@@ -329,8 +320,36 @@ fn add_lines<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&str) 
         out.push('\n');
     }
     file.write_all(out.as_bytes())?;
-    file.sync_data()?;
-    Ok(())
+    file.sync_data()
+}
+
+/// Add lines to the end of the file, choosing them while it is locked so that no other program's
+/// entry can come in between. Nothing is written when `choose` gives none or refuses, and a
+/// missing file is not created until there is a line to put in it.
+fn add_lines<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&str) -> Result<Vec<String>, E>) -> Result<(), E> {
+    let path = path_of(project);
+    let mut file = match File::options().read(true).append(true).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // There is nothing to read: choose before making the file so a refusal leaves none.
+            let lines = choose("")?;
+            if lines.is_empty() {
+                return Ok(());
+            }
+            let mut file = File::options().read(true).append(true).create(true).open(&path)?;
+            file.lock()?;
+            let have = read_all(&mut file)?;
+            return append(&mut file, &have, lines).map_err(E::from);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    file.lock()?;
+    let have = read_all(&mut file)?;
+    let lines = choose(&have)?;
+    if lines.is_empty() {
+        return Ok(());
+    }
+    append(&mut file, &have, lines).map_err(E::from)
 }
 
 /// How far ahead of this clock an entry's time may be and still be followed.
@@ -433,6 +452,16 @@ mod tests {
         assert_eq!(got.iter().map(|c| (c.number, c.text.as_str(), c.status)).collect::<Vec<_>>(), [(1, "one", Status::Accepted), (2, "two", Status::Open)]);
         assert_eq!(got[0].thread.iter().map(|s| (s.status, s.text.as_str())).collect::<Vec<_>>(), [(None, "ok"), (Some(Status::Accepted), "")]);
         assert!(got[1].markup.is_empty());
+    }
+
+    #[test]
+    fn a_refused_or_empty_change_leaves_no_file() {
+        let d = dir("none");
+        let project = d.0.join("Demo.ccprj");
+        assert!(update(&project, |_| Err::<Vec<Entry>, std::io::Error>(std::io::Error::other("refused"))).is_err());
+        assert!(!path_of(&project).exists());
+        update(&project, |_| Ok::<_, std::io::Error>(vec![])).unwrap();
+        assert!(!path_of(&project).exists());
     }
 
     #[test]

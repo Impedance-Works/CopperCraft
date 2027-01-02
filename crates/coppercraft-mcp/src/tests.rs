@@ -201,7 +201,7 @@ fn a_sheet_picture_keeps_lower_case() {
 /// or a server.
 const READ_ONLY: &[&str] = &[
     "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
-    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
+    "inspect_pins", "library_footprints", "library_generics", "library_import_pins", "library_mpns", "library_search", "library_where_used", "part_footprint_users",
     "part_get", "part_item_copy",
     "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_impedance_suggest", "pcb_pour_list", "pcb_stackup_presets", "pcb_stackup_preview", "pcb_table_list",
     "pcb_tools_net_length_report", "pcb_tuning_list", "pcb_tuning_suggest", "project_altium_changes", "project_change_orders", "project_compare_kicad", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
@@ -392,6 +392,15 @@ fn the_guides_are_short_and_the_first_one_names_the_rest() {
     for named in next.split('`').skip(1).step_by(2) {
         assert!(guide(named).is_some(), "workflow names `{named}`, which is not a guide");
     }
+}
+
+/// A rename keeps every net number, so it is written with a warning for constraints and
+/// xSignal classes still on the old name; a delete or move is refused.
+#[test]
+fn the_exchange_guide_tells_a_net_rename_from_a_refused_net_change() {
+    let g = guide("exchange").expect("the exchange guide");
+    assert!(g.contains("A net deleted or moved in the list is refused"), "the guide calls a rename refused");
+    assert!(g.contains("A renamed net is written, and `warnings` names the constraints or xSignal classes that still use the old name"), "the guide does not say a rename warns");
 }
 
 #[test]
