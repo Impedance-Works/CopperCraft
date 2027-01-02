@@ -496,3 +496,70 @@ fn a_click_between_or_beside_the_pads_starts_and_finishes_the_pair() {
     click(&mut s, 5.0, 20.0);
     assert!(s.live_pair.is_none(), "not on a hidden layer");
 }
+
+/// The board is made ready before the first click, and again after every change of the design, whoever
+/// made it: a pair started on it is the one of a board read from nothing.
+#[test]
+fn the_board_is_ready_before_the_first_click() {
+    fn run(s: &mut Shell, id: &str, params: Value) {
+        s.session.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    fn via(s: &mut Shell, board: usize, at: [&str; 2]) {
+        run(s, "pcb.place.via", json!({"board": board, "at": at, "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"}));
+    }
+    type Change = fn(&mut Shell);
+    let changes: [(&str, Change); 12] = [
+        ("nothing", |_| {}),
+        ("edit", |s| via(s, 0, ["12mm", "20.4mm"])),
+        ("undo", |s| run(s, "edit.undo", json!({}))),
+        ("redo", |s| run(s, "edit.redo", json!({}))),
+        ("rule", |s| run(s, "rules.set", json!({"name": "Clearance", "values": {"GAP": "0.2mm", "GENERICCLEARANCE": "0.2mm"}}))),
+        // The plane further down makes the 90 ohm tracks too wide for the pads.
+        ("stack", |s| run(s, "pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Inner", {"name": "GND", "kind": "plane"}, "Bottom Layer"]}))),
+        ("stack back", |s| run(s, "pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Inner", "Bottom Layer"]}))),
+        // The edge cuts off the straight way.
+        ("outline", |s| run(s, "pcb.outline.polygon", json!({"board": 0, "points": [[0, 0], ["50mm", 0], ["50mm", "40mm"], ["15mm", "40mm"], ["15mm", "20.1mm"], ["11mm", "20.1mm"], ["11mm", "40mm"], [0, "40mm"]]}))),
+        ("another board", |s| {
+            let other = s.session.project.boards[0].clone();
+            s.add_document(DocKind::Pcb);
+            let new = s.board_index().unwrap();
+            assert_ne!(new, 0);
+            s.session.project.boards[new] = other;
+            via(s, new, ["13mm", "19.5mm"]);
+            s.tool = Tool::Pair;
+        }),
+        ("back to the first", |s| s.active = s.docs.iter().position(|d| d.board() == Some(0)).unwrap()),
+        ("another project", |s| s.session = shell().session),
+        // Somebody else changed its files.
+        ("read from disk", |s| {
+            let dir = std::env::temp_dir().join(format!("coppercraft-pair-ahead-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("p.ccprj");
+            let mut other = shell();
+            via(&mut other, 0, ["12mm", "20.4mm"]);
+            run(&mut other, "project.save_as", json!({"path": file}));
+            run(s, "project.open", json!({"path": file}));
+            std::fs::remove_dir_all(dir).unwrap();
+        }),
+    ];
+    let mut s = shell();
+    let mut seen: Vec<PairProposal> = vec![];
+    for (what, change) in changes {
+        change(&mut s);
+        let board = s.board_index().unwrap();
+        s.pair_sync();
+        while !s.pair_ahead.ready_for(&s.session.project.boards[board]) {
+            std::thread::yield_now();
+            s.pair_sync();
+        }
+        click(&mut s, 5.0, 20.25);
+        s.pair_move(p(20.0, 20.5));
+        let got = s.live_pair.take().expect("a pair").prop;
+        let mut fresh = Steering::new(InteractivePair::start(&s.session.project.boards[board], &PairStart::At(p(5.0, 20.25)), Some(Layer::Copper(0)), s.pair_options()).unwrap());
+        assert_eq!(got, fresh.show(p(20.0, 20.5)), "{what}");
+        seen.push(got);
+    }
+    // Each change shows in the copper, so a board kept too long would too.
+    assert!(seen.windows(2).all(|w| w[0] != w[1]), "{:?}", seen.windows(2).map(|w| w[0] != w[1]).collect::<Vec<_>>());
+    assert!(seen[0] == seen[2] && seen[1] == seen[3] && seen[4] == seen[6] && seen[7] == seen[9] && seen[0] == seen[10] && seen[1] == seen[11]);
+}

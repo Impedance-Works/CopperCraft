@@ -192,6 +192,17 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// Wait for the result, for one that is nearly there and sends no parts.
+    pub fn wait(self) -> Result<T, String> {
+        loop {
+            match self.rx.recv() {
+                Ok(Update::Part(_)) => {}
+                Ok(Update::Done(result)) => return result,
+                Err(_) => return Err(format!("{} stopped unexpectedly. Try again.", self.shared.title)),
+            }
+        }
+    }
+
     /// What the job says it is doing, for one that shows it in its own place.
     pub fn progress(&self) -> Progress {
         self.shared.progress()
