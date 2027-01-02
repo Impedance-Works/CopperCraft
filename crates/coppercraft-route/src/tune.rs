@@ -131,6 +131,9 @@ impl Style {
 
     /// How many bumps fit in `span`.
     fn fit(self, span: f64, u: f64) -> usize {
+        if u <= 0.0 {
+            return 0;
+        }
         match self {
             Style::Accordion => ((span + u) / (2.0 * u)).floor() as usize,
             Style::Sawtooth => (span / (2.0 * u)).floor() as usize,
@@ -378,7 +381,7 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
             break;
         }
         let want = pattern.count(bend, need, span, fit);
-        let run = |k: usize| style.run(k, u, span);
+        let run = |k: usize| pattern.run(k, span);
         let height = |k: usize, need: f64| solve(need, amp, |h| pattern.gain(Bumps::even(bend, k, h, run(k))));
         // Bumps that reach the target land on it, all of them a little lower.
         let bumps = |k: usize| Bumps::even(bend, k, if want.is_some_and(|n| k >= n) { height(k, need) } else { amp }, run(k));
@@ -841,6 +844,25 @@ mod tests {
             assert!((t.after - mm(21.0)).abs() < 1000, "{style:?}: {}", t.after);
             assert_eq!(Style::parse(style.name()), Some(style));
         }
+    }
+
+    #[test]
+    fn alternating_accordion_backwards_starts_its_bumps_at_the_clicked_point() {
+        let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+        track(&mut b, 1, 0, pt(0, 0), pt(mm(20.0), 0));
+        let opts = TuneOptions {
+            target: mm(22.0),
+            style: Style::Accordion,
+            along: Some(Along { track: Id(1), from: pt(mm(17.0), 0), to: pt(mm(3.0), 0), side: Some(-1) }),
+            ..Default::default()
+        };
+        let form = PatternOptions { single_side: false, corners: coppercraft_model::tuning::TuningCorners::Square, ..Default::default() };
+        let t = tune_length_with(&b, NetId(0), &opts, &form).unwrap();
+        let far = t.replace[0].1.iter().flat_map(|p| match p {
+            Piece::Line(a, b) => vec![*a, *b],
+            Piece::Arc(_) => vec![],
+        }).filter(|p| p.y.abs() > 1_000).map(|p| p.x).max().unwrap();
+        assert!((far - mm(17.0)).abs() <= 2_000, "{far}");
     }
 
     #[test]

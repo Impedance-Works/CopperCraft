@@ -112,7 +112,7 @@ pub(crate) fn missing_class_rule(rule: &Rule, board: &Board) -> Option<Unchecked
 fn component_classes(e: &Expr, out: &mut Vec<String>) {
     match e {
         Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
-        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
+        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") && !class.eq_ignore_ascii_case("All Components") => out.push(class.clone()),
         Expr::Not(a) => component_classes(a, out),
         Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
             component_classes(a, out);
@@ -189,7 +189,7 @@ mod tests {
             assert!(w[0].contains("rules.set {\"name\": \"Odd\", \"scope1\": "), "{}", w[0]);
         }
         // Scopes it can evaluate, and a disabled rule, say nothing.
-        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')", "InAnyDifferentialPair and OnMid", "inPoly or IsThruPin or iswire", "IsKeepOut", "InPadClass('All Pads')", "InPolygonClass('All Polygons') or IsThruVia"] {
+        for scope in ["All", "", "InNet('A') or InNetClass('P')", "HoleDiameter > 10mil", "Net Like 'A*' and OnLayer('Top Layer')", "IsVia and not InComponent('U1')", "InAnyDifferentialPair and OnMid", "inPoly or IsThruPin or iswire", "IsKeepOut", "InPadClass('All Pads')", "InPolygonClass('All Polygons') or IsThruVia", "ComponentClass = 'All Components'", "ComponentClass <> 'all components'"] {
             assert!(warnings(vec![rule("Fine", scope, "All")]).is_empty(), "{scope}");
         }
         let mut off = rule("Off", "IsBGA", "All");

@@ -26,9 +26,9 @@ impl Ctx<'_> {
                 continue;
             }
             let pc = p.geo.bbox;
-            let pad_min = pc.width().min(pc.height()) as f64;
+            let pad_min = self.pad_narrow.get(&p.owner).copied().unwrap_or_else(|| pc.width().min(pc.height())) as f64;
+            let pi = &self.infos[p.info];
             for t in tracks.at(p.layer, pc.inflate(1)).into_iter().map(|j| &self.objs[j]) {
-                let ti = &self.infos[t.info];
                 if t.net != p.net {
                     continue;
                 }
@@ -36,7 +36,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let (a, b) = t.geo.segs[0];
-                if neck && let Some(rule) = applicable(self.rules, &RuleKind::SmdNeckDown, ti, None)
+                if neck && let Some(rule) = applicable(self.rules, &RuleKind::SmdNeckDown, pi, None)
                     // unverified key: no corpus sample
                     && let Some(percent) = rule.get("PERCENT").and_then(|v| v.trim().parse::<f64>().ok())
                     && seen.insert((p.owner, t.owner, true))
@@ -53,7 +53,7 @@ impl Ctx<'_> {
                         found.push(Violation { kind: Kind::SmdNeckDown, message, at: pt((a.x + b.x) / 2, (a.y + b.y) / 2), items: vec![t.key.clone(), p.key.clone()] });
                     }
                 }
-                if corner && let Some(rule) = applicable(self.rules, &RuleKind::SmdToCorner, ti, None)
+                if corner && let Some(rule) = applicable(self.rules, &RuleKind::SmdToCorner, pi, None)
                     // unverified key: no corpus sample
                     && let Some(min) = rule.length("DISTANCE").map(|l| l.0)
                     && seen.insert((p.owner, t.owner, false))
@@ -110,6 +110,52 @@ mod tests {
         b.items.push(track(2, (5.0, 10.0), (10.0, 10.0), 0.4).into());
         assert!(found(&b, Kind::SmdNeckDown).is_empty());
         b.items.push(track(3, (5.0, 10.0), (5.0, 15.0), 0.8).into());
+        let v = found(&b, Kind::SmdNeckDown);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("wider than 50% of the pad"), "{}", v[0]);
+    }
+
+    #[test]
+    fn smd_rules_scope_the_pad_in_a_part() {
+        let mut neck = Rule::new(RuleKind::SmdNeckDown, "Neck", 1);
+        neck.set("PERCENT", "50");
+        neck.set_scope1("InComponent('U1')");
+        let mut corner = Rule::new(RuleKind::SmdToCorner, "Corner", 1);
+        corner.set("DISTANCE", coppercraft_rules::format_length(mm(1.0)));
+        corner.set_scope1("InComponent('U1')");
+        let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let part = Component {
+            part: Default::default(),
+            id: Id(0),
+            origin: None,
+            designator: "U1".into(),
+            placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(5.0), mm(10.0)), rotation: 0.0, mirror: false },
+            footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }], bodies: vec![] },
+            params: vec![],
+            unique_id: String::new(),
+            locked: false,
+        };
+        let mut b = board(vec![neck, corner]);
+        b.items.clear();
+        b.components = vec![part.into()];
+        b.items.push(track(2, (5.0, 10.0), (5.9, 10.0), 0.8).into());
+        b.items.push(track(3, (5.9, 10.0), (5.9, 14.0), 0.2).into());
+        let v = found(&b, Kind::SmdNeckDown);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("SMDNeckDown (Neck)"), "{}", v[0]);
+        let v = found(&b, Kind::SmdToCorner);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("SMDToCorner (Corner)"), "{}", v[0]);
+    }
+
+    #[test]
+    fn neck_down_measures_a_rotated_pad_by_its_own_short_side() {
+        let mut rule = Rule::new(RuleKind::SmdNeckDown, "Neck", 1);
+        rule.set("PERCENT", "50");
+        let mut b = board(vec![rule]);
+        let pcb::Kind::Pad(p) = &mut b.items[0].kind else { unreachable!() };
+        (p.size, p.angle) = (pt(mm(1.0), mm(0.6)), 45.0);
+        b.items.push(track(2, (5.0, 10.0), (8.0, 10.0), 0.5).into());
         let v = found(&b, Kind::SmdNeckDown);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("wider than 50% of the pad"), "{}", v[0]);

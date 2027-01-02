@@ -1331,7 +1331,11 @@ mod tests {
         assert!(!check(&b).iter().any(|violation| violation.kind == Kind::Width), "{:?}", check(&b));
         let world = crate::world::World::new(&b);
         let info = world.info(&b, ObjectKind::Track, Some(NetId(0)), Some(0), None);
-        assert_eq!(world.width_on(&info, 0), Some((pw + 5).div_euclid(10) * 10));
+        let solved = Some((pw + 5).div_euclid(10) * 10);
+        assert_eq!(world.width_on(&info, 0), solved);
+        assert_eq!(world.preferred_width(&info), solved);
+        assert_eq!(world.width_range(&info), (solved, solved));
+        assert_eq!(crate::world::track_width_range(&b, Some(NetId(0)), Layer::Copper(0)), (solved, solved));
     }
 
     #[test]
@@ -1428,7 +1432,7 @@ mod tests {
 
     #[test]
     fn equal_tracks_with_a_via_arrive_later_under_a_delay_rule() {
-        let row = |n, t| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let row = |n, thickness| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: mm(1.5), material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
         let pad_on = |b: &mut Board, net: u32, at: (f64, f64), layer: Layer| {
             add_item(b, net, pcb::Kind::Pad(Pad { name: net.to_string(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));

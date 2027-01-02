@@ -124,6 +124,7 @@ fn walkaround_once(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget
     let (looked, weighed) = (f.looked.get(), Cell::new(0));
     let work = || f.looked.get() - looked + weighed.get() / 16;
     let mut best: (Vec<usize>, Vec<Vec<Point>>) = (vec![0], vec![]);
+    let mut best_cost = cost(s, e, corner);
     for _ in 0..budget.rounds {
         let n = nodes.len();
         let mut came: Vec<Option<(usize, usize)>> = vec![None; n];
@@ -192,7 +193,10 @@ fn walkaround_once(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget
             let (_, legs) = trace(1);
             return (Found { path: join(&legs, s), reached: true, blockers: vec![] }, work(), !stretches.is_empty());
         }
-        best = trace(closest.1);
+        if closest.0 < best_cost {
+            best_cost = closest.0;
+            best = trace(closest.1);
+        }
         // Learn the obstacles that blocked us and try again with their corners.
         let mut grew = false;
         for k in found {
@@ -402,4 +406,43 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord, least: Coord, keep: 
         out.push(Piece::Line(from, last));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Index, Ob};
+    use coppercraft_geom::mm;
+    use coppercraft_model::Id;
+    use coppercraft_model::pcb::{self, Board, Layer, Net, NetId};
+    use coppercraft_model::rules::{ObjectKind, RuleSet};
+
+    fn p(x: f64, y: f64) -> Point {
+        pt(mm(x), mm(y))
+    }
+
+    fn wall(board: &mut Board, id: u64, a: Point, b: Point) {
+        board.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a, b, width: mm(0.6) } }.into());
+    }
+
+    fn run(board: &Board, budget: Budget) -> (Found, usize) {
+        let ix = Index::new(board);
+        let info = ix.world.info(board, ObjectKind::Track, Some(NetId(0)), Some(0), None);
+        let none = |_: &Ob| false;
+        let f = Field::new(&ix, 0, mm(0.25), &info, Some(NetId(0)), &none, &[]);
+        walkaround_counted(&f, p(5.0, 10.0), p(25.0, 10.0), Corner::D45, budget)
+    }
+
+    #[test]
+    fn a_round_with_no_work_keeps_the_best_path_before_it() {
+        let mut board = Board { nets: ["A", "B"].iter().map(|n| Net { name: (*n).into() }).collect(), rules: RuleSet::starter().rules, ..Default::default() };
+        wall(&mut board, 1, p(12.0, 6.0), p(12.0, 14.0));
+        wall(&mut board, 2, p(13.0, 12.0), p(36.0, 12.0));
+        wall(&mut board, 3, p(13.0, 8.0), p(36.0, 8.0));
+        let (first, work) = run(&board, Budget { rounds: 2, pops: 60_000, work: usize::MAX });
+        let went_round = |f: &Found| f.path.iter().any(|q| q.y > mm(11.0) || q.y < mm(9.0));
+        assert!(!first.reached && went_round(&first), "{:?}", first.path);
+        let (second, _) = run(&board, Budget { rounds: 8, pops: 60_000, work: work + 1 });
+        assert!(went_round(&second), "the starved third round lost the path found before it: {:?}", second.path);
+    }
 }

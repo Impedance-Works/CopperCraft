@@ -4,8 +4,8 @@
 use crate::{InteractiveRoute, Moved, Pushed};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Drill, HoleClash, Shape, distance};
-use coppercraft_geom::{Coord, Point, to_mm};
-use coppercraft_model::Id;
+use coppercraft_geom::{Coord, Point, Rect, to_mm};
+use coppercraft_model::{Id, pcb};
 use std::collections::HashSet;
 
 impl InteractiveRoute {
@@ -41,11 +41,28 @@ impl InteractiveRoute {
         self.ix.world.hole_clash(new, self.still(moved).chain(&placed).filter(|h| h.key != new.key || h.key == ItemRef::Item(Id::default())))
     }
 
-    /// Whether a plated hole of our net at `at` already joins our layer to `to`.
+    /// Whether a plated hole of our net already joins our layer to `to` at `at`: in the hole or
+    /// anywhere on its copper.
     pub(crate) fn joined_at(&self, at: Point, to: usize, moved: &Pushed) -> bool {
-        let point = self.ix.world.via_hole(at, 0, &self.via_info, self.net);
+        let Some(net) = self.net else { return false };
         let spans = |h: &Drill| [self.layer, to].iter().all(|l| (h.span.0..=h.span.1).contains(l));
-        self.net.is_some() && self.still(moved).chain(&self.new_holes(moved)).any(|h| h.plated && h.net == self.net && spans(h) && distance(&point.geo, &h.geo).0 <= 0.0)
+        let probe = Shape::capsule(at, at, 0);
+        // What has copper of our net here on a layer.
+        let here = |l: usize| -> Vec<&ItemRef> {
+            let near = self.ix.near(l, Rect::new(at, at)).map(|i| &self.ix.obs[i]);
+            near.filter(|o| o.net == Some(net) && distance(&probe, &o.shape).0 <= 0.0).filter_map(|o| o.key.as_ref()).collect()
+        };
+        let (from, onto) = (here(self.layer), here(to));
+        let board = !from.is_empty() && self.still(moved).any(|h| h.plated && h.net == Some(net) && spans(h) && from.contains(&&h.key) && onto.contains(&&h.key));
+        let was_moved = moved.list.iter().any(|(_, m)| match m {
+            Moved::Via { id, at: there } => self.board_hole(*id).is_some_and(|h| {
+                h.plated && h.net == Some(net) && spans(h) && self.board.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Via(v) if there.distance(at) <= v.diameter as f64 / 2.0))
+            }),
+            _ => false,
+        });
+        let own = self.vias.iter().any(|v| at.distance(v.at) <= v.diameter as f64 / 2.0);
+        let pair = self.pair_holes.iter().any(|h| h.plated && h.net == Some(net) && spans(h) && distance(&probe, &h.geo).0 <= 0.0);
+        board || was_moved || own || pair
     }
 
     pub(crate) fn describe_clash(&self, c: &HoleClash) -> String {

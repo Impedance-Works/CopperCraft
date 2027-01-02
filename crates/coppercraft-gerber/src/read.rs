@@ -109,6 +109,12 @@ impl Layer {
         }
         r
     }
+
+    /// Whether this is a non-plated drill layer: its X2 function says so, or its name does when
+    /// the file has none (`board-NPTH.drl`).
+    pub fn non_plated(&self) -> bool {
+        self.function.contains("NonPlated") || (self.kind == Kind::Drill && self.function.is_empty() && has_tag(&self.name.to_ascii_lowercase(), "npth"))
+    }
 }
 
 /// The copper layer number an X2 file function names, if it says.
@@ -267,9 +273,9 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
         l == "M48" || l.starts_with("; #@! TF.FileFunction,Plated") || l.starts_with("; #@! TF.FileFunction,NonPlated")
     });
     let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text, x2) };
-    let function = if function.is_empty() && drill { "Plated".to_string() } else { function };
     let from_function = copper_from_function(&function).is_some();
-    let (kind, side, mut copper) = classify(name, &function);
+    // A drill file is one whatever its name ends in.
+    let (kind, side, mut copper) = classify(name, if drill && function.is_empty() { "Plated" } else { &function });
     // Altium names no X2 file function on its copper but writes the layer's place in the stack.
     if kind == Kind::Copper
         && !from_function
@@ -953,8 +959,9 @@ fn gerber(text: &str, x2: Option<&mut X2>) -> (Vec<Obj>, String, usize) {
 fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
     let mut function = String::new();
     let mut inch = false;
-    // Implied decimal places for coordinates without a point (metric 3.3, inch 2.4 by default).
-    let mut dec: Option<i32> = None;
+    // Digit counts before and after the point for coordinates without one (metric 3.3, inch 2.4
+    // by default).
+    let mut format: Option<(i32, i32)> = None;
     let mut lz = true;
     let mut tools: HashMap<u32, Coord> = HashMap::new();
     let mut tool = 0u32;
@@ -963,15 +970,14 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
     let mut skipped = 0;
     let mut header = false;
     let mut route: Option<(Coord, Coord)> = None;
-    let num = |s: &str, inch: bool, dec: Option<i32>, lz: bool| -> Coord {
+    let num = |s: &str, inch: bool, format: Option<(i32, i32)>, lz: bool| -> Coord {
         let unit = if inch { 25_400_000.0 } else { 1_000_000.0 };
         if s.contains('.') {
             return coord_nm(s.parse::<f64>().unwrap_or(0.0) * unit);
         }
         let neg = s.starts_with('-');
         let d = s.trim_start_matches(['-', '+']);
-        let places = dec.unwrap_or(if inch { 4 } else { 3 });
-        let int_places = if inch { 2 } else { 3 };
+        let (int_places, places) = format.unwrap_or(if inch { (2, 4) } else { (3, 3) });
         let v = if lz {
             // Leading zeros kept: the number is left aligned.
             let total = (int_places + places) as usize;
@@ -982,15 +988,15 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
         };
         coord_nm((if neg { -v } else { v }) * unit)
     };
-    let coords = |s: &str, at: (Coord, Coord), inch: bool, dec: Option<i32>, lz: bool| -> (Coord, Coord) {
+    let coords = |s: &str, at: (Coord, Coord), inch: bool, format: Option<(i32, i32)>, lz: bool| -> (Coord, Coord) {
         let mut p = at;
         let mut rest = s;
         while let Some(c) = rest.chars().next() {
             let start = c.len_utf8();
             let end = rest[start..].find(|ch: char| ch.is_ascii_alphabetic()).map_or(rest.len(), |e| e + start);
             match c {
-                'X' => p.0 = num(&rest[start..end], inch, dec, lz),
-                'Y' => p.1 = num(&rest[start..end], inch, dec, lz),
+                'X' => p.0 = num(&rest[start..end], inch, format, lz),
+                'Y' => p.1 = num(&rest[start..end], inch, format, lz),
                 _ => {}
             }
             rest = &rest[end..];
@@ -1020,7 +1026,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             inch = l.starts_with("INCH");
             lz = !l.contains("TZ");
             if let Some(f) = l.split(',').find(|f| f.contains('.') && f.chars().all(|c| c == '0' || c == '.')) {
-                dec = f.split_once('.').map(|(_, d)| d.len().min(8) as i32);
+                format = f.split_once('.').map(|(i, d)| (i.len().min(8) as i32, d.len().min(8) as i32));
             }
             continue;
         }
@@ -1054,7 +1060,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
         // Routed slots: `G00` moves, `M15` puts the tool down, `G01` cuts to the end, `M16` lifts it.
         if let Some(r) = l.strip_prefix("G00") {
             if !r.is_empty() {
-                at = coords(r, at, inch, dec, lz);
+                at = coords(r, at, inch, format, lz);
             }
             route = None;
             continue;
@@ -1069,7 +1075,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
         }
         if let (Some(r), Some(p0)) = (l.strip_prefix("G01"), route) {
             let d = tools.get(&tool).copied().unwrap_or(0);
-            let p1 = coords(r, at, inch, dec, lz);
+            let p1 = coords(r, at, inch, format, lz);
             objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![pt(p0.0, p0.1), pt(p1.0, p1.1)] }, clear: false });
             at = p1;
             route = Some(p1);
@@ -1078,12 +1084,12 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
         if l.starts_with('X') || l.starts_with('Y') {
             let d = tools.get(&tool).copied().unwrap_or(0);
             if let Some((a, b)) = l.split_once("G85") {
-                let p0 = coords(a, at, inch, dec, lz);
-                let p1 = coords(b, p0, inch, dec, lz);
+                let p0 = coords(a, at, inch, format, lz);
+                let p1 = coords(b, p0, inch, format, lz);
                 objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![pt(p0.0, p0.1), pt(p1.0, p1.1)] }, clear: false });
                 at = p1;
             } else {
-                at = coords(l, at, inch, dec, lz);
+                at = coords(l, at, inch, format, lz);
                 objs.push(Obj { geom: Geom::Disc { at: pt(at.0, at.1), d }, clear: false });
             }
             continue;
@@ -1309,6 +1315,26 @@ mod tests {
         assert_eq!(eval(&"(".repeat(100_000), &v), 0.0);
         assert_eq!(eval(&"-".repeat(100_000), &v), 0.0);
         assert_eq!(eval(&"+".repeat(100_000), &v), 0.0);
+    }
+
+    #[test]
+    fn a_drill_without_x2_leaves_its_function_empty_and_reads_plating_from_its_name() {
+        let d = "M48\nMETRIC\nT1C1.0\n%\nT1\nX0Y0\nM30\n";
+        let l = read_text("board-NPTH.drl", d);
+        assert_eq!((l.kind, l.function.as_str()), (Kind::Drill, ""));
+        assert!(l.non_plated());
+        let l = read_text("board-PTH.drl", d);
+        assert_eq!(l.function, "");
+        assert!(!l.non_plated());
+        assert_eq!(read_text("board.tap", d).kind, Kind::Drill);
+    }
+
+    #[test]
+    fn excellon_format_width_sets_the_implied_point() {
+        let d = "M48\nMETRIC,LZ,0000.000\nT1C0.5\n%\nT1\nX0001Y0001\nM30\n";
+        assert_eq!(read_text("x.drl", d).objs, vec![Obj { geom: Geom::Disc { at: pt(mm(1.0), mm(1.0)), d: mm(0.5) }, clear: false }]);
+        let d = "M48\nINCH,LZ,000.0000\nT1C0.02\n%\nT1\nX001Y001\nM30\n";
+        assert_eq!(read_text("x.drl", d).objs, vec![Obj { geom: Geom::Disc { at: pt(mm(25.4), mm(25.4)), d: mm(0.508) }, clear: false }]);
     }
 
     #[test]

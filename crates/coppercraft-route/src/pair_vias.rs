@@ -34,11 +34,22 @@ impl InteractivePair {
         self.opts.via_spacing.unwrap_or(0).max(self.least_spacing())
     }
 
+    /// The closest two vias may be at a copper clearance `gap`: copper and drill clearance.
+    fn spacing_for(&self, gap: Coord) -> Coord {
+        let d = (self.via.0 + gap).max(self.via.1 + self.hole_gap());
+        (d + 9).div_euclid(10) * 10
+    }
+
     /// The closest two vias of the pair may be: copper and drill clearance.
     fn least_spacing(&self) -> Coord {
         let gap = self.r.ix.world.clearance(&self.via_infos[0], &self.via_infos[1]);
-        let d = (self.via.0 + gap).max(self.via.1 + self.hole_gap());
-        (d + 9).div_euclid(10) * 10
+        self.spacing_for(gap)
+    }
+
+    /// The closest a ground via may be to either via of the pair.
+    fn ground_spacing(&self, info: &coppercraft_drc::Info) -> Coord {
+        let gap = self.via_infos.iter().map(|v| self.r.ix.world.clearance(info, v)).max().unwrap_or(0);
+        self.spacing_for(gap)
     }
 
     /// The widest gap between drilled holes a rule asks for.
@@ -381,7 +392,7 @@ impl InteractivePair {
         }
         let net = self.ground_net().ok_or("there is no net named GND for the ground vias (turn them off, or name the ground net GND)")?;
         let info = self.via_info(Some(net), self.via.1);
-        let step = self.least_spacing() as f64;
+        let step = self.ground_spacing(&info) as f64;
         let beside = [along(spots[0], axis, step), along(spots[1], axis, -step)];
         walls.extend([0, 1].map(|i| self.via_wall(i, &self.through(spots[i]))));
         let fields = self.fields(net, &info, &gone, &walls);

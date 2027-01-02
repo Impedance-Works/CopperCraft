@@ -79,9 +79,6 @@ impl Ctx<'_> {
         let mut found = vec![];
         mfg::near_pairs(&boxes, mfg::widest(self.rules, &RuleKind::HoleToHoleClearance, "GAP"), |i, j| {
             let (a, b) = (&holes[i], &holes[j]);
-            if a.key == b.key {
-                return;
-            }
             let Some(TooClose { rule, gap, distance: d, at }) = too_close(self.rules, a, b) else { return };
             let (ka, kb) = mfg::ordered(&a.key, &b.key);
             let what = if d <= 0.0 { "overlap".to_string() } else { format!("are {:.3} mm apart", to_mm(d.round() as Coord)) };

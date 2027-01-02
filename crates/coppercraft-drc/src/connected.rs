@@ -26,6 +26,13 @@ pub(crate) fn join_touching<G: Ord + Copy>(uf: &mut Uf, mut pieces: Vec<Piece<G>
     }
 }
 
+/// Whether all the objects of an owner are copies of one continuous piece of copper: on several
+/// layers, or an arc's chords. A pour can have separate islands, and a text's strokes and a
+/// dimension's shapes are apart.
+pub(crate) fn whole(kind: ObjectKind) -> bool {
+    !matches!(kind, ObjectKind::Polygon | ObjectKind::Text | ObjectKind::Other)
+}
+
 /// Joins the copies of one object on several layers, such as a via's: `copies` has the owner and
 /// number of each.
 pub(crate) fn join_copies(uf: &mut Uf, copies: impl Iterator<Item = (usize, usize)>) {
@@ -40,8 +47,8 @@ impl Ctx<'_> {
     /// A pour can produce several isolated polygons, so its pieces must contact other copper.
     pub(crate) fn copper_islands(&self) -> Uf {
         let mut uf = Uf::new(self.objs.len());
-        let whole = |o: &Obj| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.owner);
-        join_copies(&mut uf, self.objs.iter().enumerate().filter(|(_, o)| whole(o)).map(|(i, o)| (o.owner, i)));
+        let is_whole = |o: &Obj| whole(self.infos[o.info].kind) && !self.unplated.contains(&o.owner);
+        join_copies(&mut uf, self.objs.iter().enumerate().filter(|(_, o)| is_whole(o)).map(|(i, o)| (o.owner, i)));
         uf
     }
 

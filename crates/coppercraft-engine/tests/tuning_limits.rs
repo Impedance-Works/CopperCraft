@@ -82,6 +82,21 @@ fn a_long_track_is_fitted_quickly() {
     }
 }
 
+#[test]
+fn a_bump_size_of_zero_or_less_is_refused() {
+    for (ask, word) in [
+        (json!({"net": "A", "target": "26mm", "amplitude": "1mm", "spacing": "-0.2mm"}), "spacing"),
+        (json!({"net": "A", "target": "26mm", "amplitude": "1mm", "spacing": "0mm"}), "spacing"),
+        (json!({"net": "A", "target": "26mm", "amplitude": "0mm", "spacing": "0.4mm"}), "amplitude"),
+    ] {
+        let (mut s, _) = straight(20.0);
+        let was = board(&s).clone();
+        let e = s.run("pcb.route.tune_length", ask.clone()).unwrap_err().to_string();
+        assert!(e.contains(word) && e.contains("above 0"), "{ask}: {e}");
+        assert_eq!(*board(&s), was, "{ask}");
+    }
+}
+
 /// The net is as long as its shortest way, whatever the bumps add on the other.
 #[test]
 fn bumps_beside_a_shorter_way_are_refused() {

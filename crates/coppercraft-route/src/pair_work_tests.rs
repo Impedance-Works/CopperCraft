@@ -158,14 +158,14 @@ fn recorded_moves_give_the_copper_they_gave() {
     let mut open = board();
     (0..12).for_each(|k| track(&mut open, 2, p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13)), p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13) + 3.0)));
     let dense = thicket();
-    let recorded = [(&dense, Mode::Walkaround, (2, 360, 378_347, 419_188)), (&dense, Mode::HugPush, (2, 360, 378_345, 1_633_863)), (&dense, Mode::Shove, (2, 362, 378_102, 1_835_434)), (&open, Mode::Walkaround, (54, 856, 2_478_772, 48_825)), (&open, Mode::HugPush, (56, 856, 2_478_896, 87_579)), (&open, Mode::Shove, (56, 856, 2_478_896, 87_692))];
-    for (b, mode, want) in recorded {
+    let recorded = [(&dense, Mode::Walkaround, (2, 360, 378_347, 419_004)), (&dense, Mode::HugPush, (2, 360, 378_345, 1_633_665)), (&dense, Mode::Shove, (2, 362, 378_102, 1_835_434)), (&open, Mode::Walkaround, (54, 856, 2_478_772, 48_825)), (&open, Mode::HugPush, (56, 856, 2_478_896, 87_579)), (&open, Mode::Shove, (56, 856, 2_478_896, 87_692))];
+    let got = recorded.map(|(b, mode, _)| {
         let made = sweep(&mut steer(b, SteerOptions { mode, ..Default::default() }));
         let tracks: Vec<&Seg> = made.iter().flat_map(|(m, _)| m.pos.tracks.iter().chain(&m.neg.tracks)).collect();
         let length: f64 = tracks.iter().map(|t| t.a.distance(t.b)).sum();
-        let got = (made.iter().filter(|(m, _)| m.reached).count(), tracks.len(), (length / 1e3).round() as i64, made.iter().map(|(_, n)| n).sum::<usize>());
-        assert_eq!(got, want, "{mode:?}");
-    }
+        (made.iter().filter(|(m, _)| m.reached).count(), tracks.len(), (length / 1e3).round() as i64, made.iter().map(|(_, n)| n).sum::<usize>())
+    });
+    assert_eq!(got, recorded.map(|r| r.2));
 }
 
 /// A board made ready can be used for the next start after one that was refused, and the pair is the

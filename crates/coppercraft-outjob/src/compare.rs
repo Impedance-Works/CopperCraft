@@ -538,7 +538,7 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
         v.iter().filter(|f| coppercraft_gerber::read::is_fab_file(&base(f))).map(|f| {
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
             let (l, x2) = read_text_with_x2(&f.rel, &text);
-            let mut key = format!("{:?} {:?} {:?}{}", l.kind, l.side, l.copper, if l.function.contains("NonPlated") { " NonPlated" } else { "" });
+            let mut key = format!("{:?} {:?} {:?}{}", l.kind, l.side, l.copper, if l.non_plated() { " NonPlated" } else { "" });
             // Each blind or buried span is a layer of its own.
             if l.function.contains("Blind") || l.function.contains("Buried") {
                 key = format!("{key} {}", l.function);
@@ -850,6 +850,15 @@ mod tests {
             fabs(&mut rep, std::slice::from_ref(&ours), std::slice::from_ref(&theirs), Tolerance::default());
             assert!(!rep.passed() && rep.checks.iter().any(|c| c.kind == "drill" && !c.ok), "{:?}", rep.checks);
         }
+    }
+
+    #[test]
+    fn npth_drill_without_x2_matches_our_npth_file() {
+        let ours = File { rel: "board-NPTH.drl".into(), bytes: "M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nMETRIC\nT1C1.0\n%\nT1\nX0Y0\nM30\n".as_bytes().to_vec() };
+        let theirs = File { rel: "board-NPTH.drl".into(), bytes: "M48\nMETRIC\nT1C1.0\n%\nT1\nX0Y0\nM30\n".as_bytes().to_vec() };
+        let mut report = Report::default();
+        fabs(&mut report, std::slice::from_ref(&ours), &[theirs], Tolerance::default());
+        assert!(report.passed(), "{:?}", report.checks);
     }
 
     #[test]

@@ -600,14 +600,22 @@ fn fanout_vias_of_one_command_keep_clear_of_each_other() {
     assert_eq!(hole_errors(&s), Vec::<String>::new(), "{:?}", via_spots(&s));
 }
 
-/// A layer change keeps clear of its own net's holes, and on a plated hole of the net needs no via.
+/// A layer change keeps clear of its own net's holes, and on the copper of a plated pad of the net
+/// needs no via: the pad joins the layers, in its hole and beside it.
 #[test]
 fn a_routed_via_keeps_clear_of_holes_of_its_own_net() {
     let mut s = session();
-    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["24.6mm", "10mm"], "via", ["25mm", "15mm"]]})).unwrap_err().to_string();
+    // Just off the pad, which reaches 24.5 mm, a via's hole is still too near the pad's.
+    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["24.45mm", "10mm"], "via", ["25mm", "15mm"]]})).unwrap_err().to_string();
     assert!(err.contains("the hole of Pad R2-1 (A)"), "{err}");
-    s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1", "via", ["25mm", "15mm"]]})).unwrap();
-    assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
+    for on_pad in [json!("R2.1"), json!(["24.6mm", "10mm"])] {
+        let mut s = session();
+        s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [on_pad, "via", ["25mm", "15mm"]]})).unwrap();
+        assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
+        // The route stops in the open, so its end is all DRC has to say.
+        let said: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).iter().map(|v| v.message.clone()).collect();
+        assert!(said.len() == 1 && said[0].contains("ends at (25.000, 15.000) mm"), "{said:#?}");
+    }
 }
 
 /// Stitching vias keep clear of the holes of the net's own pads, so DRC has none to drop.

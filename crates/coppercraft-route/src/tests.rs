@@ -42,9 +42,23 @@ fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
 }
 
 fn via(b: &mut Board, net: u32, at: Point) -> Id {
+    via_between(b, net, at, Layer::Copper(0), Layer::Copper(1))
+}
+
+fn via_between(b: &mut Board, net: u32, at: Point, from: Layer, to: Layer) -> Id {
     let id = Id(next_id(b));
-    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() }) }.into());
     id
+}
+
+fn track_on(b: &mut Board, net: u32, layer: Layer, pts: &[Point]) -> Vec<Id> {
+    pts.windows(2)
+        .map(|w| {
+            let id = Id(next_id(b));
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer, a: w[0], b: w[1], width: mm(0.25) } }.into());
+            id
+        })
+        .collect()
 }
 
 fn route(b: &Board, mode: Mode) -> InteractiveRoute {
@@ -144,6 +158,34 @@ fn shove_moves_a_via_and_its_track() {
     assert_clean(&b);
 }
 
+/// A blind via moves only the lines that end on it on the layers it reaches.
+#[test]
+fn a_shoved_via_leaves_tracks_on_layers_it_does_not_reach() {
+    let mut b = planes(board(), false);
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    via_between(&mut b, 1, p(15.0, 10.4), Layer::Copper(0), Layer::Copper(1));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let below = track_on(&mut b, 1, Layer::Copper(3), &[p(15.0, 14.0), p(15.0, 10.4)])[0];
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
+    assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Line { ids, .. } if ids.contains(&below))), "the track below followed the blind via: {:?}", prop.moved);
+}
+
+/// A blind via does not split a track line on a layer it does not reach.
+#[test]
+fn a_blind_via_does_not_split_a_line_on_another_layer() {
+    let mut b = planes(board(), false);
+    via_between(&mut b, 1, p(15.0, 10.3), Layer::Copper(0), Layer::Copper(1));
+    let ids = track_on(&mut b, 1, Layer::Copper(3), &[p(10.0, 10.3), p(15.0, 10.3), p(20.0, 10.3)]);
+    let (i, j) = (b.items.iter().position(|it| it.id == ids[0]).unwrap(), b.items.iter().position(|it| it.id == ids[1]).unwrap());
+    let r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), Some(Layer::Copper(3)), Options::default()).expect("start");
+    let (items, pts) = r.line(i);
+    assert_eq!(items, vec![i, j]);
+    assert_eq!(pts, vec![p(10.0, 10.3), p(15.0, 10.3), p(20.0, 10.3)]);
+}
+
 /// A via pushed aside does not land on a hole of its own net, whose copper it may touch.
 #[test]
 fn a_shoved_via_keeps_clear_of_a_hole_of_its_own_net() {
@@ -206,6 +248,26 @@ fn switch_layer_places_a_via_and_continues_on_bottom() {
     let (b, c) = commit(&b, r);
     assert_eq!(c.vias.len(), 1);
     assert!(c.tracks.iter().any(|t| t.layer == Layer::Copper(1)));
+    assert_clean(&b);
+}
+
+#[test]
+fn a_layer_change_on_a_vias_copper_reuses_it() {
+    let mut b = board();
+    if let Kind::Pad(pd) = &mut b.items[1].kind {
+        pd.layer = Layer::MultiLayer;
+        pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    via(&mut b, 0, p(12.0, 10.0));
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(12.2, 10.0));
+    assert!(prop.reached, "{prop:?}");
+    let v = r.switch_layer().expect("the existing via leads to the bottom");
+    assert_eq!(v.at, p(12.2, 10.0));
+    assert_eq!(r.layer(), Layer::Copper(1));
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.vias.is_empty(), "no second via on the first: {:?}", c.vias);
     assert_clean(&b);
 }
 

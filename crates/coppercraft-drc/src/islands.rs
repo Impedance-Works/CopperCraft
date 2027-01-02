@@ -15,7 +15,7 @@ impl Ctx<'_> {
             if p.remove_islands || p.net.or(item.net).is_none() {
                 return None;
             }
-            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(self.board, item, p)) };
             // A repour never removes copper from a plane, so island removal is no help there.
             let plane = matches!(p.layer, Layer::Plane(_)) || coppercraft_model::copper::plane(self.board, p.layer).is_some();
             let help = if plane { "join it to the net with a via or pad of that net, or move what cuts it off" } else { "turn island removal on (pcb.pour.set) or connect it" };
@@ -109,6 +109,29 @@ mod tests {
         // Joined to the first piece, it is part of the net.
         let b = board(vec![rect(0.0, 0.0, 4.0, 4.0), rect(3.0, 0.0, 7.0, 4.0)]);
         assert!(check(&b).iter().all(|v| v.kind != Kind::Unrouted), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn same_named_pours_are_told_apart_by_layer_and_net() {
+        let b = with_items(vec![
+            track(1, Some(NetId(0)), (0.5, 2.0), (3.5, 2.0)),
+            pour(2, "GND", Some(NetId(0)), false, vec![rect(0.0, 0.0, 4.0, 4.0), rect(10.0, 0.0, 14.0, 4.0)]),
+            pcb::Item {
+                id: Id(3), origin: None, net: Some(NetId(1)),
+                kind: pcb::Kind::Pour(Pour { name: "GND".into(), layer: Layer::Copper(1), outline: rect(-1.0, -1.0, 40.0, 6.0).outline, net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 }),
+            },
+        ]);
+        let v = unrouted(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("pour \"GND\" (Top Layer, A) has a piece"), "{}", v[0].message);
+        // A unique name keeps its old wording, without layer and net.
+        let b = with_items(vec![
+            track(1, Some(NetId(0)), (0.5, 2.0), (3.5, 2.0)),
+            pour(2, "GND", Some(NetId(0)), false, vec![rect(0.0, 0.0, 4.0, 4.0), rect(10.0, 0.0, 14.0, 4.0)]),
+        ]);
+        let v = unrouted(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("pour \"GND\" has a piece") && !v[0].message.contains("(Top Layer"), "{}", v[0].message);
     }
 
     #[test]

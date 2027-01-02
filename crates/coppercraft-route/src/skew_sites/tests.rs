@@ -15,7 +15,11 @@ fn add_track(b: &mut Board, id: u64, net: u32, layer: Layer, a: Point, c: Point)
 }
 
 fn add_via(b: &mut Board, id: u64, net: u32, at: Point) {
-    b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
+    add_via_between(b, id, net, at, Layer::Copper(0), Layer::Copper(1));
+}
+
+fn add_via_between(b: &mut Board, id: u64, net: u32, at: Point, from: Layer, to: Layer) {
+    b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from, to, mask: Default::default() }) }.into());
 }
 
 fn stack(b: &mut Board) {
@@ -24,6 +28,12 @@ fn stack(b: &mut Board) {
         pcb::StackLayer { layer: None, name: "D1".into(), kind: pcb::StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None },
         pcb::StackLayer { layer: Some(Layer::Copper(1)), name: "L2".into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None },
     ];
+}
+
+fn stack_four(b: &mut Board) {
+    let cu = |n| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let d = |i, t| pcb::StackLayer { layer: None, name: format!("D{i}"), kind: pcb::StackKind::Dielectric, thickness: t, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+    b.stack.layers = vec![cu(0), d(0, mm(0.2)), cu(1), d(1, mm(0.3)), cu(2), d(2, mm(0.4)), cu(3)];
 }
 
 fn bend_board_with_points() -> (Board, f64, Point, Point) {
@@ -153,6 +163,23 @@ fn a_matched_via_pair_has_no_site() {
     add_track(&mut b, 13, 1, bottom, p(5.0, 0.5), p(10.0, 0.5));
     let sites = skew_sites(&b, NetId(0), NetId(1)).unwrap();
     assert!(sites.is_empty(), "{sites:?}");
+}
+
+#[test]
+fn a_through_via_to_bottom_is_one_site_with_all_its_length() {
+    let mut b = board();
+    stack_four(&mut b);
+    let (top, bottom) = (Layer::Copper(0), Layer::Copper(3));
+    add_track(&mut b, 1, 0, top, p(0.0, 0.0), p(5.0, 0.0));
+    add_via_between(&mut b, 2, 0, p(5.0, 0.0), top, bottom);
+    add_track(&mut b, 3, 0, bottom, p(5.0, 0.0), p(10.0, 0.0));
+    add_track(&mut b, 11, 1, top, p(0.0, 0.5), p(10.0, 0.5));
+    let sites = skew_sites(&b, NetId(0), NetId(1)).unwrap();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(sites[0].at, p(5.0, 0.0));
+    assert_eq!(sites[0].layer, top);
+    assert_eq!(sites[0].shorter, NetId(1));
+    assert!((sites[0].amount as f64 - 1_005_000.0).abs() <= 2_000.0, "{}", sites[0].amount);
 }
 
 #[test]

@@ -43,7 +43,8 @@ two tracks side by side at the DiffPairsRouting rule's width and gap, going arou
 short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
 width and gap that profile solves to on the layer instead, and DRC checks the pair against those: tracks at the
 profile width, never closer than its gap. A Width rule naming a profile starts interactive routes (P,T) at the
-width it solves to on the current layer, and switching layers mid-route takes that layer's width. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
+width it solves to on the current layer, and switching layers mid-route takes that layer's width. DRC, retrace
+(`pcb.route.retrace_selected`) and the Width note in Properties use that solved width too. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
 ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
 first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
 `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
@@ -102,7 +103,7 @@ To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to
 shorter net until it matches the longer one; when a group MatchedLengths rule covers several pairs (every USB
 port to the same length), both nets go up to that group's longest net (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
-optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
+optional and must be above 0. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
 up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from` chooses where the target comes from: `"manual"` needs a `target` length (it wins even when a rule covers the net), `"net"` needs `match_to` (that net's routed length; with a pair, a net of another pair), and `"rules"` takes the longest net of the MatchedLengths rule covering it; a `target` given with `"rules"` leaves a net already on it alone, and with no rule covering the net it refuses rather than falling back. A pair tuned to a target, whether manual, another net or the rules, grows both its nets together and keeps their gap. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track

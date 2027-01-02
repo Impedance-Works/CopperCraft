@@ -45,11 +45,11 @@ impl Ctx<'_> {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
             let info = self.info(item, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
-            if rule.get("ALLOWMODIFIED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            if rule.get("ALLOWMODIFIED").and_then(coppercraft_rules::rule::parse_bool) == Some(true) {
                 continue;
             }
             let what = if p.fill.is_empty() { "has not been poured" } else { "is out of date: the copper around it changed since it was poured" };
-            let name = if p.name.is_empty() { id.0.to_string() } else { format!("{:?}", p.name) };
+            let name = if p.name.is_empty() { id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
             let message = format!("{}: pour {name} {what}; repour it (T,G,A or pcb.pour.repour)", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(id)] });
@@ -60,10 +60,10 @@ impl Ctx<'_> {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
             let info = self.info(item, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
-            if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            if rule.get("ALLOWSHELVED").and_then(coppercraft_rules::rule::parse_bool) == Some(true) {
                 continue;
             }
-            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
             let message = format!("{}: pour {name} is shelved; unshelve it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(item.id)] });
@@ -85,7 +85,7 @@ impl Ctx<'_> {
                 if oj.layer != oi.layer || oj.geo.bbox.min.x > oi.geo.bbox.max.x + TOUCH as Coord {
                     break;
                 }
-                if oi.owner == oj.owner || !(oi.is_pad || oj.is_pad) || !oi.geo.bbox.inflate(1).intersects(&oj.geo.bbox) {
+                if oi.net != oj.net || oi.owner == oj.owner || !(oi.is_pad || oj.is_pad) || !oi.geo.bbox.inflate(1).intersects(&oj.geo.bbox) {
                     continue;
                 }
                 if distance(&oi.geo, &oj.geo).0 <= TOUCH {
@@ -202,8 +202,10 @@ mod tests {
         // A rule that allows modified pours lets it pass.
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
         p.fill.clear();
-        b.rules[0].set("ALLOWMODIFIED", "TRUE");
-        assert!(kinds(&b).is_empty());
+        for allowed in ["TRUE", "T", "1", " t "] {
+            b.rules[0].set("ALLOWMODIFIED", allowed);
+            assert!(kinds(&b).is_empty(), "{allowed}");
+        }
     }
 
     #[test]
@@ -222,8 +224,10 @@ mod tests {
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon], "{v:?}");
         assert!(v[0].message.contains("shelved"), "{}", v[0].message);
-        b.rules[0].set("ALLOWSHELVED", "TRUE");
-        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        for allowed in ["TRUE", "T", "1", " t "] {
+            b.rules[0].set("ALLOWSHELVED", allowed);
+            assert!(kinds(&b).is_empty(), "{allowed}: {:?}", check(&b));
+        }
     }
 
     #[test]
@@ -236,6 +240,23 @@ mod tests {
         assert!(v[0].message.contains("is on net A") && !v[0].message.contains(", net A"), "{}", v[0].message);
         b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn copper_of_another_net_does_not_connect_a_pad() {
+        let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
+        b.nets.push(Net { name: "B".into() });
+        let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+        let mut other = track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0)));
+        other.net = Some(NetId(1));
+        b.items.push(other.into());
+        let v = check(&b);
+        assert!(v.iter().any(|v| v.kind == Kind::Short), "{v:?}");
+        assert!(v.iter().any(|v| v.kind == Kind::UnconnectedPin && v.items == [ItemRef::Item(Id(1))]), "{v:?}");
+        b.items.push(track(3, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(5.0), mm(9.0))).into());
+        let v = check(&b);
+        assert!(v.iter().all(|v| v.kind != Kind::UnconnectedPin), "{v:?}");
     }
 
     #[test]

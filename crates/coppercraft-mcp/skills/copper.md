@@ -16,7 +16,7 @@ or set `"settings": {"remove_islands": false}` for a plane on a net with no copp
 "shelved"); where pours overlap the earlier one takes the copper. A pour drawn wholly inside one of another net on its layer always goes before it, whatever
 their `order`, and lists it in `inside`.
 An Altium import also numbers a pour that is at least 60 % inside a larger one of another net to go just before it, as Altium fills them, so `order` can differ from the file's. A new pour goes first, or just below the pours it is drawn round or the filled pour of its own net that it joins;
-`"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down.
+`"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down, shelved ones included.
 `pcb.pour.set {"board": 0, "id": 50, "name": "GND plane"}` renames one pour. `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour not shelved once, first poured first) changes who wins where pours only partly overlap (`notes` says where the order does nothing), and
 `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never
 fill, because the pours of other nets listed there cover all of it: `pcb.pour.unblock {"board": 0, "id": 50}` moves it above them.

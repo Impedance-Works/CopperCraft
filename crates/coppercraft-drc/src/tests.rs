@@ -181,6 +181,51 @@ fn a_drag_does_not_open_connections_at_the_old_gaps_of_a_pour() {
     assert_eq!(ratsnest_in_drag(&b, &b).len(), 1, "and so is what has not moved");
 }
 
+/// A copper text's letters and strokes are separate pieces of copper: they join only where they
+/// touch, not because they share the text object.
+#[test]
+fn separate_strokes_of_one_copper_text_join_only_where_they_touch() {
+    let mut b = board();
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(2.0), mm(2.0)), text: "RST".into(), height: mm(4.0), width: None, stroke: mm(0.2), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
+    let segs = coppercraft_shapes::font::board_text(&text);
+    let mid = |s: &(Point, Point)| pt((s.0.x + s.1.x) / 2, (s.1.y + s.0.y) / 2);
+    let a = mid(segs.iter().min_by_key(|s| mid(s).x).unwrap());
+    let z = mid(segs.iter().max_by_key(|s| mid(s).x).unwrap());
+    let place = |id, at| {
+        let mut it = pad(id, "1", n(0), (0.0, 0.0));
+        if let pcb::Kind::Pad(p) = &mut it.kind {
+            p.at = at;
+        }
+        it
+    };
+    b.items = vec![Item { id: Id(1), origin: None, net: n(0), kind: pcb::Kind::Text(text) }, place(2, a), place(3, z)].into_iter().map(Into::into).collect();
+    assert_eq!(open(&b), [1; 3]);
+}
+
+/// A copper dimension's lines and its value are apart too: they join only where they touch.
+#[test]
+fn separate_shapes_of_one_copper_dimension_join_only_where_they_touch() {
+    let dim = coppercraft_model::dimension::Dimension::new(coppercraft_model::dimension::DimKind::Linear, Layer::Copper(0), vec![pt(mm(0.0), mm(10.0)), pt(mm(10.0), mm(10.0))]);
+    let shapes = dim.shapes();
+    let label = shapes.iter().find_map(|s| if let pcb::Kind::Text(t) = s { Some(t.clone()) } else { None }).unwrap();
+    let segs = coppercraft_shapes::font::board_text(&label);
+    let mid = |s: &(Point, Point)| pt((s.0.x + s.1.x) / 2, (s.0.y + s.1.y) / 2);
+    let a = mid(segs.iter().max_by_key(|s| mid(s).y).unwrap());
+    let (p, q) = shapes.iter().filter_map(|s| if let pcb::Kind::Track { a, b, .. } = s { Some((*a, *b)) } else { None }).min_by_key(|(a, b)| (a.x.min(b.x), a.y.min(b.y))).unwrap();
+    let z = pt((p.x + q.x) / 2, (p.y + q.y) / 2);
+    let place = |id, at| {
+        let mut it = pad(id, "1", n(0), (0.0, 0.0));
+        if let pcb::Kind::Pad(p) = &mut it.kind {
+            p.at = at;
+            p.size = pt(mm(0.4), mm(0.4));
+        }
+        it
+    };
+    let mut b = board();
+    b.items = vec![Item { id: Id(1), origin: None, net: n(0), kind: pcb::Kind::Dimension(dim) }, place(2, a), place(3, z)].into_iter().map(Into::into).collect();
+    assert_eq!(open(&b), [1; 3]);
+}
+
 #[test]
 fn through_pad_joins_layers() {
     let mut b = board();
@@ -575,6 +620,18 @@ fn off_the_board_is_judged_against_an_outline_with_arcs_and_rounded_joins() {
     let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::EdgeClearance], "{v:?}");
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(3))]);
+}
+
+#[test]
+fn a_board_edge_arc_at_the_clearance_rule_is_not_flagged_for_its_chords() {
+    let mut b = board();
+    b.outline = vec![Edge::Arc { arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(10.0), start: 0.0, sweep: 360.0 } }];
+    let mut p = pad(1, "1", n(0), (0.0, 0.0));
+    let pcb::Kind::Pad(x) = &mut p.kind else { unreachable!() };
+    (x.size, x.at) = (pt(mm(0.2), mm(0.2)), coppercraft_geom::Point::polar(pt(0, 0), mm(9.6), 1.0));
+    b.items = vec![p.into()];
+    let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert!(v.is_empty(), "{v:?}");
 }
 
 #[test]

@@ -158,7 +158,7 @@ impl Ctx<'_> {
                 }
                 kind => {
                     let Some((layer, shape)) = shapes::Shape::of(kind, xf) else { return };
-                    (layer, geos(shape, 2000), outline)
+                    (layer, geos(shape, ARC_TOLERANCE), outline)
                 }
             };
             let (list, s) = match layer {
@@ -546,6 +546,21 @@ mod tests {
     }
 
     #[test]
+    fn silk_arcs_are_measured_to_within_the_clearance_slack() {
+        let arc = item(1, None, pcb::Kind::Arc { layer: Layer::TopOverlay, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(10.0), start: 0.0, sweep: 360.0 }, width: mm(0.1) });
+        // Its edge is 1.5 um inside the 0.254 mm rule from the top of the arc.
+        let line = item(2, None, pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-5.0), mm(10.3525)), b: pt(mm(5.0), mm(10.3525)), width: mm(0.1) });
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![arc]).into());
+        b.components.push(part("U2", pt(0, 0), vec![line]).into());
+        b.rules.push(rule(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", mm(0.254)));
+        let v = check(&b);
+        let silk: Vec<_> = v.iter().filter(|v| v.kind == Kind::SilkToSilk).collect();
+        assert_eq!(silk.len(), 1, "{v:?}");
+        assert!(silk[0].message.contains("apart"), "{}", silk[0].message);
+    }
+
+    #[test]
     fn a_scoped_mask_expansion_rule_sets_the_openings_of_its_pads() {
         // 0.3 mm pads at 0.8 mm pitch: a 0.4 mm web at the default 0.05 mm expansion.
         let mut b = Board::default();
@@ -599,6 +614,17 @@ mod tests {
         assert!(kinds(&b).is_empty());
         b.items[1] = via(2, 0.6, Layer::Copper(0), Layer::Copper(3)).into();
         assert!(kinds(&b).is_empty());
+    }
+
+    /// Two parts that share a designator have holes with the same reference, but they are still
+    /// two holes to compare.
+    #[test]
+    fn duplicate_part_designators_do_not_hide_a_hole_pair() {
+        let mut b = Board::default();
+        b.components.push(part("R?", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
+        b.components.push(part("R?", pt(mm(0.6), 0), vec![pad("1", pt(0, 0), mm(1.0), Some(mm(0.5)))]).into());
+        let found: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::HoleToHole).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 
     #[test]

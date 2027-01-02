@@ -674,6 +674,22 @@ fn silk_inside_a_hole_of_a_mask_opening_is_kept() {
 }
 
 #[test]
+fn silk_inside_a_hole_of_a_mask_opening_is_not_cut() {
+    let mut b = board();
+    let square = |r: f64| vec![pt(mm(10.0 - r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 + r)), pt(mm(10.0 - r), mm(10.0 + r))];
+    let ring = Polygon { outline: square(4.0), holes: vec![square(2.0)] };
+    b.components.clear();
+    b.items = vec![
+        item(Kind::Region { layer: Layer::TopSolder, polygon: ring, kind: RegionKind::Copper }).into(),
+        item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(9.0), mm(10.0)), b: pt(mm(11.0), mm(10.0)), width: mm(0.2) }).into(),
+    ];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(silk_cuts(&b, &Options::default()).is_empty());
+    assert!(silk_warnings(&b, &Options::default()).is_empty());
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
+}
+
+#[test]
 fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
