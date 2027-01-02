@@ -522,29 +522,36 @@ pub fn shield(board: &Board, net: NetId, nets: &[NetId], pitch: Coord, via: ViaS
 /// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
 /// (thermal vias), is not one.
 pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
-    let mut ends: Vec<(Option<NetId>, Point, Coord)> = vec![];
-    let mut runs: Vec<(NetId, Point, Point, Coord)> = vec![];
+    let copper = layers(board);
+    let mut ends: Vec<(Option<NetId>, Point, Coord, usize)> = vec![];
+    let mut runs: Vec<(NetId, Point, Point, Coord, usize)> = vec![];
     for i in &board.items {
-        let (points, width) = match &i.kind {
-            pcb::Kind::Track { a, b, width, .. } => (vec![*a, *b], *width),
-            pcb::Kind::Arc { arc, width, .. } => (arc.flatten(10_000), *width),
+        let (layer, points, width) = match &i.kind {
+            pcb::Kind::Track { layer, a, b, width } => (*layer, vec![*a, *b], *width),
+            pcb::Kind::Arc { layer, arc, width } => (*layer, arc.flatten(10_000), *width),
             _ => continue,
         };
-        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (i.net, *p, width)));
+        let Some(layer) = position(&copper, layer) else { continue };
+        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (i.net, *p, width, layer)));
         if let Some(net) = i.net {
-            runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width)));
+            runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width, layer)));
         }
     }
-    let pads: Vec<Spot> = spots(board, &layers(board), |_| true).into_iter().filter(|s| s.kind != Anchor::Via).collect();
+    let pads: Vec<Spot> = spots(board, &copper, |_| true).into_iter().filter(|s| s.kind != Anchor::Via).collect();
     board.items.iter().filter_map(|i| {
         let pcb::Kind::Via(v) = &i.kind else { return None };
         if net.is_some_and(|n| i.net != Some(n)) {
             return None;
         }
+        let span = match (position(&copper, v.from), position(&copper, v.to)) {
+            (Some(a), Some(b)) => Some(a.min(b)..=a.max(b)),
+            _ => None,
+        };
+        let spans = |lp: usize| span.as_ref().is_none_or(|s| s.contains(&lp));
         let reach = |w: Coord| (v.diameter + w) as f64 / 2.0;
-        let used = ends.iter().any(|(n, p, w)| i.net == *n && p.distance(v.at) <= reach(*w))
-            || runs.iter().any(|(n, a, b, w)| i.net == Some(*n) && distance_to_segment(v.at, *a, *b) <= reach(*w))
-            || pads.iter().any(|p| i.net == Some(p.net) && p.contains(v.at));
+        let used = ends.iter().any(|(n, p, w, lp)| i.net == *n && spans(*lp) && p.distance(v.at) <= reach(*w))
+            || runs.iter().any(|(n, a, b, w, lp)| i.net == Some(*n) && spans(*lp) && distance_to_segment(v.at, *a, *b) <= reach(*w))
+            || pads.iter().any(|p| i.net == Some(p.net) && p.layers.iter().any(|&l| spans(l)) && p.contains(v.at));
         (!used).then_some(i.id)
     }).collect()
 }
@@ -570,6 +577,27 @@ mod tests {
         // From the far side of the via to 0.6 mm past its edge, and as wide as the via.
         assert!((r.min.x + 300_000).abs() < 2_000 && (r.max.x - 900_000).abs() < 2_000, "{r:?}");
         assert!((r.max.y - 300_000).abs() < 2_000 && (r.min.y + 300_000).abs() < 2_000, "{r:?}");
+    }
+
+    fn four_layer_board() -> Board {
+        let row = |i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        Board { nets: vec![pcb::Net { name: "GND".into() }], stack: pcb::LayerStack { layers: (0..4).map(row).collect() }, ..Default::default() }
+    }
+
+    #[test]
+    fn a_stitching_via_only_counts_copper_on_layers_it_spans() {
+        let via = Id(1);
+        let make = |kind: pcb::Kind| {
+            let mut b = four_layer_board();
+            b.items.push(pcb::Item { id: via, origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
+            b.items.push(pcb::Item { id: Id(2), origin: None, net: Some(NetId(0)), kind }.into());
+            b
+        };
+        let track = |layer| pcb::Kind::Track { layer, a: pt(-1_000_000, 0), b: pt(1_000_000, 0), width: 250_000 };
+        assert_eq!(stitching_vias(&make(track(Layer::Copper(3))), Some(NetId(0))), vec![via]);
+        let pad = pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(3), shape: PadShape::Round, size: pt(600_000, 600_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) });
+        assert_eq!(stitching_vias(&make(pad), Some(NetId(0))), vec![via]);
+        assert!(stitching_vias(&make(track(Layer::Copper(1))), Some(NetId(0))).is_empty());
     }
 
     #[test]
