@@ -91,6 +91,8 @@
  `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
  built this way (pours, holes, text, design.check, outjob.run).
 
+For drawing style (not an electrical check, and not part of ERC or design.check), run `sch.style.check {sheet?}` after drawing: it lists findings with `fix` and `counts` for supply and ground direction, active-low names, portrait sheets, interface signals that need a harness, supply names, off-grid pins and wires, sheets outside the hierarchy and backwards ports.
+
 ## Electrical rule waivers
 
 - Use `sch.place.no_erc {pin: "J1.A8"}` to mark a pin as open on purpose: with no `violation` the marker suppresses everything at that spot. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind, or a list of kinds. Change a placed marker with `sch.set_property {sheet, id, name: "violation", value: "no_load"}` (`""` for everything). A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.

@@ -141,7 +141,7 @@ fn common(groups: &[Group]) -> Vec<Field> {
 
 impl Shell {
     /// The view of the selection, worked out again only when it could have changed.
-    fn view(&mut self) -> Option<Box<View>> {
+    pub(super) fn view(&mut self) -> Option<Box<View>> {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
         let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
@@ -410,7 +410,11 @@ impl Shell {
             return self.choose_footprint(to);
         }
         if let (Ed::Eyed(on), Value::Null, Some(Sel::Sheet { sheet, id })) = (set.ed, &set.value, one) {
-            let name = if set.prop == "designator" { "Designator" } else { "Value" };
+            let name = match &v.extra {
+                _ if set.prop == "designator" => "Designator",
+                Extra::Part { item, .. } if let sch::Kind::Component(c) = &item.kind => super::super::panels::value_text(c),
+                _ => "Value",
+            };
             self.engine("sch.component.set_param", json!({"sheet": sheet, "id": id, "name": name, "visible": !on}));
             return;
         }

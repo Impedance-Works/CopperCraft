@@ -163,6 +163,7 @@ mod set_package;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
+mod sch_style;
 mod sch_more;
 mod netparams;
 mod edit2;
@@ -305,6 +306,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
+    v.extend(sch_style::all());
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
