@@ -747,7 +747,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
                     let (a, b) = (p2(g, "start"), p2(g, "end"));
                     let pts = [a, (b.0, a.1), b, (a.0, b.1)].map(local).to_vec();
                     // With no fill written, a shape with no line width is solid.
-                    if filled(g) || g.find("fill").is_none() && w == 0 {
+                    if filled(g) || g.find("fill").is_none() && stroke_of(g) <= 0.0 {
                         for &layer in &on_layers {
                             items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
                         }
@@ -761,7 +761,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
                 Some("gr_circle") => {
                     let (c0, e) = (p2(g, "center"), p2(g, "end"));
                     let r = ((e.0 - c0.0).powi(2) + (e.1 - c0.1).powi(2)).sqrt();
-                    if filled(g) || g.find("fill").is_none() && w == 0 {
+                    if filled(g) || g.find("fill").is_none() && stroke_of(g) <= 0.0 {
                         let pts: Vec<Point> = (0..24).map(|i| {
                             let a = i as f64 * std::f64::consts::TAU / 24.0;
                             local((c0.0 + r * a.cos(), c0.1 + r * a.sin()))
