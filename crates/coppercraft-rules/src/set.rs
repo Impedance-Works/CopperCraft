@@ -1,5 +1,6 @@
 //! A rule set: priority resolution and Altium's defaults for a new PCB.
 
+use crate::clearance::Between;
 use crate::kind::RuleKind;
 use crate::query::ObjectInfo;
 use crate::rule::Rule;
@@ -27,7 +28,10 @@ pub fn applicable<'a>(rules: &'a [Rule], kind: &RuleKind, a: &dyn ObjectInfo, b:
 /// The board-wide rule of `kind` for callers with no object to test (Gerber defaults, KiCad
 /// project settings): the best priority rule whose scopes are `All`, else the best priority one.
 pub fn board_wide<'a>(rules: &'a [Rule], kind: &RuleKind) -> Option<&'a Rule> {
-    let v = of_kind(rules, kind);
+    let mut v = of_kind(rules, kind);
+    if *kind == RuleKind::Clearance {
+        v.retain(|r| r.between() == Between::Nets);
+    }
     v.iter().find(|r| r.queries().0.is_all() && (!r.kind().is_binary() || r.queries().1.is_all())).or(v.first()).copied()
 }
 

@@ -147,6 +147,7 @@ impl Info {
                 (info.name, info.hole) = (Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter));
                 info.pad_classes.extend(comp.map_or_else(Vec::new, |c| board.pad_classes_of(&c.designator, &p.name)));
             }
+            Kind::Text(t) => info.name = Some(t.text.clone()),
             Kind::Pour(p) => {
                 (info.name, info.polygon) = (Some(p.name.clone()), Some(p.name.clone()));
                 info.polygon_classes.extend(board.polygon_classes_of(&p.name));
@@ -157,7 +158,10 @@ impl Info {
         let mirror = comp.is_some_and(|c| Place::of(c).mirror());
         info.layer = match layer {
             Layer::TopOverlay | Layer::BottomOverlay => Some(if (layer == Layer::TopOverlay) != mirror { "Top Overlay" } else { "Bottom Overlay" }.into()),
-            _ => copper.name(layer, mirror),
+            _ => match copper.name(layer, mirror) {
+                Some(name) => Some(name),
+                None => Some(layer.title(copper.count())),
+            },
         };
         match comp {
             Some(c) => info.of(board, c, nets.part_classes.get(&c.designator.to_ascii_lowercase()).cloned().unwrap_or_default()),

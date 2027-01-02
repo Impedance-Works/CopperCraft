@@ -60,7 +60,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         return (kicad::netlist_of(design), Default::default());
     }
     let project = &*design.project;
-    let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
+    let mut psets: Vec<(usize, usize, Vec<coppercraft_model::Param>)> = vec![];
     let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
@@ -81,7 +81,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
     let mut global: HashMap<(Strength, String), usize> = HashMap::new();
-    let mut warnings: Vec<String> = design.issues.iter().map(|i| i.message.clone()).collect();
+    let mut warnings: Vec<(Option<usize>, String)> = design.issues.iter().map(|i| (None, i.message.clone())).collect();
     // `Repeat(SIG)` entries: (sheet, child, port, node of what the entry is wired to, channel).
     let mut fans: Vec<(usize, usize, String, Option<String>, channels::Repeat)> = vec![];
     // (sheet, name, node, touches a bus) for ports; entries carry the symbol's child sheet.
@@ -218,7 +218,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                 Kind::ParameterSet(p) => {
                     let n = uf.add();
                     points.push((n, p.at, true));
-                    psets.push((n, p.params.clone()));
+                    psets.push((si, n, p.params.clone()));
                     pset_items.push((si, item.id, n));
                     if directives::sets_a_blanket(sheet, p.at) {
                         on_blanket.insert(n);
@@ -335,7 +335,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     // of a bus entry join those of the port, each with the nets of the bus drawn on it ([`bus_ends`]).
     for (si, name, child) in &symbol_notes {
         if child.is_none() {
-            warnings.push(format!("sheet symbol {name} on {}: no sheet to open (check its file name)", project.sheets[*si].name));
+            warnings.push((Some(*si), format!("sheet symbol {name} on {}: no sheet to open (check its file name)", project.sheets[*si].name)));
         }
     }
     for (si, child, name, node, on_bus) in &entries {
@@ -348,7 +348,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
             uf.join(*node, *pnode);
             if bus_range(name).is_some() {
                 if !(*on_bus && *port_on_bus) {
-                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends, so its nets are not joined there", project.sheets[*si].name, project.sheets[*child].name));
+                    warnings.push((Some(*si), format!("bus {name} between {} and {} is not drawn on a bus at both ends, so its nets are not joined there", project.sheets[*si].name, project.sheets[*child].name)));
                 }
                 for i in 0..expand(name).len() {
                     bus_nets.join(&mut uf, &mut global, member(*node, i), member(*pnode, i));
@@ -356,7 +356,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
             }
         }
         if !found {
-            warnings.push(format!("sheet entry {name} on {} has no port {name} on sheet {}", project.sheets[*si].name, project.sheets[*child].name));
+            warnings.push((Some(*si), format!("sheet entry {name} on {} has no port {name} on sheet {}", project.sheets[*si].name, project.sheets[*child].name)));
         }
     }
 
@@ -365,15 +365,15 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         let (parent, below) = (&project.sheets[*si].name, &project.sheets[*child].name);
         let mut on_port = ports.iter().filter(|p| p.0 == *child && same(&p.1, name)).map(|p| p.2).peekable();
         if on_port.peek().is_none() {
-            warnings.push(format!("sheet entry Repeat({name}) on {parent} has no port {name} on sheet {below}"));
+            warnings.push((Some(*si), format!("sheet entry Repeat({name}) on {parent} has no port {name} on sheet {below}")));
         }
         let Some(bus) = bus else {
-            warnings.push(format!("sheet entry Repeat({name}) on {parent} is not wired to a bus with a range, so its channels are not joined to {parent}; end its wire on a bus labelled {name}[{}..{}]", ch.first, ch.last));
+            warnings.push((Some(*si), format!("sheet entry Repeat({name}) on {parent} is not wired to a bus with a range, so its channels are not joined to {parent}; end its wire on a bus labelled {name}[{}..{}]", ch.first, ch.last)));
             continue;
         };
         let (_, a, b, _) = bus_range(bus).unwrap_or_default();
         if a.abs_diff(b) < ch.last.abs_diff(ch.first) {
-            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b).saturating_add(1), ch.last - ch.first + 1));
+            warnings.push((Some(*si), format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b).saturating_add(1), ch.last - ch.first + 1)));
         }
         let Some(member) = fan_member(bus, ch) else { continue };
         let net = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &member)));
@@ -393,9 +393,9 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                 Some(&(m, first)) => {
                     uf.join(*n, m);
                     let said = spelling::said(first, &[name]);
-                    if first != name && !warnings.contains(&said) {
+                    if first != name && !warnings.iter().any(|(s, w)| *s == Some(*si) && w == &said) {
                         noted.push((said.clone(), NetIssue::Spelling, m));
-                        warnings.push(said);
+                        warnings.push((Some(*si), said));
                     }
                 }
                 None => {
@@ -414,7 +414,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         }
         for n in notes {
             places.insert(n.message.clone(), Place { sheet: n.sheet, at: n.at, items: vec![n.connector], names: Default::default() });
-            warnings.push(n.message);
+            warnings.push((Some(n.sheet), n.message));
         }
     }
 
@@ -422,7 +422,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     let end_items: HashMap<usize, coppercraft_model::Id> = if bus_notes.is_empty() { HashMap::new() } else { port_nodes.iter().map(|p| (p.2, p.1)).chain(entry_nodes.iter().map(|e| (e.1, e.0.1))).collect() };
     for (sheet, n) in bus_notes {
         places.insert(n.message.clone(), Place { sheet, at: n.at, items: end_items.get(&n.node).copied().into_iter().collect(), names: Default::default() });
-        warnings.push(n.message);
+        warnings.push((Some(sheet), n.message));
     }
 
     if naming.numbers {
@@ -480,14 +480,14 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                     let items = [t.a, t.b].into_iter().filter_map(|x| Some(item_nodes.iter().chain(&port_nodes).find(|i| i.2 == x)?.1)).collect();
                     places.insert(said.clone(), Place { sheet: t.sheet, at: t.at, items, names: [n, other].map(str::to_string) });
                     noted.push((said.clone(), NetIssue::Names, root));
-                    warnings.push(said);
+                    warnings.push((Some(t.sheet), said));
                 }
                 if !unplaced.is_empty() {
-                    warnings.push(format!("net {n} also named {}", unplaced.join(", ")));
+                    warnings.push((Some(si), format!("net {n} also named {}", unplaced.join(", "))));
                 }
                 for said in spelling::mixed(&nm) {
                     noted.push((said.clone(), NetIssue::Spelling, root));
-                    warnings.push(said);
+                    warnings.push((Some(si), said));
                 }
                 // A channel's own name already keeps its nets apart, so it takes no number too.
                 (number.filter(|_| suffix.is_empty()).map_or_else(|| channels::net_name(n, &suffix), |number| naming::numbered(n, number)), si)
@@ -518,8 +518,8 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
             }
             // Sheet-local names repeat normally; with global names it means two nets that look like one.
             if !local_labels {
-                warnings.push(format!("two separate nets are named {name}: the one on sheet {} is called {unique}. If they are one net, name both the same way (net label, power port or port); if not, rename one", project.sheets.get(sheet).map_or("", |s| s.name.as_str())));
-                about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Duplicate, unique.clone()));
+                warnings.push((Some(sheet), format!("two separate nets are named {name}: the one on sheet {} is called {unique}. If they are one net, name both the same way (net label, power port or port); if not, rename one", project.sheets.get(sheet).map_or("", |s| s.name.as_str()))));
+                about.insert(warnings[warnings.len() - 1].1.clone(), (NetIssue::Duplicate, unique.clone()));
             }
         }
         seen.insert(fold(&unique));
@@ -527,7 +527,9 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    joints::split_pins(&out, &mut warnings, &mut about);
+    let mut split = vec![];
+    joints::split_pins(&out, &mut split, &mut about);
+    warnings.extend(split.into_iter().map(|w| (None, w)));
     about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
     let found = port_scope::find(&mut uf, &port_scope::Scope { from_altium: by_place, project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
     let (port_scope, port_scope_unknown, port_scope_has_board) = port_scope::resolve(found, &out, design);
@@ -549,8 +551,8 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         }
     }
     // A net's own directives come before those of its bus, so they win.
-    psets.sort_by_key(|(n, _)| bus_nets.contains_key(n));
-    for (n, ps) in psets {
+    psets.sort_by_key(|(_, n, _)| bus_nets.contains_key(n));
+    for (si, n, ps) in psets {
         match root_name.get(&uf.find(n)) {
             Some(name) => params.entry(name.clone()).or_default().extend(ps),
             None if on_blanket.contains(&n) => {}
@@ -560,16 +562,17 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                 let ps: Vec<_> = ps.into_iter().filter(|p| !named || !["DifferentialPair", "Polarity"].iter().any(|x| p.name.eq_ignore_ascii_case(x))).collect();
                 bus_nets[&n].iter().for_each(|net| params.entry(net.clone()).or_default().extend(ps.iter().cloned()));
             }
-            None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
+            None => warnings.push((Some(si), format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", ")))),
         }
     }
     let bus_directives = pset_items.iter().filter_map(|(si, id, n)| Some(((*si, *id), bus_nets.get(n)?.clone()))).collect();
     let directives = pset_items.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     if project.sheets.len() > design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0) {
-        // Each channel says the same of its own copy of the sheet.
+        // Each channel says the same of its own copy of the sheet; another sheet keeps its own.
         let mut said = HashSet::new();
-        warnings.retain(|w| said.insert(w.clone()));
+        warnings.retain(|(si, w)| said.insert((si.and_then(|si| design.instances.get(si)).map(|i| i.sheet), w.clone())));
     }
+    let warnings: Vec<String> = warnings.into_iter().map(|(_, w)| w).collect();
     if every {
         // Altium also calls a signal of a harness by the harness's name and its own.
         for (si, ii, entry, n) in &harness_nodes {

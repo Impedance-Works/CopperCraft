@@ -106,6 +106,106 @@ fn an_altium_channel_inside_an_earlier_symbol_comes_first() {
 }
 
 #[test]
+fn channels_keep_boolean_pair_parameters_and_suffix_pair_names() {
+    let mut p = repeated(&[("A", &[]), ("B", &[])]);
+    for value in ["True", "False", "CLK"] {
+        push(&mut p.sheets[1], Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+            at: pt(0, 0),
+            angle: 0.0,
+            name: String::new(),
+            params: vec![coppercraft_model::Param { name: "DifferentialPair".into(), value: value.into() }],
+            ..Default::default()
+        }));
+    }
+    let d = channels::expand(&p);
+    let mut values: Vec<String> = d.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| match &i.kind {
+        Kind::ParameterSet(p) => coppercraft_model::param(&p.params, "DifferentialPair").map(str::to_string),
+        _ => None,
+    }).collect();
+    values.sort();
+    assert_eq!(values, ["CLK.1", "CLK.2", "False", "False", "True", "True"]);
+}
+
+#[test]
+fn repeated_sheets_do_not_drop_the_same_warning_from_another_sheet() {
+    for scope in [None, Some("KiCad")] {
+        let mut p = repeated(&[("A", &[]), ("B", &[])]);
+        if let Some(scope) = scope {
+            p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+        }
+        for name in ["One", "Two"] {
+            let mut s = named(name);
+            push(&mut s, Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+                at: pt(0, 0),
+                angle: 0.0,
+                name: String::new(),
+                params: vec![coppercraft_model::Param { name: "ClassName".into(), value: "X".into() }],
+                ..Default::default()
+            }));
+            p.sheets.push(s.into());
+        }
+        let n = netlist(&p);
+        let w: Vec<_> = n.warnings.iter().filter(|w| w.contains("touches no net")).collect();
+        assert_eq!(w.len(), 2, "{scope:?}: {:?}", n.warnings);
+    }
+}
+
+#[test]
+fn a_diff_pair_directive_on_a_bus_uses_every_channels_nets() {
+    let mut p = repeated(&[("A", &[]), ("B", &[])]);
+    {
+        let child = &mut *p.sheets[1];
+        push(child, Kind::Bus { points: vec![pt(mil(3000.0), mil(500.0)), pt(mil(3000.0), mil(2500.0))], style: Default::default() });
+        for (i, (net, des)) in [("D0", "R3"), ("D1", "R4")].into_iter().enumerate() {
+            let y = 1100.0 + 1000.0 * i as f64;
+            place(child, "RES-0603", des, (4000.0, y), 0.0);
+            push(child, Kind::BusEntry { a: pt(mil(3000.0), mil(y - 100.0)), b: pt(mil(3100.0), mil(y)) });
+            wire(child, &[(3100.0, y), (3800.0, y)]);
+            label(child, net, (3300.0, y));
+        }
+        label(child, "D[0..1]", (3000.0, 2400.0));
+        push(child, Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+            at: pt(mil(3000.0), mil(1500.0)),
+            angle: 0.0,
+            name: "DIFFPAIR".into(),
+            params: vec![],
+            ..Default::default()
+        }));
+    }
+    let nl = netlist(&p);
+    let target = nl.net_of("R3.2", "1").expect("the second channel's part").to_string();
+    assert_ne!(Some(target.as_str()), nl.net_of("R3.1", "1"));
+    let mut rule = coppercraft_model::pcb::Rule::new(coppercraft_model::pcb::RuleKind::DiffPairsRouting, "r", 1);
+    rule.set_scope1(&format!("InNet('{target}')"));
+    rule.set("IMPEDANCEPROFILE", "90R");
+    let board = coppercraft_model::pcb::Board {
+        rules: vec![rule],
+        impedance: vec![coppercraft_model::impedance::ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() }],
+        ..Default::default()
+    };
+    p.boards.push(board.into());
+    let id = p.sheets[1].items.iter().find_map(|i| matches!(i.kind, Kind::ParameterSet(_)).then_some(i.id)).unwrap();
+    assert_eq!(crate::directives::diff_pair_values(&p, &nl, 1).get(&id.0).map(String::as_str), Some("90Ω"), "{:?}", crate::directives::diff_pair_values(&p, &nl, 1));
+    assert_eq!(crate::directives::diff_pair_value(&p, &nl, 1, id).as_deref(), Some("90Ω"));
+}
+
+#[test]
+fn a_long_chain_reaches_its_bus_without_repeated_passes() {
+    let n = 1000i64;
+    let step = 2_540_000i64;
+    let mut s = named("Chain");
+    for i in 0..n {
+        push(&mut s, Kind::Wire { points: vec![pt(i * step, 0), pt((i + 1) * step, 0)], style: Default::default() });
+    }
+    let end = n * step;
+    push(&mut s, Kind::Bus { points: vec![pt(end, 0), pt(end, 1_000_000)], style: Default::default() });
+    label(&mut s, "D[1..2]", (end as f64 / 25_400.0, 0.0));
+    let started = std::time::Instant::now();
+    assert_eq!(crate::bus_names::fan_bus(&s, pt(0, 0), "D").as_deref(), Some("D[1..2]"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+#[test]
 fn repeat_names_channels_by_its_range_and_fans_a_bus_out() {
     let mut p = repeated(&[("Repeat(Ch, 2, 4)", &["Repeat(SIG)"])]);
     assert_eq!(parts(&p), ["R2.2", "R2.3", "R2.4"]);

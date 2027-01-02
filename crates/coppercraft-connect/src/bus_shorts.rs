@@ -45,8 +45,8 @@ impl BusNets {
 
     /// The ends on `sheet`, once their joins are made. Gives the shorts that `notes` does not say.
     pub fn sheet(&mut self, sheet: usize, mut ends: Vec<End>, notes: &[Note]) -> Vec<Note> {
-        for end in ends.iter().filter(|e| notes.iter().any(|n| n.node == e.node && n.message.contains(SHORTED))) {
-            self.said.extend((0..expand(end.name).len()).filter_map(|i| self.of.get(&member(end.node, i))));
+        for note in notes.iter().filter(|n| !n.shorted.is_empty()) {
+            self.said.extend(note.shorted.iter().filter_map(|&(node, i)| self.of.get(&member(node, i)).copied()));
         }
         ends.sort_by_key(|e| (e.at.x, e.at.y));
         let first = self.ends.len();
@@ -70,7 +70,7 @@ impl BusNets {
                 }
             }
             if let Some(&(a, b, ..)) = short.iter().min() {
-                notes.push((end.sheet, Note { at: end.at, node: end.node, message: format!("{} has several of its nets on one net, because of how the buses are joined, so {} and {} {SHORTED}", end.says, end.nets[a], end.nets[b]) }));
+                notes.push((end.sheet, Note { at: end.at, node: end.node, message: format!("{} has several of its nets on one net, because of how the buses are joined, so {} and {} {SHORTED}", end.says, end.nets[a], end.nets[b]), shorted: vec![(end.node, a), (end.node, b)] }));
             }
             said.extend(short.iter().map(|s| s.3));
             self.said.extend(short.iter().map(|s| s.2));

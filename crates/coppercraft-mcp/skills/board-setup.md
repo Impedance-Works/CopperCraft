@@ -20,7 +20,7 @@ limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does
 list of those it has. A Width rule's `MINLIMIT`, `PREFEREDWIDTH` and `MAXLIMIT` are for every layer; give
 `TOPLAYER_MINWIDTH` (`_PREFWIDTH`, `_MAXWIDTH`; also `BOTTOMLAYER`, `MIDLAYER1`) after or with them for one layer.
 A differential pair's track widths are checked by its DiffPairsRouting rule, not by a Width rule.
-`rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
+`rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. A `.RUL` line separates keys with `|` and holds one rule, so `rules.export` refuses a rule whose value has `|` or a line break: use `.ccrules` for it. DRC messages name
 the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`. Pours keep the same gaps: to hold a ground pour off
 controlled impedance traces, run `rules.set {"name": "PourOffPairs", "kind": "Clearance", "scope1": "InPolygon", "scope2": "InAnyDifferentialPair and (IsTrack or IsArc)", "values": {"GAP": "0.5mm"}}`
 (a new scoped rule wins over the board-wide one), then repour. A pour's own `settings.clearance` only widens the rules' gap.

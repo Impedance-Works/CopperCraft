@@ -9,6 +9,8 @@ pub struct Drill {
     pub dia: Coord,
     /// End points of a routed slot; the hole is round when absent.
     pub slot: Option<(Point, Point)>,
+    /// Overall length of a slot, or zero for a round hole.
+    pub slot_len: Coord,
     pub plated: bool,
     /// The first and last copper position (0 is the top) of a blind or buried via; `None` goes
     /// right through the board.
@@ -44,12 +46,14 @@ pub fn drills(board: &Board) -> Vec<Drill> {
     let copper = Copper::of(board);
     let mut out = vec![];
     let mut add = |item: &Item, place: Place| match &item.kind {
-        Kind::Via(v) if copper.via(v, place).is_some() => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, plated: true, span: copper.blind(v, place), protection: v.mask.protection }),
+        Kind::Via(v) if copper.via(v, place).is_some() => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, slot_len: 0, plated: true, span: copper.blind(v, place), protection: v.mask.protection }),
         Kind::Pad(p) => {
             if let Some(h) = &p.hole {
                 let at = place.p(p.at);
-                let slot = (slot_length(h) > h.diameter).then(|| hole_ends(at, place.angle(p.angle), h));
-                out.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None, protection: None });
+                let len = slot_length(h);
+                let slot = (len > h.diameter).then(|| hole_ends(at, place.angle(p.angle), h));
+                let slot_len = if slot.is_some() { len } else { 0 };
+                out.push(Drill { at, dia: h.diameter, slot, slot_len, plated: h.plated, span: None, protection: None });
             }
         }
         _ => {}

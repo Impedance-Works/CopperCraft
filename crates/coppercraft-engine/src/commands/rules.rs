@@ -4,7 +4,7 @@ use super::board_mut;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::layer_name::stored_in;
 use coppercraft_model::pcb::{Rule, RuleKind};
-use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length, values::Field as _};
+use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, checked_nm, format_length, parse_length, values::Field as _};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -185,9 +185,10 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
         Value::Bool(_) if length => return Err(Error::Refused(format!("{key}: give a length like \"0.25mm\" or \"10mil\", not {v}"))),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Number(n) if length => {
-            let nm = n.as_f64().unwrap_or(0.0).round() as i64;
-            if n.as_f64() != Some(0.0) && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
-                let um = n.as_f64().unwrap_or(0.0) / 1000.0;
+            let v = n.as_f64().unwrap_or(0.0);
+            let nm = checked_nm(v).ok_or_else(|| Error::Refused(format!("{key}: {n} is too large for a length in nanometres: use a smaller number, or a string with a unit")))?;
+            if v != 0.0 && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
+                let um = v / 1000.0;
                 return Err(Error::Refused(format!("{key}: a bare number is nanometres, and {n} nm is too small to be meant: write a string with the unit, \"{n}mm\" or \"{n}mil\", or \"{um}um\" if you do mean {n} nm")));
             }
             format_length(nm)
@@ -450,7 +451,28 @@ pub fn write_rules(path: &Path, rules: &[Rule]) -> Result<()> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let err = |e: std::io::Error| Error::Refused(format!("could not write {}: {e}", path.display()));
     match ext.as_str() {
-        "rul" => RulFile::from_rules(rules.iter().cloned().map(Rule::with_scopes)).write(path).map_err(err),
+        "rul" => {
+            let mut written = Vec::with_capacity(rules.len());
+            for rule in rules {
+                let r = rule.clone().with_scopes();
+                for (k, v) in r.props() {
+                    let bad = |c: &char| matches!(*c, '|' | '=' | '\r' | '\n');
+                    let (what, ch) = if let Some(c) = k.chars().find(bad) {
+                        ("its key", c)
+                    } else if let Some(c) = v.chars().find(|c| matches!(*c, '|' | '\r' | '\n')) {
+                        ("the value of", c)
+                    } else {
+                        continue;
+                    };
+                    return Err(Error::Refused(format!(
+                        "cannot write rule `{}` to a .RUL file: {what} {k} contains {ch:?}, which a .RUL line cannot hold (export as .ccrules instead)",
+                        r.name()
+                    )));
+                }
+                written.push(r);
+            }
+            RulFile::from_rules(written).write(path).map_err(err)
+        }
         "ccrules" => {
             let mut out = format!("{CCRULES_HEADER}\n");
             for r in rules {
@@ -495,7 +517,7 @@ cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Al
         Ok(json!({"added": added, "replaced": replaced, "rules": b.rules.len(), "warnings": warnings}))
     });
 
-cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false, effect: Files,
+cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys. A .RUL line cannot hold `|` or a line break in a value, so export refuses such a rule and asks for .ccrules.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -1,7 +1,7 @@
 //! Board texts that Altium sets on several lines in their box, and that are drawn here on one.
 
 use coppercraft_model::pcb::{Board, Kind, Layer, Text, TextFont};
-use coppercraft_model::{Project, part_text::special, sch::wrap_by};
+use coppercraft_model::{Project, part_text::special_boxed, sch::wrap_by};
 use coppercraft_shapes::ttf::advance_sized;
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ pub(crate) fn warning(project: &Project, bi: usize) -> Option<String> {
     let flip = b.flip();
     for c in &b.components {
         c.footprint.items.iter().for_each(|i| if let Kind::Text(t) = &i.kind {
-            check(Text { text: special(c, &t.text), ..t.clone() }, if c.placement.mirror { t.layer.other_side(flip) } else { t.layer });
+            check(Text { text: special_boxed(c, &t.text, t.text_box.is_some()), ..t.clone() }, if c.placement.mirror { t.layer.other_side(flip) } else { t.layer });
         });
     }
     let n: usize = found.values().sum();

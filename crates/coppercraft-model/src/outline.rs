@@ -171,11 +171,11 @@ pub fn at_edge(ring: &[Point], q: Point, tol: Coord) -> bool {
 
 /// Whether the closed rings of a part, or the hull between them, are near `q`.
 pub fn component_near(c: &Component, q: Point, tol: Coord) -> bool {
-    let rings = component_rings(c, 0);
-    if rings.is_empty() {
+    let hull = hull(&component_rings(c, 0));
+    if hull.is_empty() {
         return q.distance(c.placement.at) <= tol as f64;
     }
-    near(&hull(&rings), q, tol)
+    near(&hull, q, tol)
 }
 
 fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
@@ -302,6 +302,24 @@ mod tests {
         let Kind::Pad(mut p) = pad(0.0) else { unreachable!() };
         p.bottom = Some((PadShape::Rect, pt(6_000_000, 1_000_000)));
         assert_eq!(kind_box(&Kind::Pad(p), &no_text).width(), 6_000_000);
+    }
+
+    #[test]
+    fn a_part_with_only_an_empty_ring_is_picked_at_its_origin() {
+        let at = pt(10_000_000, 20_000_000);
+        let c = Component {
+            id: crate::Id(1),
+            origin: None,
+            designator: "U1".into(),
+            placement: coppercraft_geom::BoardPlacement { at, rotation: 0.0, mirror: false },
+            footprint: Footprint { items: vec![crate::pcb::Item { id: crate::Id(2), origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: Default::default(), kind: crate::pcb::RegionKind::Copper } }], ..Default::default() },
+            params: vec![],
+            unique_id: "u".into(),
+            locked: false,
+            part: String::new(),
+        };
+        assert!(component_near(&c, at, 0));
+        assert!(!component_near(&c, pt(0, 0), 0));
     }
 
     #[test]
