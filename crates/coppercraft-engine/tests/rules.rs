@@ -225,6 +225,26 @@ fn rul_import_then_drc() {
 }
 
 #[test]
+fn a_rul_export_refuses_values_its_lines_cannot_hold() {
+    let dir = scratch("rul-bars");
+    let mut s = session();
+    for (i, text) in ["a|b", "a\nb"].into_iter().enumerate() {
+        s.run("rules.set", json!({"name": "C", "kind": "Clearance", "comment": text, "values": {"GAP": "0.2mm"}})).unwrap();
+        let rul = dir.join(format!("c{i}.RUL"));
+        let e = s.run("rules.export", json!({"path": rul})).unwrap_err().to_string();
+        assert!(e.contains("C") && e.contains("COMMENT") && e.contains(".ccrules"), "{text:?}: {e}");
+        assert!(!rul.exists(), "nothing is half-written");
+        let cc = dir.join(format!("c{i}.ccrules"));
+        s.run("rules.export", json!({"path": cc})).unwrap();
+        let mut t = session();
+        t.run("rules.import", json!({"path": cc, "replace": true})).unwrap();
+        let rule = |s: &Session| s.project.boards[0].rules.iter().find(|r| r.name() == "C").cloned();
+        assert_eq!(rule(&t), rule(&s), "{text:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ccrules_error_counts_blank_lines() {
     let dir = scratch("lines");
     let path = dir.join("bad.ccrules");

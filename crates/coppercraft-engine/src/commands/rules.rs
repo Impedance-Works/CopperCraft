@@ -450,7 +450,28 @@ pub fn write_rules(path: &Path, rules: &[Rule]) -> Result<()> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let err = |e: std::io::Error| Error::Refused(format!("could not write {}: {e}", path.display()));
     match ext.as_str() {
-        "rul" => RulFile::from_rules(rules.iter().cloned().map(Rule::with_scopes)).write(path).map_err(err),
+        "rul" => {
+            let mut written = Vec::with_capacity(rules.len());
+            for rule in rules {
+                let r = rule.clone().with_scopes();
+                for (k, v) in r.props() {
+                    let bad = |c: &char| matches!(*c, '|' | '=' | '\r' | '\n');
+                    let (what, ch) = if let Some(c) = k.chars().find(bad) {
+                        ("its key", c)
+                    } else if let Some(c) = v.chars().find(|c| matches!(*c, '|' | '\r' | '\n')) {
+                        ("the value of", c)
+                    } else {
+                        continue;
+                    };
+                    return Err(Error::Refused(format!(
+                        "cannot write rule `{}` to a .RUL file: {what} {k} contains {ch:?}, which a .RUL line cannot hold (export as .ccrules instead)",
+                        r.name()
+                    )));
+                }
+                written.push(r);
+            }
+            RulFile::from_rules(written).write(path).map_err(err)
+        }
         "ccrules" => {
             let mut out = format!("{CCRULES_HEADER}\n");
             for r in rules {
@@ -495,7 +516,7 @@ cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Al
         Ok(json!({"added": added, "replaced": replaced, "rules": b.rules.len(), "warnings": warnings}))
     });
 
-cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false, effect: Files,
+cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys. A .RUL line cannot hold `|` or a line break in a value, so export refuses such a rule and asks for .ccrules.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]
