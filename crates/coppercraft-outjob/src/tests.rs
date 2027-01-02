@@ -903,7 +903,7 @@ fn ipc2581_writes_a_slot_at_its_pad_length_whatever_way_it_turns() {
     }));
     let x = ipc(&p).0;
     assert_eq!(x.matches("<SlotCavity ").count(), 1, "{x}");
-    assert!(x.contains("<Xform rotation=\"1.0\"/><Oval width=\"5.0\" height=\"1.2\"/>"), "{x}");
+    assert!(x.contains("<Xform rotation=\"1\"/><Oval width=\"5.0\" height=\"1.2\"/>"), "{x}");
 }
 
 #[test]

@@ -574,6 +574,8 @@ mod drag_tests {
         let id = line(&mut s, "0mm", "A");
         line(&mut s, "0.5mm", "B");
         let (from, to) = (pt(5_000_000, 0), pt(5_000_000, 5_000_000));
+        // Stop At First Obstacle; the default, Walkaround, goes round the other track.
+        s.opts.route_mode = 3;
         s.drag_begin(from, 1_000);
         s.drag_preview(to);
         let shown = |s: &Shell| s.drag_view.as_ref().map(|v| v.1.boards[board].items.iter().find_map(|i| match &i.kind {
@@ -581,9 +583,7 @@ mod drag_tests {
             _ => None,
         }).unwrap());
         assert!(shown(&s).is_some_and(|y| y < 5_000_000), "stopped before the other net's track: {:?}", shown(&s));
-        for _ in 0..4 {
-            s.dispatch("pcb.route.cycle_conflict_mode");
-        }
+        s.dispatch("pcb.route.cycle_conflict_mode");
         assert_eq!(s.opts.route_mode, 4, "Ignore Obstacles");
         s.drag_preview(to);
         assert_eq!(shown(&s), Some(5_000_000), "the preview follows the new conflict mode");
