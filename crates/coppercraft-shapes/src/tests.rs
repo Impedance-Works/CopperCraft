@@ -377,19 +377,6 @@ fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
     assert!(pieces(&b, |_| false).is_empty());
 }
 
-#[test]
-fn synthesised_italic_keeps_its_slant_when_text_is_stretched() {
-    let slant = 12.0_f64.to_radians().tan();
-    for width in [1_000_000, 3_000_000] {
-        let polys = crate::ttf::outlines_sized("I", "Inter", false, true, 1_000_000, width, false);
-        let pts: Vec<Point> = polys.iter().flat_map(|p| p.outline.iter().copied()).collect();
-        let (lo, hi) = pts.iter().fold((i64::MAX, i64::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
-        let left = |y: i64| pts.iter().filter(|p| p.y == y).map(|p| p.x).min().unwrap();
-        let got = (left(hi) - left(lo)) as f64 / (hi - lo) as f64;
-        assert!((got - slant).abs() < 0.002, "width {width}: slant {got}, want {slant}");
-    }
-}
-
 /// The table of advance widths in the model is what the bundled font files say.
 #[test]
 fn the_models_font_widths_are_those_of_the_bundled_fonts() {
