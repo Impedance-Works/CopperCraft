@@ -1,15 +1,18 @@
 //! Signal harnesses: a harness type (SPI = SCK, MOSI, MISO, CS), harness connectors that fan a
 //! harness out into named entries, and the thick signal harness drawn between connectors.
 
+mod standard;
+
 use super::{Len, P, push_sch, sheet_mut};
-use crate::{Command, Error, params};
+use crate::{Command, Error, params, no_params};
+use coppercraft_connect::spelling::same;
 use coppercraft_model::geom::{mil, pt};
 use coppercraft_model::{Id, sch};
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_HARNESS_TYPE, &SCH_HARNESS_CONNECTOR, &SCH_HARNESS_ENTRY, &SCH_SIGNAL_HARNESS]
+    vec![&SCH_HARNESS_TYPE, &SCH_HARNESS_TYPES, &SCH_HARNESS_CONNECTOR, &SCH_HARNESS_ENTRY, &SCH_SIGNAL_HARNESS]
 }
 
 const PITCH: f64 = 200.0; // mil between entries
@@ -18,16 +21,31 @@ fn right() -> sch::Side {
     sch::Side::Right
 }
 
-cmd!(SCH_HARNESS_TYPE, "sch.harness.type", "Harness Type", "Define a harness type: a `name` (SPI, I2C, USB) and the `signals` it bundles. Harness connectors of that type get one entry per signal, and `design.check` warns about entries the type does not list. Defining a name again replaces its signals.", edits: true,
-    example: json!({"name": "SPI", "signals": ["SCK", "MOSI", "MISO", "CS"]}),
+cmd!(SCH_HARNESS_TYPE, "sch.harness.type", "Harness Type", "Define a harness type: a `name` (SPI, I2C, USB) and the `signals` it bundles. Leave `signals` out to take them from a built-in type such as \"HDMI\" or \"SPI\"; the name is matched in any capital letters and `sch.harness.types` lists them. An unknown built-in name is refused with the closest ones and how to define your own. Harness connectors of that type get one entry per signal, and `design.check` warns about entries the type does not list. Defining a name again replaces its signals.", edits: true,
+    example: json!({"name": "HDMI"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, signals: Vec<String> }
+        struct A { name: String, signals: Option<Vec<String>> }
         let a: A = params("sch.harness.type", v)?;
-        if a.name.trim().is_empty() || a.signals.is_empty() || a.signals.iter().any(|x| x.trim().is_empty()) {
+        if a.name.trim().is_empty() {
             return Err(Error::Refused("a harness type needs a name and at least one named signal".into()));
         }
-        let t = sch::HarnessType { name: a.name, signals: a.signals };
+        let signals = match a.signals {
+            Some(signals) => {
+                if signals.is_empty() || signals.iter().any(|x| x.trim().is_empty()) {
+                    return Err(Error::Refused("a harness type needs a name and at least one named signal".into()));
+                }
+                signals
+            }
+            None => match standard::find(&a.name) {
+                Some(t) => t.signals.iter().map(|s| (*s).to_string()).collect(),
+                None => {
+                    let names = standard::closest(&a.name).iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+                    return Err(Error::Refused(format!("no built-in harness type `{}`: the closest are {names}; give `signals` to define your own, as sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}, or list the built-in ones with sch.harness.types", a.name, a.name)));
+                }
+            },
+        };
+        let t = sch::HarnessType { name: a.name, signals };
         match s.project.harness_types.iter_mut().find(|x| x.name == t.name) {
             Some(x) => *x = t,
             None => s.project.harness_types.push(t),
@@ -35,7 +53,29 @@ cmd!(SCH_HARNESS_TYPE, "sch.harness.type", "Harness Type", "Define a harness typ
         Ok(json!({"types": s.project.harness_types.len()}))
     });
 
-cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", "Place a harness connector of `type` with its top left corner at `at`. It gets one entry per signal of the type (or the names in `entries`; an unknown type is defined from them). The signal harness leaves from `side` (default right) and the entries sit on the opposite edge: wire or label a signal there. The result has `exit`, where to end the signal harness, and `entry_points`. Entries of the same name on every connector one signal harness joins are one net.", edits: true,
+cmd!(SCH_HARNESS_TYPES, "sch.harness.types", "Harness Types", "List the built-in harness types and the project's own, each with its `signals`, `built_in` and `used` (a connector of that type), and `used` names the types connectors use.", edits: false, effect: Reads,
+    example: json!({}),
+    run: |s, v| {
+        no_params("sch.harness.types", v)?;
+        let mut used: Vec<String> = s.project.sheets.iter().flat_map(|sh| sh.items.iter()).filter_map(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) if !c.type_name.trim().is_empty() => Some(c.type_name.clone()),
+            _ => None,
+        }).collect();
+        used.sort();
+        used.dedup();
+        let mut types = Vec::new();
+        for t in standard::TYPES {
+            let used_here = used.iter().any(|u| u.eq_ignore_ascii_case(t.name));
+            types.push(json!({"name": t.name, "signals": t.signals, "built_in": true, "used": used_here}));
+        }
+        for t in &s.project.harness_types {
+            let used_here = used.iter().any(|u| u == &t.name);
+            types.push(json!({"name": t.name, "signals": t.signals, "built_in": false, "used": used_here}));
+        }
+        Ok(json!({"types": types, "used": used}))
+    });
+
+cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", "Place a harness connector of `type` with its top left corner at `at`. It gets one entry per signal of the type (or the names in `entries`). A built-in type such as \"HDMI\" is added to the project when it has no type of that name yet (a project type of that name is kept); otherwise an unknown type with `entries` is defined from them. The signal harness leaves from `side` (default right) and the entries sit on the opposite edge: wire or label a signal there. The result has `exit`, where to end the signal harness, and `entry_points`. Entries of the same name on every connector one signal harness joins are one net.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI", "side": "right"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -46,16 +86,28 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) {
             return Err(Error::Refused("the connector's `size` must be more than 0 both ways".into()));
         }
+        let existing = s.project.harness_types.iter().find(|t| t.name == a.type_name).map(|t| t.signals.clone());
+        let built = standard::find(&a.type_name).map(|t| t.signals.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
         let (names, define) = match a.entries {
-            Some(e) if !e.is_empty() => (e, !s.project.harness_types.iter().any(|t| t.name == a.type_name)),
-            _ => (s.project.harness_types.iter().find(|t| t.name == a.type_name).map(|t| t.signals.clone()).ok_or_else(|| Error::Refused(format!("no harness type `{}`: define it with sch.harness.type, or give `entries`", a.type_name)))?, false),
+            Some(e) if !e.is_empty() => {
+                let define = if existing.is_none() { Some(built.unwrap_or_else(|| e.clone())) } else { None };
+                (e, define)
+            }
+            _ => match (existing, built) {
+                (Some(signals), _) => (signals, None),
+                (None, Some(signals)) => (signals.clone(), Some(signals)),
+                (None, None) => {
+                    let names = standard::closest(&a.type_name).iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+                    return Err(Error::Refused(format!("no harness type `{}`: define it with sch.harness.type, give `entries`, or pick a built-in type (the closest are {names}; sch.harness.types lists them)", a.type_name)));
+                }
+            },
         };
         for (i, n) in names.iter().enumerate() {
             if n.trim().is_empty() { return Err(Error::Refused("each entry needs a name".into())); }
             if names[..i].iter().any(|x| x.eq_ignore_ascii_case(n)) { return Err(Error::Refused(format!("the connector has two entries named {n}"))); }
         }
-        if define {
-            s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals: names.clone() });
+        if let Some(signals) = define {
+            s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals });
         }
         let horizontal = matches!(a.side, sch::Side::Left | sch::Side::Right);
         let n = names.len() as f64;
@@ -68,42 +120,52 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         Ok(json!({"id": r["id"], "entries": count, "exit": exit, "entry_points": pts}))
     });
 
-cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entry `name` to the harness connector `id` on `sheet`. `offset` runs down the entry edge from the connector's top (or along it from the left edge); it defaults to the next free slot, and the connector grows to fit.", edits: true,
+cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entry `name` to the harness connector `id` on `sheet`. `offset` runs down the entry edge from the connector's top (or along it from the left edge); it defaults to the next free slot, and the connector grows to fit. A name the harness type does not list is still added, and the result has a `note` naming the type's unused signals.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "IRQ"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64, name: String, offset: Option<Len> }
         let a: A = params("sch.place.harness_entry", v)?;
-        let sh = sheet_mut(s, a.sheet)?;
-        let at = sh.items.iter().position(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
-        let item = &mut sh.items[at];
-        let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a harness connector", a.id))) };
-        let old_exit = coppercraft_connect::harness::exit_point(c);
-        if a.name.trim().is_empty() {
-            return Err(Error::Refused("an entry needs a name".into()));
-        }
-        if c.entries.iter().any(|e| e.name.eq_ignore_ascii_case(&a.name)) {
-            return Err(Error::Refused(format!("the connector already has an entry {}", a.name)));
-        }
-        let along_y = matches!(c.side, sch::Side::Left | sch::Side::Right);
-        let offset = a.offset.map_or_else(|| c.entries.iter().map(|e| e.offset).max().unwrap_or(0) + mil(PITCH), |l| l.0);
-        let limit = if along_y { c.size.y } else { c.size.x };
-        if offset < 0 {
-            return Err(Error::Refused("offset cannot be negative".into()));
-        }
-        if offset > limit - mil(100.0) {
-            // Grow to hold it, leaving one more slot of room.
-            if along_y { c.size.y = offset + mil(PITCH) } else { c.size.x = offset + mil(PITCH) }
-        }
-        c.entries.push(sch::HarnessEntry { name: a.name, offset });
-        let new_exit = coppercraft_connect::harness::exit_point(c);
-        // Growing moves the exit; a harness that ended on it follows.
-        for i in &mut sh.items {
-            if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
-                points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+        let offset = {
+            let sh = sheet_mut(s, a.sheet)?;
+            let at = sh.items.iter().position(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+            let item = &mut sh.items[at];
+            let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a harness connector", a.id))) };
+            let old_exit = coppercraft_connect::harness::exit_point(c);
+            if a.name.trim().is_empty() {
+                return Err(Error::Refused("an entry needs a name".into()));
             }
-        }
-        Ok(json!({"offset": offset}))
+            if c.entries.iter().any(|e| e.name.eq_ignore_ascii_case(&a.name)) {
+                return Err(Error::Refused(format!("the connector already has an entry {}", a.name)));
+            }
+            let along_y = matches!(c.side, sch::Side::Left | sch::Side::Right);
+            let offset = a.offset.map_or_else(|| c.entries.iter().map(|e| e.offset).max().unwrap_or(0) + mil(PITCH), |l| l.0);
+            let limit = if along_y { c.size.y } else { c.size.x };
+            if offset < 0 {
+                return Err(Error::Refused("offset cannot be negative".into()));
+            }
+            if offset > limit - mil(100.0) {
+                // Grow to hold it, leaving one more slot of room.
+                if along_y { c.size.y = offset + mil(PITCH) } else { c.size.x = offset + mil(PITCH) }
+            }
+            c.entries.push(sch::HarnessEntry { name: a.name.clone(), offset });
+            let new_exit = coppercraft_connect::harness::exit_point(c);
+            // Growing moves the exit; a harness that ended on it follows.
+            for i in &mut sh.items {
+                if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
+                    points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+                }
+            }
+            offset
+        };
+        let connector = s.project.sheets.get(a.sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(a.id))).and_then(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) => Some(c),
+            _ => None,
+        });
+        let note = connector.and_then(|c| entry_note(&s.project, c, &a.name));
+        let mut out = json!({"offset": offset});
+        if let Some(note) = note { out["note"] = json!(note); }
+        Ok(out)
     });
 
 cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a signal harness (a thick wire) through `points`. Put its ends on the exit edge of two harness connectors (the middle of the edge opposite their entries); every connector it joins shares signals by entry name. `name` names the harness like a net label; a net label, port or sheet entry placed on it does the same, so a harness can cross sheets.", edits: true,
@@ -117,6 +179,27 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
         }
         push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name, width: None })
     });
+
+/// Whether `name` is one of the built-in harness types, in any capital letters.
+pub(crate) fn is_built_in(name: &str) -> bool {
+    standard::find(name).is_some()
+}
+
+/// What to say when an entry `added` is not a signal of its connector's harness type: the
+/// signals of the type not on the connector, so the person can pick one.
+pub(crate) fn entry_note(project: &coppercraft_model::Project, c: &sch::HarnessConnector, added: &str) -> Option<String> {
+    let def = project.harness_types.iter().find(|t| t.name == c.type_name)?;
+    if def.signals.iter().any(|s| same(s.as_str(), added)) {
+        return None;
+    }
+    let unused: Vec<&str> = def.signals.iter().filter(|s| !c.entries.iter().any(|e| same(&e.name, s.as_str()))).map(String::as_str).collect();
+    let rest = if unused.is_empty() {
+        "every signal of the type is already on the connector".to_string()
+    } else {
+        format!("the type's unused signals are {}", unused.join(", "))
+    };
+    Some(format!("entry {added} is not a signal of harness type {}; {rest}", def.name))
+}
 
 #[cfg(test)]
 mod tests {

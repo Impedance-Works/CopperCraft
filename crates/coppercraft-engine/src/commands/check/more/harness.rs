@@ -156,7 +156,7 @@ fn connector(c: &Ctx, v: &View, item: &sch::Item, hc: &sch::HarnessConnector, ou
     } else if !c.drawing.harness_types.iter().any(|t| t.name == hc.type_name) {
         report(out, "harness_unknown_type", spot, format!("harness connector {} {on} has a type the project does not define", hc.type_name), format!("define it with sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}, or {set_type}", hc.type_name));
     }
-    if let Some(bad) = hc.type_name.chars().find(|c| "[]{}.:".contains(*c)) {
+    if let Some(bad) = hc.type_name.chars().find(|c| "[]{}.:".contains(*c)).filter(|_| !crate::commands::harness::is_built_in(&hc.type_name)) {
         report(out, "harness_type_syntax", spot, format!("harness connector {} {on} has `{bad}` in its type name, which a harness type cannot have", hc.type_name), "rename the type with letters, digits and underscores only: sch.harness.type to define it, then sch.set_property {\"name\": \"type\"} on each connector");
     }
     let exit = coppercraft_connect::harness::exit_point(hc);
