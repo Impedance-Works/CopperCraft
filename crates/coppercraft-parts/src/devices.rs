@@ -213,7 +213,7 @@ pub fn all() -> Vec<Part> {
         "WCH (Jiangsu Qinheng)",
         "U",
         "USB to serial UART bridge, SOIC-16",
-        table("5 UD+ b L\n6 UD- b L\n7 XI c L\n8 XO c L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
+        table("5 UD+ b L\n6 UD- b L\n7 NC c L\n8 ~OUT o L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
         super::generate::soic(16, 1.27),
     ));
     v.push(device(
