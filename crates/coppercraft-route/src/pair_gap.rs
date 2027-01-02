@@ -53,14 +53,22 @@ fn gap(p: &Line, q: &Line) -> Option<f64> {
 }
 
 /// The smallest gap between two tracks where they run side by side.
-fn smallest(a: &[Line], b: &[Line]) -> Option<f64> {
+pub(crate) fn smallest(a: &[Line], b: &[Line]) -> Option<f64> {
     a.iter().flat_map(|p| b.iter().filter_map(|q| gap(p, q))).reduce(f64::min)
 }
 
 /// Nowhere do the two run side by side nearer than `least`.
 pub(crate) fn holds(a: &[Line], b: &[Line], least: Coord) -> bool {
-    least <= 0 || a.iter().all(|p| b.iter().all(|q| gap(p, q).is_none_or(|g| least as f64 - g <= SLACK)))
+    no_nearer(a, b, least, SLACK)
 }
+
+/// [`holds`], with `slack` less at most.
+fn no_nearer(a: &[Line], b: &[Line], least: Coord, slack: f64) -> bool {
+    least <= 0 || a.iter().all(|p| b.iter().all(|q| gap(p, q).is_none_or(|g| least as f64 - g <= slack)))
+}
+
+/// What counting in floating point may lose of a whole nanometre.
+const EXACT: f64 = 0.01;
 
 /// The other net of a net's pair and the gap to keep from it, by net and layer.
 pub(crate) type Mates = RefCell<HashMap<(NetId, usize), Option<(NetId, Coord)>>>;
@@ -70,9 +78,17 @@ pub(crate) struct Mate {
     pub net: NetId,
     layer: usize,
     least: Coord,
+    /// How much less DRC lets pass. None of that for a pair nearer than its rule: push by push it
+    /// would come nearer and nearer.
+    slack: f64,
 }
 
 impl Mate {
+    /// Nowhere do the two tracks `a` and `b` run side by side nearer than they may.
+    fn holds(&self, a: &[Line], b: &[Line]) -> bool {
+        no_nearer(a, b, self.least, self.slack)
+    }
+
     /// The way `clear` finds round `walls`, further off where it would run too near beside the
     /// other track.
     pub fn apart(&self, walls: &[Wall], [width, clearance]: [Coord; 2], clear: impl Fn(&[Wall]) -> Option<Vec<Point>>) -> Option<Vec<Point>> {
@@ -82,7 +98,7 @@ impl Mate {
             let mine = of_path(&path, width);
             // Against the copper itself: the walls made wider before are still that near.
             let near = |w: &Wall| {
-                let beside = |&(a, b): &(Point, Point)| !holds(&mine, &[Line { a, b, width: (2.0 * w.shape.r).round() as Coord }], self.least);
+                let beside = |&(a, b): &(Point, Point)| !self.holds(&mine, &[Line { a, b, width: (2.0 * w.shape.r).round() as Coord }]);
                 w.net == Some(self.net) && w.layer == Some(self.layer) && w.shape.segs.iter().any(beside)
             };
             let mut found = false;
@@ -105,7 +121,7 @@ impl InteractiveRoute {
         let net = net?;
         let find = || checked_gap(&self.ix.world, &self.board, net, layer);
         let (mate, least) = self.mates.borrow_mut().entry((net, layer)).or_insert_with(find).as_ref().copied()?;
-        (Some(mate) != self.net).then_some(Mate { net: mate, layer, least })
+        (Some(mate) != self.net).then_some(Mate { net: mate, layer, least, slack: SLACK })
     }
 
     /// `mate`, with the gap that the line `pts` has from it on the board where that is less than the
@@ -113,14 +129,16 @@ impl InteractiveRoute {
     pub(crate) fn had(&self, mate: Mate, pts: &[Point], width: Coord) -> Mate {
         let mine = of_path(pts, width);
         let other: Vec<Line> = self.tracks_near(&mate, &mine, |_| true).into_iter().map(|t| t.1).collect();
-        let was = smallest(&mine, &other).map_or(mate.least, |w| w as Coord);
-        Mate { least: mate.least.min(was), ..mate }
+        match smallest(&mine, &other).map(|was| (was + EXACT) as Coord) {
+            Some(was) if was < mate.least => Mate { least: was, slack: EXACT, ..mate },
+            _ => mate,
+        }
     }
 
     /// Free tracks of the other net, not pushed so far, that `path` runs too near beside.
     pub(crate) fn mates_hit(&self, mate: &Mate, path: &[Point], width: Coord, done: &Pushed) -> Vec<usize> {
         let path = of_path(path, width);
-        self.beside(mate, &path, done).into_iter().filter(|(_, l)| !holds(&path, &[*l], mate.least)).map(|(i, _)| i).collect()
+        self.beside(mate, &path, done).into_iter().filter(|(_, l)| !mate.holds(&path, &[*l])).map(|(i, _)| i).collect()
     }
 
     /// `pts` with a corner on each side of where the other track was pushed, so that this one is
@@ -209,10 +227,10 @@ impl InteractiveRoute {
                 Moved::Line { layer: l, width, path, .. } if l == layer => of_path(path, *width),
                 _ => vec![],
             }));
-            if holds(&now, &other, mate.least) {
+            if mate.holds(&now, &other) {
                 return None;
             }
-            (!holds(&now, &other, self.had(mate, &self.line(first).1, *width).least)).then_some(first)
+            (!self.had(mate, &self.line(first).1, *width).holds(&now, &other)).then_some(first)
         })
     }
 }

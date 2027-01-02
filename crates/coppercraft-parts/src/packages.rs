@@ -3,6 +3,9 @@
 //! electrolytic caps, SMD power inductors, axial and radial through-hole parts, headers,
 //! terminals, test points and fiducials. All lengths here are millimetres.
 
+mod drawn;
+pub(crate) use drawn::{Drawn, sot23 as sot23_drawn, sot23_5_6, sot23_pads};
+
 use super::generate::{Items, dual_row, pin1_marker};
 use super::{mm, mms, smd, tht};
 use coppercraft_model::geom::mm as nm;
