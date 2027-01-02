@@ -10,6 +10,7 @@ use coppercraft_geom::{Coord, Point};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind};
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize};
+use std::collections::HashMap;
 
 /// How near the target is near enough.
 pub(super) fn near_enough(set: &TuningSettings) -> Coord {
@@ -39,6 +40,14 @@ pub(super) fn stay(board: &mut Board, t: &Tuning, want: &Redraw) -> Option<Redra
 /// The copper of a lane as lines, on the piece of its base each is nearest to, with the tracks
 /// that lead to it and on from it.
 pub(super) fn old_copper(board: &Board, lane: &Lane, leads: &[Vec<Id>; 2]) -> Vec<Vec<(Point, Point)>> {
+    let mut found: HashMap<Id, Option<&Kind>> = lane.members.iter().chain(leads.iter().flatten()).map(|id| (*id, None)).collect();
+    for item in &board.items {
+        #[cfg(test)]
+        crate::count();
+        if let Some(slot) = found.get_mut(&item.id) {
+            *slot = Some(&item.kind);
+        }
+    }
     let mut out = vec![vec![]; lane.base.len()];
     let away = |s: &Straight, p: Point| {
         let f = Frame::new(s.a, s.b);
@@ -46,7 +55,7 @@ pub(super) fn old_copper(board: &Board, lane: &Lane, leads: &[Vec<Id>; 2]) -> Ve
         (x - x.clamp(0.0, s.a.distance(s.b))).hypot(y)
     };
     for m in &lane.members {
-        let piece = match board.items.iter().find(|i| i.id == *m).map(|i| &i.kind) {
+        let piece = match found.get(m).copied().flatten() {
             Some(Kind::Track { a, b, .. }) => Piece::Line(*a, *b),
             Some(Kind::Arc { arc, .. }) => Piece::Arc(*arc),
             _ => continue,
@@ -60,7 +69,7 @@ pub(super) fn old_copper(board: &Board, lane: &Lane, leads: &[Vec<Id>; 2]) -> Ve
     }
     for (end, id) in leads.iter().enumerate().flat_map(|(e, l)| l.iter().map(move |id| (e, id))) {
         let at = if end == 0 { 0 } else { out.len() - 1 };
-        if let Some(Kind::Track { a, b, .. }) = board.items.iter().find(|i| i.id == *id).map(|i| &i.kind) {
+        if let Some(Kind::Track { a, b, .. }) = found.get(id).copied().flatten() {
             out[at].push((*a, *b));
         }
     }
@@ -96,4 +105,34 @@ pub(super) fn radius(board: &Board, t: &Tuning) -> f64 {
     let [lane] = &t.lanes[..] else { return f64::MAX };
     let arcs = board.lane_items(lane).filter_map(|i| if let Kind::Arc { arc, .. } = i.kind { Some(arc.radius as f64) } else { None });
     arcs.reduce(f64::max).unwrap_or(f64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Item, Layer};
+
+    #[test]
+    fn old_copper_finds_all_its_members_in_one_pass() {
+        let mut b = Board::default();
+        for i in 0..2_000u64 {
+            let id = Id(10_000 + i);
+            b.items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, mm(10.0 + i as f64 * 0.01)), b: pt(mm(1.0), mm(10.0 + i as f64 * 0.01)), width: mm(0.1) } }.into());
+        }
+        let mut members = vec![];
+        for i in 0..100u64 {
+            let id = Id(1 + i);
+            let x0 = mm(i as f64 * 0.1);
+            let x1 = mm((i + 1) as f64 * 0.1);
+            b.items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(x0, 0), b: pt(x1, 0), width: mm(0.2) } }.into());
+            members.push(id);
+        }
+        let lane = Lane { base: vec![Straight { a: pt(0, 0), b: pt(mm(10.0), 0), width: mm(0.2) }], members };
+        crate::WORK.with(|c| c.set(0));
+        let out = old_copper(&b, &lane, &[vec![], vec![]]);
+        let work = crate::WORK.with(|c| c.get());
+        assert_eq!(out[0].len(), 100);
+        assert_eq!(work, b.items.len() as u64);
+    }
 }
