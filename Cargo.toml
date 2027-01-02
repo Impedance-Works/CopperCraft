@@ -47,8 +47,8 @@ unsafe_code = "forbid"
 [profile.release]
 strip = true
 # "fat" took the app 14 minutes instead of 5.5, for 8% less size and no speed we could measure (#1236).
-lto = "thin"
-codegen-units = 1
+lto = false
+codegen-units = 16
 
 # In one piece this crate takes 10 GB to compile, and the package jobs have 14 GB for everything: in
 # 16 it takes under 8 GB and a third of the time. The link step still optimises across all of it.

@@ -667,3 +667,14 @@ mod channel_params_tests {
     }
 }
 
+
+/// Temporary.
+pub fn zz(name: &str) {
+    use std::cell::Cell;
+    thread_local!(static LAST: Cell<Option<std::time::Instant>> = const { Cell::new(None) });
+    let now = std::time::Instant::now();
+    if let Some(l) = LAST.replace(Some(now)) {
+        let ms = (now - l).as_secs_f64() * 1e3;
+        if ms >= 5.0 || name.starts_with("==") { eprintln!("ZZ {ms:9.1} {name}"); }
+    }
+}

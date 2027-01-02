@@ -134,6 +134,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             }
             Refusal::Newer(e) => e,
         })?;
+coppercraft_altium_import::zz("cmd: freed");
         drop(hold);
         let mut r = r;
         let marks: Vec<String> = written.iter().filter_map(|f| crate::altium_exports::mark(&dir.join(f))).collect();
@@ -147,11 +148,15 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             r.warnings.insert(0, m);
         }
         r.warnings.extend(r.planes.iter().flat_map(super::altium_planes::cut_off));
+coppercraft_altium_import::zz("cmd: marks");
         r.warnings.extend(coppercraft_connect::netlist(&s.project).altium_differs);
+coppercraft_altium_import::zz("cmd: netlist");
         if let Some(store) = &s.altium_originals {
             crate::altium_exports::remember_written(store, &dir, &r.files);
         }
+coppercraft_altium_import::zz("cmd: remember_written");
         r.warnings.extend(remember_export(s, &dir, &r.files));
+coppercraft_altium_import::zz("cmd: remember_export");
         altium_kept::exported(s);
         Ok(json!({ "dir": dir, "started_from": from, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings, "backup": backup,
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))

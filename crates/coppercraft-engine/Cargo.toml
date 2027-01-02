@@ -58,3 +58,7 @@ path = "tests/release.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "zz_speed"
+path = "tests/zz_speed.rs"
