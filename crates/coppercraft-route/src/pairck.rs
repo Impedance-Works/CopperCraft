@@ -81,12 +81,17 @@ fn tracks_of_pair(w: &World, board: &Board, pair: &Pair) -> PairTracks {
     (segs, off_width)
 }
 
+/// Whether `a`-`b` is a short stub into a pad of `net`: its fan-in is not a coupled run.
+fn pad_stub(spots: &[PadSpot], net: NetId, a: Point, b: Point, width: Coord, gap: Coord) -> bool {
+    let reach = spots.iter().filter(|s| s.net == net && (s.at.distance(a) <= s.reach || s.at.distance(b) <= s.reach)).map(|s| s.reach).fold(0.0, f64::max);
+    reach > 0.0 && a.distance(b) <= 1.5 * reach + (width + gap) as f64
+}
+
 /// The nearest parallel piece of the other net and their overlap, where they overlap.
-fn best_neighbour(a: Point, b: Point, wa: Coord, len: f64, ns: &[Seg], neg: NetId, spots: &[PadSpot]) -> Option<(f64, f64)> {
-    let at_pad = |p: Point| spots.iter().any(|s| s.net == neg && s.at.distance(p) <= s.reach);
+fn best_neighbour(a: Point, b: Point, wa: Coord, len: f64, ns: &[Seg], neg: NetId, spots: &[PadSpot], gap: Coord) -> Option<(f64, f64)> {
     let mut best: Option<(f64, f64)> = None;
     for &(c, d, wc) in ns {
-        if at_pad(c) || at_pad(d) {
+        if pad_stub(spots, neg, c, d, wc, gap) {
             continue;
         }
         let ((sc, tc), (sd, td)) = (across(a, b, c), across(a, b, d));
@@ -115,7 +120,6 @@ struct Coupled {
 /// Coupled runs: each straight piece of the positive net against the nearest parallel piece
 /// of the negative net on its layer, where the two overlap.
 fn coupled_runs(w: &World, board: &Board, pair: &Pair, segs: &BTreeMap<(usize, Layer), Vec<Seg>>, spots: &[PadSpot]) -> Coupled {
-    let at_pad = |n: NetId, p: Point| spots.iter().any(|s| s.net == n && s.at.distance(p) <= s.reach);
     let mut out = Coupled { off_gap: BTreeMap::new(), wide: BTreeMap::new(), uncoupled: 0.0, limit: None };
     for (&(_, layer), ps) in segs.iter().filter(|((k, _), _)| *k == 0) {
         let Some(ns) = segs.get(&(1, layer)) else { continue };
@@ -127,14 +131,11 @@ fn coupled_runs(w: &World, board: &Board, pair: &Pair, segs: &BTreeMap<(usize, L
             (a, b) => a.or(b),
         };
         for &(a, b, wa) in ps {
-            if at_pad(pair.pos, a) || at_pad(pair.pos, b) {
-                continue;
-            }
             let len = a.distance(b);
-            if len < 1.0 {
+            if len < 1.0 || pad_stub(spots, pair.pos, a, b, wa, ghi) {
                 continue;
             }
-            let Some((gap, overlap)) = best_neighbour(a, b, wa, len, ns, pair.neg, spots) else { continue };
+            let Some((gap, overlap)) = best_neighbour(a, b, wa, len, ns, pair.neg, spots, ghi) else { continue };
             // Far apart is a meander bump or two separate runs, not a coupled run at the wrong gap.
             if gap > 2.5 * ghi.max(mm(0.1)) as f64 {
                 continue;
@@ -227,5 +228,32 @@ mod tests {
         let pair = Pair { name: "D".into(), pos: NetId(0), neg: NetId(1) };
         let warnings = pair_geometry(&w, &board, &pair);
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    fn pad(id: u64, net: u32, at: (f64, f64)) -> pcb::Item {
+        pcb::Item {
+            id: coppercraft_model::Id(id),
+            origin: None,
+            net: Some(NetId(net)),
+            kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(0.4), mm(0.4)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }),
+        }
+    }
+
+    #[test]
+    fn a_straight_run_between_pads_is_checked_for_its_gap() {
+        let mut board = Board {
+            nets: vec![pcb::Net { name: "D+".into() }, pcb::Net { name: "D-".into() }],
+            items: vec![pad(1, 0, (0.0, 0.0)), pad(2, 0, (10.0, 0.0)), pad(3, 1, (0.0, -0.5)), pad(4, 1, (10.0, -0.5)), track(5, 0, (0.0, 0.0), (10.0, 0.0)), track(6, 1, (0.0, -0.5), (10.0, -0.5))],
+            rules: coppercraft_model::rules::RuleSet::starter().rules,
+            ..Default::default()
+        };
+        let rule = board.rules.iter_mut().find(|r| matches!(r.kind(), coppercraft_model::rules::RuleKind::DiffPairsRouting)).unwrap();
+        for (k, v) in [("MINLIMIT", "0.15mm"), ("MAXLIMIT", "0.15mm"), ("MOSTFREQGAP", "0.15mm")] {
+            rule.set(k, v);
+        }
+        let w = World::rules_only(&board);
+        let pair = Pair { name: "D".into(), pos: NetId(0), neg: NetId(1) };
+        let warnings = pair_geometry(&w, &board, &pair);
+        assert!(warnings.iter().any(|x| x.contains("0.250 mm gap") && x.contains("asks 0.150 mm")), "{warnings:?}");
     }
 }
