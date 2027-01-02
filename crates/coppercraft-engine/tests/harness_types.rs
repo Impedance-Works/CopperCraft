@@ -232,3 +232,30 @@ fn every_built_in_type_exports_to_altium_and_kicad() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn a_new_type_keeps_the_harness_line_joined_and_straight() {
+    use coppercraft_model::sch::Kind;
+    let mut s = sheet();
+    let c = run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "6000mil"], "type": "SPI"}));
+    let (x, y) = (c["exit"]["x"].as_i64().unwrap(), c["exit"]["y"].as_i64().unwrap());
+    run(&mut s, "sch.place.signal_harness", json!({"sheet": 0, "points": [[x, y], [x + 1000 * 25_400, y]], "name": "BUS0"}));
+    let id = c["id"].as_u64().unwrap();
+    run(&mut s, "sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": "HDMI"}));
+    let items = &s.project.sheets[0].items;
+    let exit = items.iter().find_map(|i| if let Kind::HarnessConnector(c) = &i.kind { Some(coppercraft_connect::harness::exit_point(c)) } else { None }).unwrap();
+    let line = items.iter().find_map(|i| if let Kind::SignalHarness { points, .. } = &i.kind { Some(points.clone()) } else { None }).unwrap();
+    assert_ne!(exit.y, y, "the connector grew");
+    assert_eq!(line[0], exit, "the line still meets the connector");
+    assert_eq!((line[line.len() - 1].x, line[line.len() - 1].y), (x + 1000 * 25_400, y), "its far end stays");
+    assert!(line.windows(2).all(|w| (w[0].x == w[1].x) != (w[0].y == w[1].y)), "no slanted or empty piece: {line:?}");
+}
+
+#[test]
+fn picking_the_same_type_again_adds_nothing() {
+    let mut s = sheet();
+    let id = run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "4000mil"], "type": "SPI", "entries": ["SCK"]}))["id"].as_u64().unwrap();
+    let before = s.project.sheets[0].items.clone();
+    run(&mut s, "sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": "spi"}));
+    assert_eq!(s.project.sheets[0].items, before);
+}

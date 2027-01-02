@@ -7,7 +7,8 @@
 use super::fit::{gap as track_gap, sizes};
 use super::pattern::NEAR;
 use super::shape::{Frame, Pattern};
-use super::{Along, Joint, Seg, Style, TuneOptions, free, joints, on, segs, tune_fitted, tune_pair};
+use super::fit::fitted_on;
+use super::{Along, Joint, PatternOptions, Seg, Style, TuneOptions, Tuned, free, joints, on, pair_on, segs};
 use crate::index::Index;
 use coppercraft_drc::net_length;
 use coppercraft_geom::{Coord, Point, distance_to_segment};
@@ -139,13 +140,14 @@ impl<'a> RunSelector<'a> {
         if before == 0 {
             return Err(format!("{name} has no tracks to tune (route it first)"));
         }
+        let mut theirs = 0;
         let need = match partner {
             Some(other) => {
                 if other == net {
                     return Err(format!("{name} cannot be its own partner net"));
                 }
                 let oname = board.net_name(other).unwrap_or("?");
-                let theirs = net_length(board, other);
+                theirs = net_length(board, other);
                 if theirs == 0 {
                     return Err(format!("{oname} has no tracks to tune (route both nets first)"));
                 }
@@ -181,58 +183,78 @@ impl<'a> RunSelector<'a> {
         let inter = partner.is_some() || site.is_none();
         let intra = !inter;
         let copper = board.stack.copper_count().max(2);
-        let mut good: Vec<(Candidate, Coord)> = vec![];
-        let mut bad: Vec<(Candidate, NoRoom)> = vec![];
-        for c in candidates {
+        let nets = Nets { own: (net, before), other: partner.map(|other| (other, theirs)) };
+        // How much more a run takes, or why it is no use.
+        let room_of = |c: &Candidate| -> Result<Coord, String> {
+            #[cfg(test)]
+            MEASURED.set(MEASURED.get() + 1);
             if intra && !c.same_layer {
                 let clicked = site.map_or(c.layer, |(_, l)| l);
-                let reason = format!(
+                return Err(format!(
                     "track {} is on {}, not on the clicked {} (pick a run on the clicked layer)",
                     c.track.0,
                     c.layer.title(copper),
                     clicked.title(copper)
-                );
-                bad.push(reject(c, reason));
-                continue;
+                ));
             }
-            let room = match partner {
-                Some(other) => room_pair(board, ix, net, other, &c, opts),
-                None => room_single(board, ix, net, &c, opts),
-            };
-            match room {
-                Ok(room) if room as f64 >= need => {
-                    // Confirm the exact target still fits this run, not just the probe.
-                    match exact_fit(board, net, partner, &c, target, opts) {
-                        Ok(()) => good.push((c, room)),
-                        Err(reason) => bad.push(reject(c, reason)),
+            let room = match nets.other {
+                Some(other) => room_pair(board, ix, [nets.own, other], c, opts),
+                None => room_single(board, ix, nets.own, c, opts),
+            }?;
+            if room as f64 >= need {
+                return Ok(room);
+            }
+            Err(format!(
+                "no room on track {} for the match: room for {} more, {} short of the {} target",
+                c.track.0,
+                millimetres(room as f64),
+                millimetres((need - room as f64).max(0.0)),
+                millimetres(target as f64)
+            ))
+        };
+        let mut rest = candidates;
+        if intra {
+            rest.sort_by_key(|c| (c.distance, !c.forward));
+        }
+        let mut chosen: Option<(Candidate, Coord)> = None;
+        let mut bad: Vec<(Candidate, NoRoom)> = vec![];
+        // Within a pair's skew the nearest run that fits wins, ahead of the site before behind it,
+        // so no run further on is measured. The other kinds take the most room, of all of them.
+        while chosen.is_none() && !rest.is_empty() {
+            let first = (rest[0].distance, rest[0].forward);
+            let len = if intra { rest.iter().take_while(|c| (c.distance, c.forward) == first).count() } else { rest.len() };
+            let mut enough = vec![];
+            for c in rest.drain(..len) {
+                match room_of(&c) {
+                    Ok(room) => enough.push((c, room)),
+                    Err(reason) => bad.push(reject(c, reason)),
+                }
+            }
+            if intra {
+                enough.sort_by_key(|(c, room)| intra_key(c, *room));
+            } else {
+                enough.sort_by_key(|(c, room)| inter_key(c, *room, site));
+            }
+            for (c, room) in enough {
+                // Past the choice only a nearer run matters: why it was passed over is reported.
+                if chosen.as_ref().is_some_and(|(best, _)| c.distance >= best.distance || priority(&c, site) >= priority(best, site)) {
+                    continue;
+                }
+                // Confirm the exact target still fits this run, not just the probe.
+                match exact_fit(board, ix, &nets, &c, target, opts) {
+                    Ok(()) => {
+                        chosen.get_or_insert((c, room));
                     }
+                    Err(reason) => bad.push(reject(c, reason)),
                 }
-                Ok(room) => {
-                    let reason = format!(
-                        "no room on track {} for the match: room for {} more, {} short of the {} target",
-                        c.track.0,
-                        millimetres(room as f64),
-                        millimetres((need - room as f64).max(0.0)),
-                        millimetres(target as f64)
-                    );
-                    bad.push(reject(c, reason));
-                }
-                Err(reason) => bad.push(reject(c, reason)),
             }
         }
-        if good.is_empty() {
+        let Some((chosen, room)) = chosen else {
             bad.sort_by_key(|(c, _)| priority(c, site));
             let reasons: Vec<String> = bad.iter().take(4).map(|(_, r)| r.reason.clone()).collect();
             let more = if bad.len() > reasons.len() { format!(" (and {} more)", bad.len() - reasons.len()) } else { String::new() };
             return Err(format!("no room to match {name} to {}: {}{more}", millimetres(target as f64), reasons.join("; ")));
-        }
-        let best = if inter {
-            good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| inter_key(a, *ra, site).cmp(&inter_key(b, *rb, site))).map(|(i, _)| i)
-        } else {
-            good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| intra_key(a, *ra).cmp(&intra_key(b, *rb))).map(|(i, _)| i)
-        }
-        .unwrap_or(0);
-        let (chosen, room) = good.swap_remove(best);
+        };
         let chosen_priority = priority(&chosen, site);
         let mut skipped: Vec<(Candidate, NoRoom)> = bad.into_iter().filter(|(c, _)| priority(c, site) < chosen_priority && c.distance < chosen.distance).collect();
         skipped.sort_by_key(|(c, _)| priority(c, site));
@@ -418,29 +440,42 @@ fn probe_target(before: Coord, c: &Candidate, opts: &TuneOptions) -> Coord {
     before.saturating_add(extra)
 }
 
-// Performance note: each probe calls tune_fitted or tune_pair, which builds the board index again
-// although select_run already has one. Passing the index through would remove that rebuild per
-// probe; it needs a small API change in tune.rs/fit.rs.
-fn probe_single(board: &Board, net: NetId, c: &Candidate, base: &TuneOptions, target: Coord) -> Result<Coord, String> {
-    tune_fitted(board, net, &probe_options(c, base, target)).map(|(t, _)| (t.after - t.before).max(0))
+#[cfg(test)]
+thread_local! {
+    /// How many runs this thread has measured the room of.
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn probe_pair(board: &Board, net: NetId, other: NetId, c: &Candidate, base: &TuneOptions, target: Coord) -> Result<Coord, String> {
-    let tuned = tune_pair(board, net, other, &probe_options(c, base, target))?;
+/// The net tuned and, for a pair, its partner, each with its length.
+struct Nets {
+    own: (NetId, Coord),
+    other: Option<(NetId, Coord)>,
+}
+
+fn fitted(board: &Board, ix: &Index, net: (NetId, Coord), opts: &TuneOptions) -> Result<Tuned, String> {
+    fitted_on(board, ix, net, opts, &PatternOptions::from_options(opts)).map(|(t, _)| t)
+}
+
+fn probe_single(board: &Board, ix: &Index, net: (NetId, Coord), c: &Candidate, base: &TuneOptions, target: Coord) -> Result<Coord, String> {
+    fitted(board, ix, net, &probe_options(c, base, target)).map(|t| (t.after - t.before).max(0))
+}
+
+fn probe_pair(board: &Board, ix: &Index, pair: [(NetId, Coord); 2], c: &Candidate, base: &TuneOptions, target: Coord) -> Result<Coord, String> {
+    let o = probe_options(c, base, target);
+    let tuned = pair_on(board, ix, pair, &o, &PatternOptions::from_options(&o))?;
     Ok(tuned.iter().map(|t| (t.after - t.before).max(0)).min().unwrap_or(0))
 }
 
-fn room_single(board: &Board, ix: &Index, net: NetId, c: &Candidate, opts: &TuneOptions) -> Result<Coord, String> {
-    let before = net_length(board, net);
+fn room_single(board: &Board, ix: &Index, (net, before): (NetId, Coord), c: &Candidate, opts: &TuneOptions) -> Result<Coord, String> {
     if opts.amplitude.is_some() || opts.spacing.is_some() {
-        let room = probe_single(board, net, c, opts, probe_target(before, c, opts)).map_err(|e| format!("no room on track {}: {e}", c.track.0))?;
+        let room = probe_single(board, ix, (net, before), c, opts, probe_target(before, c, opts)).map_err(|e| format!("no room on track {}: {e}", c.track.0))?;
         return (room > 0).then_some(room).ok_or_else(|| format!("no room on track {}: no bump fits in this run", c.track.0));
     }
     let mut best = 0;
     let mut why = None;
     for (amp, space) in single_sizes(board, ix, net, opts.style) {
         let o = TuneOptions { amplitude: Some(amp), spacing: Some(space), ..opts.clone() };
-        match probe_single(board, net, c, &o, probe_target(before, c, &o)) {
+        match probe_single(board, ix, (net, before), c, &o, probe_target(before, c, &o)) {
             Ok(room) => best = best.max(room),
             Err(e) => {
                 if why.is_none() {
@@ -456,17 +491,18 @@ fn room_single(board: &Board, ix: &Index, net: NetId, c: &Candidate, opts: &Tune
     }
 }
 
-fn room_pair(board: &Board, ix: &Index, net: NetId, other: NetId, c: &Candidate, opts: &TuneOptions) -> Result<Coord, String> {
-    let longest = net_length(board, net).max(net_length(board, other));
+fn room_pair(board: &Board, ix: &Index, pair: [(NetId, Coord); 2], c: &Candidate, opts: &TuneOptions) -> Result<Coord, String> {
+    let [(net, before), (other, theirs)] = pair;
+    let longest = before.max(theirs);
     if opts.amplitude.is_some() || opts.spacing.is_some() {
-        let room = probe_pair(board, net, other, c, opts, probe_target(longest, c, opts)).map_err(|e| format!("no room on track {}: {e}", c.track.0))?;
+        let room = probe_pair(board, ix, pair, c, opts, probe_target(longest, c, opts)).map_err(|e| format!("no room on track {}: {e}", c.track.0))?;
         return (room > 0).then_some(room).ok_or_else(|| format!("no room on track {}: no pair bump fits in this run", c.track.0));
     }
     let mut best = 0;
     let mut why = None;
     for (amp, space) in pair_sizes(board, ix, net, other, opts.style) {
         let o = TuneOptions { amplitude: Some(amp), spacing: Some(space), ..opts.clone() };
-        match probe_pair(board, net, other, c, &o, probe_target(longest, c, &o)) {
+        match probe_pair(board, ix, pair, c, &o, probe_target(longest, c, &o)) {
             Ok(room) => best = best.max(room),
             Err(e) => {
                 if why.is_none() {
@@ -482,17 +518,17 @@ fn room_pair(board: &Board, ix: &Index, net: NetId, other: NetId, c: &Candidate,
     }
 }
 
-fn exact_fit(board: &Board, net: NetId, partner: Option<NetId>, c: &Candidate, target: Coord, opts: &TuneOptions) -> Result<(), String> {
+fn exact_fit(board: &Board, ix: &Index, nets: &Nets, c: &Candidate, target: Coord, opts: &TuneOptions) -> Result<(), String> {
     let o = TuneOptions { along: Some(Along { track: c.track, from: c.range.0, to: c.range.1, side: None }), target, ..opts.clone() };
     let why = |e: String| format!("no room on track {} for the {} target: {e}", c.track.0, millimetres(target as f64));
-    let fitted = match partner {
+    let fitted = match nets.other {
         Some(other) => {
-            let tuned = tune_pair(board, net, other, &o).map_err(&why)?;
+            let tuned = pair_on(board, ix, [nets.own, other], &o, &PatternOptions::from_options(&o)).map_err(&why)?;
             let [a, b] = tuned.as_slice() else { return Err(why("pair tuning did not return both nets".into())) };
             fit_pair((a.before, a.after), (b.before, b.after), target)
         }
-        None => match tune_fitted(board, net, &o) {
-            Ok((t, _)) => fit_target(t.before, t.after, target),
+        None => match fitted(board, ix, nets.own, &o) {
+            Ok(t) => fit_target(t.before, t.after, target),
             Err(e) => return Err(why(e)),
         },
     };
@@ -571,6 +607,7 @@ mod tests {
     use super::*;
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::pcb;
+    use crate::tune_pair;
 
     fn board() -> Board {
         Board { nets: vec![pcb::Net { name: "A".into() }, pcb::Net { name: "B".into() }], ..Default::default() }
@@ -596,6 +633,56 @@ mod tests {
 
     fn site() -> (Point, Layer) {
         (pt(mm(1.0), 0), pcb::Layer::Copper(0))
+    }
+
+    #[test]
+    fn the_runs_of_a_search_share_the_selectors_index() {
+        let mut b = board();
+        for (id, y) in [(1, 0), (2, mm(5.0)), (3, mm(10.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        let selector = RunSelector::new(&b);
+        let (built, measured) = (crate::index::BUILT.get(), MEASURED.get());
+        selector.select(NetId(0), None, None, mm(62.0), &TuneOptions::default()).unwrap();
+        assert_eq!(MEASURED.get() - measured, 3);
+        assert_eq!(crate::index::BUILT.get(), built);
+    }
+
+    #[test]
+    fn a_search_within_a_pairs_skew_stops_at_the_nearest_run_that_fits() {
+        let mut b = board();
+        for (id, y) in [(1, 0), (2, mm(5.0)), (3, mm(10.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        let measured = MEASURED.get();
+        let run = select_run(&b, NetId(0), None, Some(site()), mm(62.0), &opts()).unwrap();
+        assert_eq!(run.track, Id(1));
+        assert_eq!(MEASURED.get() - measured, 1);
+    }
+
+    /// A shared index gives each run what a new index of the board gives it, whatever was asked of
+    /// it before.
+    #[test]
+    fn a_shared_index_answers_like_a_new_one() {
+        let mut b = board();
+        clearance(&mut b, "0.2mm");
+        for (id, y) in [(1, 0), (2, mm(8.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        for (id, y) in [(10, mm(0.8)), (11, -mm(0.8)), (12, mm(9.5))] {
+            track(&mut b, id, 1, pt(0, y), pt(mm(20.0), y));
+        }
+        let shared = Index::new(&b);
+        let net = (NetId(0), net_length(&b, NetId(0)));
+        for round in 0..2 {
+            for id in [1, 2] {
+                let along = Some(Along { track: Id(id), from: pt(0, 0), to: pt(mm(20.0), mm(8.0)), side: None });
+                for o in [opts(), TuneOptions::default()] {
+                    let o = TuneOptions { along, target: net.1 + mm(2.0), ..o };
+                    assert_eq!(fitted(&b, &shared, net, &o), fitted(&b, &Index::new(&b), net, &o), "track {id}, round {round}");
+                }
+            }
+        }
     }
 
     #[test]
