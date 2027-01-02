@@ -725,6 +725,25 @@ fn a_half_routed_pair_carries_on_at_the_width_and_gap_it_has() {
 }
 
 #[test]
+fn finding_open_ends_does_not_pair_every_tip() {
+    let mut b = board();
+    for net in [0, 1] {
+        for k in 0..1000u32 {
+            let x = 1.0 + f64::from(k % 100) * 0.35;
+            let y = 1.0 + f64::from(k / 100) * 0.3 + f64::from(net) * 12.0;
+            track(&mut b, net, p(x, y), p(x + 0.05, y));
+        }
+    }
+    let pair = crate::pairs(&b).into_iter().find(|p| p.pos == NetId(0)).expect("the pair");
+    let layers = coppercraft_drc::world::copper_layers(&b);
+    crate::WORK.with(|c| c.set(0));
+    let ends = crate::pair_ends::own_ends(&b, &layers, &pair);
+    let work = crate::WORK.with(|c| c.get());
+    assert_eq!(ends.iter().filter(|o| o.kind == 2).count(), 4000, "all track ends are open");
+    assert!(work > 0 && work <= 16 * 4000, "checked {work} endpoints");
+}
+
+#[test]
 fn a_click_looks_only_at_the_pairs_with_copper_near_it() {
     let mut b = board();
     // Two hundred pairs more, each with pads of its own far from the first.

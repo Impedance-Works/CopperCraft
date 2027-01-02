@@ -5,7 +5,7 @@ use crate::index::{Index, Ob};
 use crate::pair_steer::NEAR;
 use crate::{ItemRef, Pair};
 use coppercraft_drc::world::{Shape, distance};
-use coppercraft_geom::{Coord, Point, Rect, pt};
+use coppercraft_geom::{Coord, Point, Rect, RectGrid, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 const BESIDE: Coord = 300_000;
 /// Two ends further apart than this, not on one part, are not the ends of one pair.
 const FAR: f64 = 10_000_000.0;
+/// Track ends this close to another end of the same net are one.
+const MEET: Coord = 10_000;
 
 /// A place on the pair's own copper where it can start or finish.
 #[derive(Debug, Clone)]
@@ -119,7 +121,15 @@ fn ends_of(board: &Board, layers: &[Layer], pairs: &[&Pair]) -> Vec<Vec<OwnEnd>>
     }
     // A track end is open when nothing else of its net is there.
     let open_too = |(mut out, tips): (Vec<OwnEnd>, Vec<OwnEnd>)| {
-        let meets = |t: &OwnEnd, i: usize| tips.iter().enumerate().any(|(j, o)| j != i && o.side == t.side && o.layer == t.layer && o.at.distance(t.at) < 10_000.0);
+        let grid = RectGrid::from_entries(MEET, tips.iter().enumerate().map(|(i, t)| (i, Rect::new(t.at, t.at))).collect());
+        let meets = |t: &OwnEnd, i: usize| {
+            grid.any_candidate(Rect::new(t.at, t.at).inflate(MEET), |j, _| {
+                #[cfg(test)]
+                crate::count();
+                let o = &tips[j];
+                j != i && o.side == t.side && o.layer == t.layer && o.at.distance(t.at) < MEET as f64
+            })
+        };
         let landed = |t: &OwnEnd| out.iter().any(|o| o.side == t.side && (o.layer.is_none() || o.layer == t.layer) && o.at.distance(t.at) <= o.reach);
         let open: Vec<OwnEnd> = tips.iter().enumerate().filter(|(i, t)| !meets(t, *i) && !landed(t)).map(|(_, t)| t.clone()).collect();
         out.extend(open);
