@@ -553,6 +553,7 @@ Shape::Arc.arc:Arc
 Shape::Arc.width:i64
 Shape::ArrowLine
 Shape::ArrowLine.end_arrow:bool
+Shape::ArrowLine.head_size:u8
 Shape::ArrowLine.points:Vec<Point>
 Shape::ArrowLine.start_arrow:bool
 Shape::ArrowLine.width:i64

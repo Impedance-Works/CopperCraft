@@ -1631,12 +1631,12 @@ mod joints {
 
     #[test]
     fn an_arrow_ended_line_draws_its_head_on_screen() {
-        let arrow = |start_arrow, end_arrow| sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow, end_arrow });
+        let arrow = |start_arrow, end_arrow| sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow, end_arrow, head_size: 0 });
         let heads = |kind| drawn(vec![kind], false).iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
         assert_eq!(heads(arrow(false, false)), 0);
         assert_eq!(heads(arrow(true, false)), 1);
         assert_eq!(heads(arrow(true, true)), 2);
-        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow: false, end_arrow: true }], ..Default::default() };
+        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow: false, end_arrow: true, head_size: 0 }], ..Default::default() };
         let in_part = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false)).iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
         assert_eq!(in_part, 1, "the symbol's arrow line draws its head too");
     }

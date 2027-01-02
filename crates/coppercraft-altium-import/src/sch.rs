@@ -184,6 +184,11 @@ fn line_ends(r: &Record) -> (bool, bool) {
     (int(r, "STARTLINESHAPE") == 2, int(r, "ENDLINESHAPE") == 2)
 }
 
+/// How large the heads of a line record are, 0 when it has no size of its own.
+fn head_size(r: &Record) -> u8 {
+    int(r, "LINESHAPESIZE").clamp(0, 5) as u8
+}
+
 /// A graphic record as a shape in frame `f`, if it is one.
 fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
     let w = width(r);
@@ -197,7 +202,7 @@ fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
             let (a, b) = (f.p(at(r)), f.p(corner(r)));
             let (start_arrow, end_arrow) = line_ends(r);
             if start_arrow || end_arrow {
-                Shape::ArrowLine { points: vec![a, b], width: w, start_arrow, end_arrow }
+                Shape::ArrowLine { points: vec![a, b], width: w, start_arrow, end_arrow, head_size: head_size(r) }
             } else {
                 Shape::Line { a, b, width: w }
             }
@@ -206,7 +211,7 @@ fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
             let points: Vec<Point> = vertices(r).into_iter().map(|q| f.p(q)).collect();
             let (start_arrow, end_arrow) = line_ends(r);
             if start_arrow || end_arrow {
-                Shape::ArrowLine { points, width: w, start_arrow, end_arrow }
+                Shape::ArrowLine { points, width: w, start_arrow, end_arrow, head_size: head_size(r) }
             } else {
                 Shape::Polyline { points, width: w }
             }
@@ -1041,9 +1046,11 @@ mod tests {
             None => panic!("no shape for {k}"),
         };
         let arrow = at_sheet("|RECORD=6|LINEWIDTH=1|STARTLINESHAPE=2|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
-        assert!(matches!(arrow, Shape::ArrowLine { ref points, width, start_arrow: true, end_arrow: false } if points.len() == 2 && width == mil(10.0)));
+        assert!(matches!(arrow, Shape::ArrowLine { ref points, width, start_arrow: true, end_arrow: false, head_size: 0 } if points.len() == 2 && width == mil(10.0)));
         let tail = at_sheet("|RECORD=6|LINEWIDTH=1|ENDLINESHAPE=2|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
         assert!(matches!(tail, Shape::ArrowLine { start_arrow: false, end_arrow: true, .. }));
+        let large = at_sheet("|RECORD=6|LINEWIDTH=1|ENDLINESHAPE=2|LINESHAPESIZE=1|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
+        assert!(matches!(large, Shape::ArrowLine { end_arrow: true, head_size: 1, .. }));
         let plain = at_sheet("|RECORD=6|LINEWIDTH=1|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
         assert!(matches!(plain, Shape::Polyline { .. }));
         let line = at_sheet("|RECORD=13|LINEWIDTH=1|LOCATION.X=20|LOCATION.Y=10|CORNER.X=10|CORNER.Y=20|STARTLINESHAPE=2|");

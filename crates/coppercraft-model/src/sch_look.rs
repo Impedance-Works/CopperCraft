@@ -39,33 +39,35 @@ pub fn overbar_w(h: Coord) -> Coord {
     h / 16
 }
 
-/// The filled head of an arrow-ended line whose tip is `tip`, coming from `tail`, for a line
-/// `width` wide: a triangle three widths long and wide.
-pub fn arrow_head(tail: Point, tip: Point, width: Coord) -> Option<[Point; 3]> {
-    let (dx, dy) = ((tip.x - tail.x) as f64, (tip.y - tail.y) as f64);
-    let len = (dx * dx + dy * dy).sqrt();
+/// The filled head at the end `end` of a line `width` wide that comes from `tail`. Measured from
+/// Altium's PDFs of public boards, on lines 10 and 30 mil wide: the tip is 1.5 line widths past the
+/// end, the base 4 before it and 4 across, and all of it twice that for a shape size of 1.
+pub fn arrow_head(tail: Point, end: Point, width: Coord, size: u8) -> Option<[Point; 3]> {
+    let (dx, dy) = ((end.x - tail.x) as f64, (end.y - tail.y) as f64);
+    let len = dx.hypot(dy);
     if len <= 0.0 {
         return None;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let size = (width.max(1) as f64 * 3.0).max(1.0);
-    let (bx, by) = (tip.x as f64 - ux * size, tip.y as f64 - uy * size);
-    let (hx, hy) = (-uy * size * 0.5, ux * size * 0.5);
-    let at = |x: f64, y: f64| Point { x: x.round() as Coord, y: y.round() as Coord };
-    Some([tip, at(bx + hx, by + hy), at(bx - hx, by - hy)])
+    let unit = width.max(1) as f64 * (f64::from(size) + 1.0);
+    let at = |along: f64, across: f64| Point {
+        x: (end.x as f64 + (ux * along - uy * across) * unit).round() as Coord,
+        y: (end.y as f64 + (uy * along + ux * across) * unit).round() as Coord,
+    };
+    Some([at(1.5, 0.0), at(-4.0, 2.0), at(-4.0, -2.0)])
 }
 
 /// The heads of the arrow ends of a line through `points`.
-pub fn line_arrows(points: &[Point], width: Coord, start: bool, end: bool) -> Vec<[Point; 3]> {
+pub fn line_arrows(points: &[Point], width: Coord, size: u8, start: bool, end: bool) -> Vec<[Point; 3]> {
     let mut out = vec![];
     if points.len() < 2 {
         return out;
     }
-    if start && let Some(h) = arrow_head(points[1], points[0], width) {
+    if start && let Some(h) = arrow_head(points[1], points[0], width, size) {
         out.push(h);
     }
     let last = points.len() - 1;
-    if end && let Some(h) = arrow_head(points[last - 1], points[last], width) {
+    if end && let Some(h) = arrow_head(points[last - 1], points[last], width, size) {
         out.push(h);
     }
     out
@@ -557,4 +559,20 @@ pub fn parse_hex6(s: &str) -> Option<u32> {
     let s = s.trim();
     let t = s.strip_prefix('#').unwrap_or(s);
     (t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(t, 16).ok()).flatten()
+}
+
+#[cfg(test)]
+mod arrow_tests {
+    use super::*;
+    use crate::geom::pt;
+
+    /// The corners Altium's own PDFs have, in units of 10 mil, from a line ending at the origin.
+    #[test]
+    fn arrow_heads_are_as_large_as_altium_draws_them() {
+        const U: Coord = 254_000;
+        let head = |width, size| arrow_head(pt(-28 * U, 0), pt(0, 0), width, size).unwrap();
+        assert_eq!(head(3 * U, 0), [pt(9 * U / 2, 0), pt(-12 * U, 6 * U), pt(-12 * U, -6 * U)]);
+        assert_eq!(head(U, 1), [pt(3 * U, 0), pt(-8 * U, 4 * U), pt(-8 * U, -4 * U)]);
+        assert!(arrow_head(pt(0, 0), pt(0, 0), U, 0).is_none(), "a line with no length has no direction");
+    }
 }

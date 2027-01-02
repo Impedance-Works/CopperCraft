@@ -587,7 +587,7 @@ fn an_arrow_line_needs_the_newest_sheet_number() {
     let base = &*sample().sheets[0];
     let mut s = base.clone();
     let id = Id(base.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1);
-    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false }) }.into());
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 0 }) }.into());
     let text = sheet_text(&s).unwrap();
     assert_eq!(tag(&text), SHEET_FORMAT);
     assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);

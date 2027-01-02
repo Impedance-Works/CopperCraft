@@ -468,7 +468,7 @@ mod mark_tests {
     #[test]
     fn an_arrow_ended_line_draws_its_head() {
         const MIL: i64 = 25_400;
-        let arrow = |start_arrow, end_arrow| drawn(sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(100 * MIL, 500 * MIL), pt(300 * MIL, 500 * MIL)], width: 254_000, start_arrow, end_arrow }));
+        let arrow = |start_arrow, end_arrow| drawn(sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(100 * MIL, 500 * MIL), pt(300 * MIL, 500 * MIL)], width: 254_000, start_arrow, end_arrow, head_size: 0 }));
         let plain = arrow(false, false);
         assert!(plain.fills.is_empty());
         assert!(plain.strokes.iter().any(|s| s.0 == 2));
@@ -476,12 +476,13 @@ mod mark_tests {
         assert_eq!(head.fills.len(), 1);
         let (points, _, ring) = &head.fills[0];
         assert_eq!(*points, 3);
-        assert!(ring.iter().all(|p| p.0 >= 100.0 - 0.1 && p.0 <= 130.0 + 0.1), "{ring:?}");
+        // The tip is 15 mil past the end of this 10 mil line and the base 40 mil along it.
+        assert!(ring.iter().all(|p| p.0 >= 85.0 - 0.1 && p.0 <= 140.0 + 0.1), "{ring:?}");
         let both = arrow(true, true);
         assert_eq!(both.fills.len(), 2);
-        assert!(both.fills.iter().any(|(_, _, r)| r.iter().all(|p| p.0 >= 99.9) && r.iter().any(|p| p.0 < 150.0)));
+        assert!(both.fills.iter().any(|(_, _, r)| r.iter().all(|p| p.0 >= 259.9) && r.iter().any(|p| p.0 > 314.9)));
         // The same line inside a part's symbol also draws its head.
-        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![pt(-50 * MIL, 0), pt(50 * MIL, 0)], width: 254_000, start_arrow: false, end_arrow: true }], ..Default::default() };
+        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![pt(-50 * MIL, 0), pt(50 * MIL, 0)], width: 254_000, start_arrow: false, end_arrow: true, head_size: 0 }], ..Default::default() };
         let c = sch::Component { designator: "D1".into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(500 * MIL, 500 * MIL), rotation: 0.0, mirror: false }, symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         let part = drawn(sch::Kind::Component(c));
         assert!(part.fills.iter().any(|(n, _, _)| *n == 3));

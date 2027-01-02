@@ -480,9 +480,9 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, scopes: &[&[coppercra
     match s {
         sch::Shape::Line { a, b, width } => open(&[*a, *b], *width),
         sch::Shape::Polyline { points, width } => open(points, *width),
-        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow } => {
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
             open(points, *width);
-            for head in look::line_arrows(points, *width, *start_arrow, *end_arrow) {
+            for head in look::line_arrows(points, *width, *head_size, *start_arrow, *end_arrow) {
                 fill_ring(p, xf, &head, rgb(DRAWING));
             }
         }
@@ -672,10 +672,10 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
         sch::Shape::Bezier { points, width } => {
             sheet_line(p, sch::bezier(points).into_iter().map(|q| xf.p(f(q))), false, line(*width));
         }
-        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow } => {
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
             let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
             sheet_line(p, pts.iter().map(|q| xf.p(*q)), false, line(*width));
-            for head in look::line_arrows(&pts, *width, *start_arrow, *end_arrow) {
+            for head in look::line_arrows(&pts, *width, *head_size, *start_arrow, *end_arrow) {
                 fill_ring(p, xf, &head, rgb(SYMBOL_LINE));
             }
         }
