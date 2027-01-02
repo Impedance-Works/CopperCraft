@@ -245,11 +245,15 @@ fn add_params(params: &[Param], classes: &mut BTreeSet<String>, pairs_wanted: &m
 
 fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item, at: Point) -> BTreeSet<String> {
     let mut nets = BTreeSet::new();
-    if let Some(n) = netlist.directives.get(&(sheet, item.id)) {
-        nets.insert(n.clone());
-    }
-    if let Some(ns) = netlist.bus_directives.get(&(sheet, item.id)) {
-        nets.extend(ns.iter().cloned());
+    let compiled = project.sheets.len() == netlist.drawn.len();
+    let sheets: Vec<usize> = if compiled { vec![sheet] } else { (0..netlist.drawn.len()).filter(|&i| netlist.drawn[i] == sheet).collect() };
+    for si in sheets {
+        if let Some(n) = netlist.directives.get(&(si, item.id)) {
+            nets.insert(n.clone());
+        }
+        if let Some(ns) = netlist.bus_directives.get(&(si, item.id)) {
+            nets.extend(ns.iter().cloned());
+        }
     }
     for n in netlist.nets_at(sheet, item.id) {
         nets.insert(n.to_string());

@@ -151,6 +151,45 @@ fn repeated_sheets_do_not_drop_the_same_warning_from_another_sheet() {
 }
 
 #[test]
+fn a_diff_pair_directive_on_a_bus_uses_every_channels_nets() {
+    let mut p = repeated(&[("A", &[]), ("B", &[])]);
+    {
+        let child = &mut *p.sheets[1];
+        push(child, Kind::Bus { points: vec![pt(mil(3000.0), mil(500.0)), pt(mil(3000.0), mil(2500.0))], style: Default::default() });
+        for (i, (net, des)) in [("D0", "R3"), ("D1", "R4")].into_iter().enumerate() {
+            let y = 1100.0 + 1000.0 * i as f64;
+            place(child, "RES-0603", des, (4000.0, y), 0.0);
+            push(child, Kind::BusEntry { a: pt(mil(3000.0), mil(y - 100.0)), b: pt(mil(3100.0), mil(y)) });
+            wire(child, &[(3100.0, y), (3800.0, y)]);
+            label(child, net, (3300.0, y));
+        }
+        label(child, "D[0..1]", (3000.0, 2400.0));
+        push(child, Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+            at: pt(mil(3000.0), mil(1500.0)),
+            angle: 0.0,
+            name: "DIFFPAIR".into(),
+            params: vec![],
+            ..Default::default()
+        }));
+    }
+    let nl = netlist(&p);
+    let target = nl.net_of("R3.2", "1").expect("the second channel's part").to_string();
+    assert_ne!(Some(target.as_str()), nl.net_of("R3.1", "1"));
+    let mut rule = coppercraft_model::pcb::Rule::new(coppercraft_model::pcb::RuleKind::DiffPairsRouting, "r", 1);
+    rule.set_scope1(&format!("InNet('{target}')"));
+    rule.set("IMPEDANCEPROFILE", "90R");
+    let board = coppercraft_model::pcb::Board {
+        rules: vec![rule],
+        impedance: vec![coppercraft_model::impedance::ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() }],
+        ..Default::default()
+    };
+    p.boards.push(board.into());
+    let id = p.sheets[1].items.iter().find_map(|i| matches!(i.kind, Kind::ParameterSet(_)).then_some(i.id)).unwrap();
+    assert_eq!(crate::directives::diff_pair_values(&p, &nl, 1).get(&id.0).map(String::as_str), Some("90Ω"), "{:?}", crate::directives::diff_pair_values(&p, &nl, 1));
+    assert_eq!(crate::directives::diff_pair_value(&p, &nl, 1, id).as_deref(), Some("90Ω"));
+}
+
+#[test]
 fn a_long_chain_reaches_its_bus_without_repeated_passes() {
     let n = 1000i64;
     let step = 2_540_000i64;
