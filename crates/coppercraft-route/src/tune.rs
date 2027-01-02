@@ -131,6 +131,9 @@ impl Style {
 
     /// How many bumps fit in `span`.
     fn fit(self, span: f64, u: f64) -> usize {
+        if u <= 0.0 {
+            return 0;
+        }
         match self {
             Style::Accordion => ((span + u) / (2.0 * u)).floor() as usize,
             Style::Sawtooth => (span / (2.0 * u)).floor() as usize,

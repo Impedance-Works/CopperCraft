@@ -327,7 +327,7 @@ impl Pattern {
 
     /// How many bumps fit in `span`.
     pub fn fit(&self, span: f64) -> usize {
-        if span < self.u {
+        if self.u <= 0.0 || span < self.u {
             0
         } else if self.both && self.style == Style::Accordion {
             (span / self.u).floor() as usize
@@ -513,6 +513,16 @@ mod tests {
                 let h = solve(need, 5_000_000.0, gain);
                 assert!(gain(h - 1.0) <= need && gain(h + 1.0) >= need, "{bend:?} {k} {need}: {h}");
             }
+        }
+    }
+
+    /// A pitch of zero or below fits no bumps instead of saturating the count.
+    #[test]
+    fn a_pattern_with_no_pitch_fits_no_bumps() {
+        for (w, spacing) in [(200_000.0, Some(-200_000)), (0.0, None), (200_000.0, Some(-300_000))] {
+            let p = Pattern::new(&TuneOptions { spacing, ..Default::default() }, w, 0.0);
+            assert!(p.u <= 0.0, "{}", p.u);
+            assert_eq!(p.fit(10_000_000.0), 0);
         }
     }
 
