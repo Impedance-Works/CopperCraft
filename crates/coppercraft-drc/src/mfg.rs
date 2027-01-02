@@ -153,7 +153,7 @@ impl Ctx<'_> {
                 }
                 kind => {
                     let Some((layer, shape)) = shapes::Shape::of(kind, xf) else { return };
-                    (layer, geos(shape, 2000), outline)
+                    (layer, geos(shape, ARC_TOLERANCE), outline)
                 }
             };
             let (list, s) = match layer {
@@ -508,6 +508,21 @@ mod tests {
         assert!(v[0].message.contains("0.200 mm apart"), "{}", v[0].message);
         b.components[1].placement.at = pt(mm(0.45), 0);
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn silk_arcs_are_measured_to_within_the_clearance_slack() {
+        let arc = item(1, None, pcb::Kind::Arc { layer: Layer::TopOverlay, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(10.0), start: 0.0, sweep: 360.0 }, width: mm(0.1) });
+        // Its edge is 1.5 um inside the 0.254 mm rule from the top of the arc.
+        let line = item(2, None, pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-5.0), mm(10.3525)), b: pt(mm(5.0), mm(10.3525)), width: mm(0.1) });
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![arc]).into());
+        b.components.push(part("U2", pt(0, 0), vec![line]).into());
+        b.rules.push(rule(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", mm(0.254)));
+        let v = check(&b);
+        let silk: Vec<_> = v.iter().filter(|v| v.kind == Kind::SilkToSilk).collect();
+        assert_eq!(silk.len(), 1, "{v:?}");
+        assert!(silk[0].message.contains("apart"), "{}", silk[0].message);
     }
 
     #[test]
