@@ -53,7 +53,7 @@ fn device(mpn: &str, manufacturer: &str, prefix: &str, description: &str, symbol
 
 // ---- symbols
 
-fn pmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
+pub(crate) fn pmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
     let mut sym = nmos_symbol(g, d, s);
     for sh in &mut sym.shapes {
         if let Shape::Polygon { points, .. } = sh {
@@ -64,12 +64,12 @@ fn pmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
 }
 
 /// PNP: emitter on the upper pin with the arrow pointing at the base.
-fn pnp_symbol(b: &str, c: &str, e: &str) -> Symbol {
+pub(crate) fn pnp_symbol(b: &str, c: &str, e: &str) -> Symbol {
     bjt_symbol(("B", b), ("E", e), ("C", c), (-120.0, -80.0), (10.0, 40.0))
 }
 
 /// Anode left (pin 2), cathode right (pin 1) like the footprints; `schottky` adds the S bar ends.
-fn diode_symbol(schottky: bool) -> Symbol {
+pub(crate) fn diode_symbol(schottky: bool) -> Symbol {
     let mut shapes = vec![Shape::Polygon { points: vec![mils(-40.0, 50.0), mils(-40.0, -50.0), mils(40.0, 0.0)], width: LINE, filled: true }, Shape::Line { a: mils(40.0, 50.0), b: mils(40.0, -50.0), width: LINE }];
     if schottky {
         shapes.push(Shape::Polyline { points: vec![mils(40.0, 50.0), mils(60.0, 50.0), mils(60.0, 40.0)], width: LINE });

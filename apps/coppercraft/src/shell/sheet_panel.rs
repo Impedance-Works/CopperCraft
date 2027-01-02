@@ -337,6 +337,8 @@ impl Shell {
 
     /// The sheet's Properties.
     pub(super) fn sheet_panel(&mut self, ui: &mut Ui) {
+        // Shown while nothing is selected: a package waiting for its pinout goes with the selection.
+        self.pn.generic_pick = None;
         let mut run: Run = vec![];
         rows::body(ui, |ui| self.sheet_rows(ui, &mut run));
         for (id, params) in run {

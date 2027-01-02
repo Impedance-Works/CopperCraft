@@ -376,7 +376,7 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
         if !c.designator.ends_with('?') && !said.insert(c.designator.clone()) {
             return None;
         }
-        Some(ErcViolation { kind: KIND, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }], ..Default::default() })
+        Some(ErcViolation { kind: KIND, message: format!("{}, so Update PCB leaves it off the board", super::choosefp::lacking(c, &c.designator)), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }], ..Default::default() })
     }).collect()
 }
 
@@ -1451,11 +1451,12 @@ mod tests {
         use coppercraft_model::geom::{mm, pt};
         use coppercraft_model::geom::BoardPlacement;
         use coppercraft_model::pcb::{Board, Component, Edge};
-        let c = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(60.0)), pt(0, mm(60.0))];
+        // Room for a 40-pin header, which is 100 mm long from its first pin.
+        let c = [pt(0, 0), pt(mm(240.0), 0), pt(mm(240.0), mm(240.0)), pt(0, mm(240.0))];
         let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
-            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(120.0), mm(120.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));
