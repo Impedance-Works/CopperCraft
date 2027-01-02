@@ -564,6 +564,7 @@ pub struct Shell {
     live: Option<live_route::Live>,
     /// The differential pair in progress.
     live_pair: Option<live_pair::LivePair>,
+    pair_ahead: live_pair::ahead::Ahead,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
@@ -710,6 +711,7 @@ impl Shell {
             panel_dlg: Default::default(),
             live: None,
             live_pair: None,
+            pair_ahead: Default::default(),
             rec: Default::default(),
             cmp: Default::default(),
             store: Default::default(),

@@ -164,6 +164,11 @@ cmd!(MOVE_SHAPE, "pcb.design.board_shape.move_board_shape", "Move Board Shape", 
             return Err(no_shape());
         }
         b.outline.iter_mut().chain(b.cutouts.iter_mut().flatten()).for_each(|e| shift(e, d));
+        for it in b.items.iter_mut() {
+            if let pcb::Kind::Region { polygon, kind: pcb::RegionKind::BoardCutout, .. } = &mut it.kind {
+                polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = *p + d);
+            }
+        }
         if let Some(o) = b.options.as_mut() {
             for x in &mut o.splits {
                 x.a = x.a + d;

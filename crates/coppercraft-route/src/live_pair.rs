@@ -12,7 +12,7 @@ use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, laid, near_ends,
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
 use crate::search::{self, Piece};
-use crate::{ArcSeg, Corner, InteractiveRoute, ItemRef, Mode, NewVia, Options, Pair, PairEnd, PairRules, Proposal, Pushed, Seg, Start, pairs};
+use crate::{ArcSeg, Corner, InteractiveRoute, ItemRef, Mode, NewVia, Options, Pair, PairEnd, PairRules, Proposal, Pushed, Ready, Seg, Start, pairs};
 use coppercraft_drc::Info;
 use coppercraft_geom::{Coord, Point};
 use coppercraft_model::Id;
@@ -274,54 +274,75 @@ fn lead(board: &Board, own: &[OwnEnd], layer: Layer, ends: [Point; 2]) -> Option
     (same && ux * vx + uy * vy > 0.0).then_some(u)
 }
 
+/// The pair at `from`, its two ends there and the layer it starts on.
+fn begin(on: &Ready, from: &PairStart, layer: Option<Layer>) -> Result<(Pair, [Point; 2], usize), String> {
+    let Ready { board, ix, .. } = on;
+    let all = pairs(board);
+    let first = layer.unwrap_or(ix.world.layers[0]);
+    ix.world.layer_pos(first).ok_or_else(|| format!("{first:?} is not a copper layer of this board"))?;
+    crate::signal(board, first)?;
+    let want = layer.and_then(|l| ix.world.layer_pos(l));
+    let (pair, ends, there) = match from {
+        PairStart::Pads(e) => {
+            let nets = [&e.pos, &e.neg].map(|p| pad_net(board, p));
+            let (p, n) = (nets[0].clone()?, nets[1].clone()?);
+            let pair = all.into_iter().find(|x| [x.pos, x.neg] == [p, n] || [x.neg, x.pos] == [p, n]);
+            let pair = pair.ok_or_else(|| format!("{} and {} are not the two nets of a differential pair (name the nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)", e.pos, e.neg))?;
+            let own = own_ends(board, &ix.world.layers, &pair);
+            let find = |r: &str| own.iter().find(|o| o.kind == 0 && o.part.as_deref() == Some(r)).cloned().ok_or_else(|| format!("{r} has no copper"));
+            let (a, b) = if pair.pos == p { (find(&e.pos)?, find(&e.neg)?) } else { (find(&e.neg)?, find(&e.pos)?) };
+            if let (Some(x), Some(y)) = (a.layer, b.layer)
+                && x != y
+            {
+                return Err(Miss::Split(Box::new([a, b])).say(board, ix, &pair));
+            }
+            (pair, [a.at, b.at], a.layer.or(b.layer))
+        }
+        // On the ends or between them; else anywhere on the copper, or why not.
+        PairStart::At(p) => match near_pair(board, &ix.world.layers, &all, *p, want, 0.0, &|_| true) {
+            Some((pair, (ends, on))) => (pair, ends, on),
+            None => {
+                let net = net_at(ix, *p, want, &all.iter().flat_map(|x| [x.pos, x.neg]).collect()).ok_or("no copper here: start on a pad, a via or the end of a track of the pair")?;
+                let name = board.net_name(net).unwrap_or("?");
+                let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
+                let own = own_ends(board, &ix.world.layers, &pair);
+                let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(board, ix, &pair))?;
+                (pair, ends, on)
+            }
+        },
+    };
+    if let (Some(w), Some(o)) = (want, there)
+        && w != o
+    {
+        return Err(format!("the start is on {}, not {} (start on that layer, and change layer with a pair of vias)", layer_title(board, ix, o), layer_title(board, ix, w)));
+    }
+    let layer = there.or(want).unwrap_or(0);
+    crate::signal(board, ix.world.layers[layer])?;
+    Ok((pair, ends, layer))
+}
+
 impl InteractivePair {
     /// Start on `from`, on `layer` (default: the layer of what is there).
     pub fn start(board: &Board, from: &PairStart, layer: Option<Layer>, opts: SteerOptions) -> Result<InteractivePair, String> {
-        let all = pairs(board);
-        let r = InteractiveRoute::start(board, Start::Point(Point::default()), layer, Options { mode: opts.mode, corner: opts.corner, via: opts.via, ..Default::default() })?;
-        let want = layer.and_then(|l| r.ix.world.layer_pos(l));
-        let (pair, ends, on) = match from {
-            PairStart::Pads(e) => {
-                let nets = [&e.pos, &e.neg].map(|p| pad_net(board, p));
-                let (p, n) = (nets[0].clone()?, nets[1].clone()?);
-                let pair = all.into_iter().find(|x| [x.pos, x.neg] == [p, n] || [x.neg, x.pos] == [p, n]);
-                let pair = pair.ok_or_else(|| format!("{} and {} are not the two nets of a differential pair (name the nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)", e.pos, e.neg))?;
-                let own = own_ends(board, &r.ix.world.layers, &pair);
-                let find = |r: &str| own.iter().find(|o| o.kind == 0 && o.part.as_deref() == Some(r)).cloned().ok_or_else(|| format!("{r} has no copper"));
-                let (a, b) = if pair.pos == p { (find(&e.pos)?, find(&e.neg)?) } else { (find(&e.neg)?, find(&e.pos)?) };
-                if let (Some(x), Some(y)) = (a.layer, b.layer)
-                    && x != y
-                {
-                    return Err(Miss::Split(Box::new([a, b])).say(&r, &pair));
-                }
-                (pair, [a.at, b.at], a.layer.or(b.layer))
+        InteractivePair::start_on(&mut Some(Ready::new(board)), from, layer, opts)
+    }
+
+    /// [`InteractivePair::start`] on a board made ready before. It takes `ready`, and gives it back
+    /// when the pair cannot start there.
+    pub fn start_on(ready: &mut Option<Ready>, from: &PairStart, layer: Option<Layer>, opts: SteerOptions) -> Result<InteractivePair, String> {
+        let have = ready.take().ok_or("no board to route on")?;
+        let (pair, ends, on) = match begin(&have, from, layer) {
+            Ok(begun) => begun,
+            Err(why) => {
+                *ready = Some(have);
+                return Err(why);
             }
-            // On the ends or between them; else anywhere on the copper, or why not.
-            PairStart::At(p) => match near_pair(board, &r.ix.world.layers, &all, *p, want, 0.0, &|_| true) {
-                Some((pair, (ends, on))) => (pair, ends, on),
-                None => {
-                    let net = net_at(&r, *p, want, &all.iter().flat_map(|x| [x.pos, x.neg]).collect()).ok_or("no copper here: start on a pad, a via or the end of a track of the pair")?;
-                    let name = board.net_name(net).unwrap_or("?");
-                    let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
-                    let own = own_ends(board, &r.ix.world.layers, &pair);
-                    let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(&r, &pair))?;
-                    (pair, ends, on)
-                }
-            },
         };
-        if let (Some(w), Some(o)) = (want, on)
-            && w != o
-        {
-            return Err(format!("the start is on {}, not {} (start on that layer, and change layer with a pair of vias)", layer_title(&r, o), layer_title(&r, w)));
-        }
-        let layer = on.or(want).unwrap_or(0);
-        crate::signal(board, r.ix.world.layers[layer])?;
-        let p = InteractivePair::on(board, r, pair, ends, layer, opts);
-        p.allows(p.opts.gap)?;
-        // Closer than the clearance, no more of it can be laid: say so rather than show nothing.
-        let close = p.carried.map(|c| c.2).filter(|g| p.opts.gap.is_none() && *g < p.min_gap(layer));
-        if let Some(g) = close {
-            return Err(format!("the tracks there are {}mm apart, below the {}mm clearance between the two nets of {}: change the clearance rule, or take them up and route them again", g as f64 / 1e6, p.min_gap(layer) as f64 / 1e6, p.pair.name));
+        let r = InteractiveRoute::start_on(have, Start::Point(Point::default()), layer, Options { mode: opts.mode, corner: opts.corner, via: opts.via, ..Default::default() })?;
+        let p = InteractivePair::on(r, pair, ends, on, opts);
+        if let Err(why) = p.allows(p.opts.gap).and_then(|()| p.far_enough(on)) {
+            *ready = Some(p.r.into_ready());
+            return Err(why);
         }
         Ok(p)
     }
@@ -331,21 +352,28 @@ impl InteractivePair {
         self.stop = Some(flag);
     }
 
-    fn on(board: &Board, mut r: InteractiveRoute, pair: Pair, ends: [Point; 2], layer: usize, opts: SteerOptions) -> InteractivePair {
+    /// Refuse tracks closer than the clearance: no more of them can be laid, so say so rather than
+    /// show nothing.
+    fn far_enough(&self, layer: usize) -> Result<(), String> {
+        let close = self.carried.map(|c| c.2).filter(|g| self.opts.gap.is_none() && *g < self.min_gap(layer));
+        close.map_or(Ok(()), |g| Err(format!("the tracks there are {}mm apart, below the {}mm clearance between the two nets of {}: change the clearance rule, or take them up and route them again", g as f64 / 1e6, self.min_gap(layer) as f64 / 1e6, self.pair.name)))
+    }
+
+    fn on(mut r: InteractiveRoute, pair: Pair, ends: [Point; 2], layer: usize, opts: SteerOptions) -> InteractivePair {
         let n = r.ix.world.layers.len();
-        let infos = |net: NetId| -> Vec<Info> { (0..n).map(|l| r.ix.world.info(board, ObjectKind::Track, Some(net), Some(l), None)).collect() };
+        let infos = |net: NetId| -> Vec<Info> { (0..n).map(|l| r.ix.world.info(&r.board, ObjectKind::Track, Some(net), Some(l), None)).collect() };
         let (pos_infos, neg_infos) = (infos(pair.pos), infos(pair.neg));
         let via = opts.via.unwrap_or_else(|| first_via(&r, &pair));
-        let via_infos = [pair.pos, pair.neg].map(|net| r.ix.world.info(board, ObjectKind::Via, Some(net), None, Some(via.1)));
+        let via_infos = [pair.pos, pair.neg].map(|net| r.ix.world.info(&r.board, ObjectKind::Via, Some(net), None, Some(via.1)));
         (r.net, r.infos, r.layer) = (Some(pair.pos), pos_infos, layer);
-        let own = own_ends(board, &r.ix.world.layers, &pair);
+        let own = own_ends(&r.board, &r.ix.world.layers, &pair);
         let mine = |it: &pcb::Item| it.net == Some(pair.pos) || it.net == Some(pair.neg);
-        let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
-        let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
+        let own_items = r.board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
+        let before = [pair.pos, pair.neg].map(|net| only_net(&r.board, net));
         let mid = mid(ends);
         let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, laid: Default::default(), before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), aside: Cell::default(), press: 0, stop: None };
-        p.carried = laid(board, &p.pair, ends).map(|(w, g)| (layer, w, g));
-        p.lead = lead(board, &p.own, p.r.ix.world.layers[layer], ends);
+        p.carried = laid(&p.r.board, &p.pair, ends).map(|(w, g)| (layer, w, g));
+        p.lead = lead(&p.r.board, &p.own, p.r.ix.world.layers[layer], ends);
         p.open(layer, ends);
         p
     }
