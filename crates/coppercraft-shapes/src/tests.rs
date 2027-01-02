@@ -121,7 +121,7 @@ fn a_drill_table_with_many_sizes_groups_quickly() {
 #[test]
 fn boxed_footprint_text_fills_special_strings_among_words() {
     let c = bottom_part(vec![]);
-    let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box };
+    let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box, on_baseline: false };
     let place = Place::of(&c);
     assert_eq!(place.words(&text(Some(TextBox { width: 10_000_000, height: 2_000_000, justify: 1 }))).text, "REV U1");
     assert_eq!(place.words(&text(None)).text, "REV .Designator");
@@ -256,7 +256,7 @@ fn scopes_see_text_words_as_the_object_name() {
     let nets = Nets::of(&b);
     let copper = Copper(FOUR.to_vec());
     let says = |q: &str| {
-        let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let it = item(1, Kind::Text(t));
         coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(&b, &nets, &copper, &it, None))
     };
