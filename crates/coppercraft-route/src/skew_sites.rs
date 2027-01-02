@@ -475,6 +475,32 @@ fn walk(graph: &Graph, start: usize, layers: &[Layer], name: &str) -> Result<Cha
             at_mm(graph.nodes.get(stray).map_or(Point::ZERO, |n| n.at))
         ));
     }
+    let mut nodes = nodes.into_iter();
+    let mut merged_nodes: Vec<ChainNode> = nodes.next().into_iter().collect();
+    let mut merged_steps: Vec<Step> = Vec::with_capacity(steps.len());
+    for step in steps {
+        let Some(target) = nodes.next() else { break };
+        if let Some(last) = merged_steps.last_mut()
+            && matches!(&last.kind, StepKind::Via)
+            && matches!(&step.kind, StepKind::Via)
+            && last.to == step.from
+            && last.to_layer_pos == step.from_layer_pos
+        {
+            last.len += step.len;
+            last.to_layer_pos = step.to_layer_pos;
+            if let (Some(a), Some(b)) = (last.from_layer_pos, last.to_layer_pos)
+                && let Some(layer) = layers.get(a.min(b))
+            {
+                last.layer = *layer;
+            }
+            merged_nodes.pop();
+            merged_nodes.push(target);
+            continue;
+        }
+        merged_steps.push(step);
+        merged_nodes.push(target);
+    }
+    let (steps, nodes) = (merged_steps, merged_nodes);
     let mut cum = Vec::with_capacity(steps.len() + 1);
     let mut total = 0.0;
     cum.push(0.0);
