@@ -228,7 +228,8 @@ pub fn save_into_kept(project: &Project, source: &Path, read: &Fingerprints, dir
         let fitted = |now: bool, c: &Component| !(if now { &now_off } else { &off }).contains(&c.designator);
         let path = |c: &Component| sheets.paths.get(&c.designator).cloned();
         set.write(ref_text, a, b, &was.net_names, &mut log)?;
-        let saved = hurt("kicad_pcb", board::save(&set.base, a, b, &was.net_names, &board::Extra { fitted: &fitted, path: &path }, &mut log)?);
+        let (was_variants, variants) = (crate::vars::named(&was.project, Some(0)), crate::vars::named(project, Some(0)));
+        let saved = hurt("kicad_pcb", board::save(&set.base, a, b, &was.net_names, &board::Extra { fitted: &fitted, path: &path, was_variants: &was_variants, variants: &variants }, &mut log)?);
         stack::astray(&saved)?;
         if saved != *disk_text || set.new != set.old {
             may_change(&file, disk_text, &BOARD)?;

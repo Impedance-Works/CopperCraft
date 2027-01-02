@@ -16,6 +16,7 @@ mod live_pair;
 mod pair;
 mod pair_ends;
 mod pair_find;
+mod pair_gap;
 mod pair_lead;
 mod pair_map;
 mod pair_path;
@@ -35,6 +36,8 @@ mod tune;
 mod tests;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod pair_gap_tests;
 #[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
@@ -64,7 +67,7 @@ pub use skew_sites::{SkewSite, skew_sites};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, preferred_via_for, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope, teardrops_of};
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
-pub use tune::intra::{IntraSuggestion, suggest_intra};
+pub use tune::intra::{IntraSuggestion, suggest_intra, suggest_intra_for};
 pub use tune::{Along, Corners, NoRoom, PatternOptions, RouteDirection, Run, RunSelector, RunTuned, Style, TuneOptions, Tuned, select_run, select_run_directed, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_with, tune_run};
 
 use coppercraft_drc::Info;
@@ -355,6 +358,8 @@ pub struct InteractiveRoute {
     push_dir: Option<Point>,
     /// Pair rooms a push keeps, for the nets whose partner is being dragged.
     pair_gaps: Vec<PairGap>,
+    /// The pairs of the nets pushed so far.
+    mates: pair_gap::Mates,
 }
 
 /// Refuse an internal plane, which cannot be routed on.
@@ -445,7 +450,7 @@ impl InteractiveRoute {
             })
         };
         let lead = free_end(board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
-        Ok(InteractiveRoute { locked: board.locked_ids(), board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![] })
+        Ok(InteractiveRoute { locked: board.locked_ids(), board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
     }
 
     pub fn net(&self) -> Option<NetId> {

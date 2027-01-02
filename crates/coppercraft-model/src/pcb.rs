@@ -1031,7 +1031,7 @@ impl Board {
                 true $(&& self.$f == o.$f)*
             }};
         }
-        same!(id name file stack stackup layer_pairs mechanical_names outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings locked shelved tables impedance imported not_held)
+        same!(id name file stack stackup layer_pairs mechanical_names outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings silk_over_mask stripped keepout_kinds own_settings locked shelved tables impedance imported not_held)
     }
 
     /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
@@ -1042,7 +1042,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), locked: self.locked.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), tunings: self.tunings.clone(), silk_over_mask: self.silk_over_mask, stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), locked: self.locked.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -1105,6 +1105,10 @@ pub struct Board {
     /// Length tuning patterns, each owning some of the tracks and arcs in `items`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tunings: Vec<crate::tuning::Tuning>,
+    /// Silkscreen prints over solder mask openings instead of being cut away from them (KiCad's
+    /// `subtractmaskfromsilk` off). CopperCraft and Altium boards cut it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silk_over_mask: bool,
     /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stripped: Vec<Stripped>,

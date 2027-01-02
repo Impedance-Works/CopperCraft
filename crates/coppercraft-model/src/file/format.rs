@@ -16,10 +16,11 @@ use crate::{Project, pcb, sch};
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
 ///
-/// `ccprj 4`: what an imported board calls the nets that CopperCraft names otherwise. Older versions
-/// refuse that line anyway; the number makes them say that a newer version is needed.
+/// `ccprj 4`: what an imported board calls the nets that CopperCraft names otherwise, and a variant
+/// that keeps parts out of the bill of materials or the position files, or off the board. Older
+/// versions refuse those lines anyway; the number makes them say that a newer version is needed.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if !p.net_names.is_empty() {
+    if !p.net_names.is_empty() || p.variants.iter().any(|v| !v.not_in_bom.is_empty() || !v.not_in_pos_files.is_empty() || !v.not_on_board.is_empty()) {
         return PROJECT_FORMAT;
     }
     if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
@@ -68,8 +69,9 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: a dimension in centimetres, board text with a width of its own, or locked tracks,
-/// arcs, vias, fills and pours.
+/// `ccpcb 6`: a dimension in centimetres, board text with a width of its own, locked tracks,
+/// arcs, vias, fills and pours, or silkscreen not cut at solder mask openings, as a KiCad board's
+/// plot settings can say.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     let new = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
@@ -78,7 +80,7 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     };
     // An older version would drop whose keepout an entry is, and give it to every one with its id.
     let of_a_part = b.keepout_kinds.iter().any(|k| matches!(k.owner, pcb::KeepOutOwner::Component(_)));
-    if of_a_part || !b.live_locks().is_empty() || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
+    if b.silk_over_mask || of_a_part || !b.live_locks().is_empty() || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

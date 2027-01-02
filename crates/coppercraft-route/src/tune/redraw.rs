@@ -31,6 +31,9 @@ pub struct Redraw {
     /// Keep the side the bumps are on, and in turn on both only if they are now, and take what
     /// fits, even short of the target: for a change of height along a run that stays.
     pub hold: bool,
+    /// The net length to end at whatever the target and `clip` say, with the bumps' size as it
+    /// is: for sliding a pattern that fills its run, which would otherwise take all it finds.
+    pub length: Option<Coord>,
 }
 
 /// A pattern drawn again.
@@ -320,14 +323,17 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
         return Err(format!("a bump on a track this wide cannot be lower than {}", mm(least)));
     }
     let first = &plans[0].tracks[0].s;
-    let sizes = sizes_of(set, first.width, gap(&flat, &ix, plans[0].tracks[0].net, first.layer));
+    let sizes = match want.length {
+        Some(_) => vec![(set.amplitude, set.space)],
+        None => sizes_of(set, first.width, gap(&flat, &ix, plans[0].tracks[0].net, first.layer)),
+    };
     let auto = sizes.len() > 1;
     let nets: Vec<NetId> = plans[0].tracks.iter().map(|t| t.net).collect();
     let before: Vec<Coord> = nets.iter().map(|n| net_length(board, *n)).collect();
     let longest = nets.iter().map(|n| net_length(&flat, *n)).max().unwrap_or(0);
     let most = before.iter().copied().max().unwrap_or(0);
     let near = near_enough(set);
-    let target = set.target.filter(|_| set.clip);
+    let target = want.length.or(set.target.filter(|_| set.clip));
     // An imported pattern that is not on its target stays as long as it is until its target or
     // size is changed, and one that was short of it before may be so after.
     let came = t.origin.is_some() && set.clip == t.settings.clip && set.target == t.settings.target && !want.reach;

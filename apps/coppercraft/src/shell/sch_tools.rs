@@ -2,7 +2,7 @@
 //! and entries, buses and bus entries, text and No ERC markers, as Altium's Place menu has them.
 //! Each click runs the matching `sch.place.*` command.
 
-use super::panels::len_text;
+use super::panels::{harness_types, len_text};
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, len, tidy, xy};
@@ -206,6 +206,8 @@ pub struct State {
     dir: usize,
     harness_type: String,
     harness_signals: String,
+    /// The Harness Connector tool opens its type list on its first frame.
+    harness_open: bool,
     harness_side: usize,
     harness_entry: String,
     harness_name: String,
@@ -237,7 +239,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, port_hold: None, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, entry_drag: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, port_hold: None, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, entry_drag: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, ~{CS}".into(), harness_open: false, harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
     }
 }
 
@@ -330,6 +332,7 @@ impl Shell {
             return true;
         }
         let sheet = self.sheet_index().is_some();
+        let predefined = command == "sch.place.signal_harness.predefined_harness_connector";
         let tool = match command {
             "sch.place.port" => Tool::Port,
             "sch.place.sheet_symbol" => Tool::SheetSymbol,
@@ -344,7 +347,7 @@ impl Shell {
                 Tool::Parameter
             }
             "sch.place.signal_harness" => Tool::SignalHarness { points: vec![] },
-            "sch.place.harness_connector" => Tool::HarnessConnector,
+            "sch.place.harness_connector" | "sch.place.signal_harness.predefined_harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc { specific: false },
             "sch.place.directives.specific_no_erc" => Tool::NoErc { specific: true },
@@ -412,8 +415,21 @@ impl Shell {
         if tool == Tool::Port {
             self.st.port_hold = None;
         }
+        self.st.harness_open = predefined;
         self.st.tool = Some(tool);
         true
+    }
+
+    /// Remember the last harness type picked, with its signals for the placing tool.
+    pub(super) fn remember_harness_type(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.st.harness_type = name.to_string();
+        if let Some((canonical, signals)) = harness_types(&self.session.project).into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            (self.st.harness_type, self.st.harness_signals) = (canonical, signals.join(", "));
+        }
     }
 
     pub(super) fn next_schematic_name(&self) -> String {
@@ -1078,6 +1094,7 @@ impl Shell {
                 }
             }
         };
+        let harness_list = if matches!(tool, Tool::HarnessConnector) { harness_types(&self.session.project) } else { vec![] };
         let st = &mut self.st;
         tool_rows::panel(ui, tool.name(), &next, |ui| match tool {
             Tool::Port => rows::section(ui, |ui| {
@@ -1124,7 +1141,16 @@ impl Shell {
                 tool_rows::text(ui, "Name", "The harness name; leave it empty for none", &mut st.harness_name, "", false);
             }),
             Tool::HarnessConnector => rows::section(ui, |ui| {
-                tool_rows::text(ui, "Harness", "The harness type name", &mut st.harness_type, "", false);
+                let open = std::mem::take(&mut st.harness_open);
+                if let Some(v) = tool_rows::combo(ui, "Harness", "The harness type to place; pick one or type a new name", &st.harness_type, "Harness type", &harness_list.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), open) {
+                    let v = v.trim();
+                    if !v.is_empty() && !v.eq_ignore_ascii_case(&st.harness_type) {
+                        st.harness_type = v.to_string();
+                    }
+                    if let Some((name, signals)) = harness_list.iter().find(|(n, _)| n.eq_ignore_ascii_case(v)) {
+                        (st.harness_type, st.harness_signals) = (name.clone(), signals.join(", "));
+                    }
+                }
                 tool_rows::text(ui, "Signals", "The signal names, separated by commas", &mut st.harness_signals, "", false);
                 rows::row(ui, "Exit side", "Which side of the connector the harness exits", |ui| {
                     if let Some(i) = rows::segmented(ui, ui.available_width(), st.harness_side, &SIDE_CHOICES) {
@@ -1759,6 +1785,24 @@ mod tests {
         assert_eq!(super::next_name("D009"), "D010");
         assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");
         assert_eq!(super::next_name("N999999999999999999999"), "N1000000000000000000000");
+    }
+
+    #[test]
+    fn predefined_harness_connector_starts_the_tool_with_its_type_list_open() {
+        use super::*;
+        let ctx = crate::shell::popout::fake::context();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        assert!(crate::shell::soon::is_built("sch.place.signal_harness.predefined_harness_connector"), "the menu item is built");
+        shell.dispatch("sch.place.signal_harness.predefined_harness_connector");
+        assert_eq!(shell.sch_tool_name(), Some("Harness Connector"));
+        let mut words = vec![];
+        for _ in 0..2 {
+            words = crate::shell::popout::fake::pass(&ctx, vec![], |ui| {
+                shell.sch_tool_props(ui);
+            }).0;
+        }
+        assert!(words.iter().any(|t| t.0 == "HDMI"), "the type list is open: {:?}", words.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
 
     /// A long hint once stretched the first column and pushed the boxes off the panel.
