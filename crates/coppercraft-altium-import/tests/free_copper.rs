@@ -239,6 +239,27 @@ fn tracks_arcs_vias_and_fills_keep_their_lock_in_new_files_and_writeback() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A board imported before locks were read still takes a lock made here to the file.
+#[test]
+fn a_lock_made_on_an_older_import_is_written_back() {
+    let b = board(vec![(None, Kind::Track { layer: Layer::Copper(0), a: pt(2 * MM, 2 * MM), b: pt(8 * MM, 2 * MM), width: 200_000 })]);
+    let dir = std::env::temp_dir().join(format!("coppercraft-altium-lock-older-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    export_new(&project(b), &dir).unwrap();
+    let prj = dir.join("P.PrjPcb");
+    let mut older = coppercraft_altium_import::import(&prj).unwrap().project;
+    let bb: &mut Board = &mut older.boards[0];
+    bb.imported = coppercraft_altium_import::TEARDROP_REV;
+    let track = bb.items.iter().find(|i| matches!(i.kind, Kind::Track { .. })).unwrap().id;
+    bb.set_locked(track, true);
+    let out = dir.join("out");
+    coppercraft_altium_import::writeback::export(&older, &prj, &out).unwrap();
+    let again = coppercraft_altium_import::import(&out.join("P.PrjPcb")).unwrap().project;
+    let ab: &Board = &again.boards[0];
+    assert!(ab.items.iter().any(|i| matches!(i.kind, Kind::Track { .. }) && ab.is_locked(i.id)), "the lock was dropped");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_pour_keeps_its_lock_both_ways() {
     let outline = vec![pt(2 * MM, 2 * MM), pt(20 * MM, 2 * MM), pt(20 * MM, 12 * MM), pt(2 * MM, 12 * MM)];

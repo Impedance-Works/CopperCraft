@@ -65,3 +65,22 @@ fn fn_track(k: &Kind) -> bool { matches!(k, Kind::Track { .. }) }
 fn fn_arc(k: &Kind) -> bool { matches!(k, Kind::Arc { .. }) }
 fn fn_via(k: &Kind) -> bool { matches!(k, Kind::Via(_)) }
 fn fn_zone(k: &Kind) -> bool { matches!(k, Kind::Pour(_)) }
+
+#[test]
+fn a_locked_fill_and_copper_shape_keep_their_lock_in_kicad() {
+    use coppercraft_model::geom::{Polygon, pt};
+    use coppercraft_model::pcb::{Item, Layer, RegionKind};
+    let mut c = Case::of(&small::board());
+    let polygon = Polygon::new(vec![pt(40_000_000, 0), pt(42_000_000, 0), pt(42_000_000, 2_000_000)]);
+    for kind in [Kind::Fill { layer: Layer::Copper(0), a: pt(30_000_000, 0), b: pt(32_000_000, 1_000_000), angle: 0.0 }, Kind::Region { layer: Layer::Copper(0), polygon, kind: RegionKind::Copper }] {
+        let id = c.p.new_id();
+        c.p.boards[0].items.push(Item { id, origin: None, net: None, kind }.into());
+        c.p.boards[0].set_locked(id, true);
+    }
+    let out = temp_dir("lock-shapes");
+    let files = coppercraft_kicad::write_project(&c.p, &out, "lock").unwrap();
+    let back = import_project(&files.project).unwrap().project;
+    let b = &back.boards[0];
+    assert_eq!(locked_count(b, |k| matches!(k, Kind::Region { .. })), 2, "{:?}", b.locked);
+    std::fs::remove_dir_all(&out).ok();
+}

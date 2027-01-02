@@ -675,6 +675,17 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 }
 
 #[test]
+fn the_lock_of_copper_in_a_footprint_is_saved() {
+    let track = pcb::Item { id: Id(3), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(1_000_000, 0), width: 200_000 } };
+    let mut c = component(2, "U1", 0);
+    c.footprint.items.push(track);
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), components: vec![c.into()], ..Default::default() };
+    b.set_locked(Id(3), true);
+    let back = parse_board(&board_text(&b).unwrap(), "b").unwrap();
+    assert!(back.is_locked(Id(3)), "{:?}", back.locked);
+}
+
+#[test]
 fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
     let board = |width| {
         let mut b = pcb::Board::default();

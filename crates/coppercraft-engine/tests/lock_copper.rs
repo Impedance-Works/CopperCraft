@@ -107,3 +107,93 @@ fn a_locked_pour_refills_round_a_drag_and_is_not_taken_for_moved() {
     drag(&mut s, &ids, 1_000_000, "ignore", true).unwrap();
     assert!(s.project.boards[0].is_locked(coppercraft_model::Id(pour)));
 }
+
+/// An empty board with a wide outline and no rules of its own.
+fn open_board() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": ["-50mm", "-50mm"], "b": ["50mm", "50mm"]})).unwrap();
+    s
+}
+
+fn line(s: &mut Session, net: &str, layer: Value, a: [&str; 2], b: [&str; 2]) -> u64 {
+    s.run("pcb.place.line", json!({"board": 0, "layer": layer, "points": [a, b], "width": "0.2mm", "net": net})).unwrap()["ids"][0].as_u64().unwrap()
+}
+
+#[test]
+fn length_tuning_does_not_rewrite_a_locked_track() {
+    let mut s = open_board();
+    let t = line(&mut s, "N", json!(0), ["0mm", "0mm"], ["20mm", "0mm"]);
+    lock(&mut s, &[t]);
+    let was = copper(&s);
+    for args in [json!({"board": 0, "net": "N", "target": "25mm"}), json!({"board": 0, "net": "N", "target": "25mm", "item": t})] {
+        let e = s.run("pcb.route.tune_length", args.clone()).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock"), "{args}: {e}");
+        assert_eq!(copper(&s), was, "{args}");
+    }
+    // Nor does equalizing it with a longer net.
+    line(&mut s, "M", json!(0), ["0mm", "20mm"], ["25mm", "20mm"]);
+    let was = copper(&s);
+    let r = s.run("pcb.tools.equalize_net_lengths", json!({"board": 0, "nets": ["M", "N"]}));
+    let said = match r {
+        Ok(v) => v.to_string(),
+        Err(e) => e.to_string(),
+    };
+    assert!(said.contains("is locked"), "{said}");
+    assert_eq!(copper(&s), was);
+}
+
+#[test]
+fn a_tuning_pattern_with_locked_copper_is_not_redrawn_or_deleted() {
+    let mut s = open_board();
+    let t = line(&mut s, "N", json!(0), ["0mm", "0mm"], ["20mm", "0mm"]);
+    let r = s.run("pcb.route.tune_length", json!({"board": 0, "net": "N", "target": "25mm", "item": t})).unwrap();
+    let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    let member = s.project.boards[0].tunings[0].members().next().unwrap().0;
+    lock(&mut s, &[member]);
+    let was = copper(&s);
+    for (cmd, args) in [
+        ("pcb.tuning.set", json!({"board": 0, "id": pattern, "target": "27mm"})),
+        ("pcb.tuning.match_target", json!({"board": 0, "id": pattern})),
+        ("pcb.tuning.delete", json!({"board": 0, "id": pattern})),
+    ] {
+        let e = s.run(cmd, args).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock"), "{cmd}: {e}");
+        assert_eq!(copper(&s), was, "{cmd}");
+    }
+}
+
+#[test]
+fn deleting_a_tuning_pattern_leaves_a_locked_track_in_line_with_it() {
+    let mut s = open_board();
+    let a = line(&mut s, "N", json!(0), ["0mm", "0mm"], ["15mm", "0mm"]);
+    let b = line(&mut s, "N", json!(0), ["15mm", "0mm"], ["30mm", "0mm"]);
+    lock(&mut s, &[b]);
+    let was = kind(&s, b);
+    let r = s.run("pcb.route.tune_length", json!({"board": 0, "net": "N", "target": "33mm", "item": a})).unwrap();
+    let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    assert_eq!(kind(&s, b), was);
+    s.run("pcb.tuning.delete", json!({"board": 0, "id": pattern})).unwrap();
+    assert_eq!(kind(&s, b), was, "the locked track was taken into the one put back");
+    assert!(s.project.boards[0].is_locked(coppercraft_model::Id(b)));
+}
+
+#[test]
+fn converting_leaves_locked_tracks_and_arcs() {
+    let mut s = open_board();
+    let t = line(&mut s, "N", json!(0), ["0mm", "0mm"], ["10mm", "0mm"]);
+    let drawn = line(&mut s, "N", json!("mechanical1"), ["0mm", "5mm"], ["10mm", "5mm"]);
+    let arc = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["0mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm", "net": "N"})).unwrap();
+    let arc = arc["ids"][0].as_u64().or_else(|| arc["id"].as_u64()).unwrap();
+    lock(&mut s, &[t, drawn, arc]);
+    let was = copper(&s);
+    for (cmd, id) in [
+        ("pcb.tools.convert.convert_selected_tracks_to_lines", t),
+        ("pcb.tools.convert.convert_selected_lines_to_tracks", drawn),
+        ("pcb.tools.convert.convert_selected_arcs_to_tracks", arc),
+    ] {
+        let e = s.run(cmd, json!({"board": 0, "items": [id]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock"), "{cmd}: {e}");
+        assert_eq!(copper(&s), was, "{cmd}");
+    }
+}
