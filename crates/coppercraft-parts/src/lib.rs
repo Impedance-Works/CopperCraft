@@ -11,6 +11,7 @@ use coppercraft_model::{Id, Param};
 use serde::{Deserialize, Serialize};
 
 pub mod cclib;
+pub mod connectors;
 pub mod generate;
 pub mod marks;
 pub mod ipc;
@@ -28,6 +29,7 @@ pub mod extra;
 pub mod stdlib;
 pub mod pkgname;
 mod more;
+mod sockets;
 pub mod trust;
 pub mod datasheet;
 
@@ -445,6 +447,12 @@ impl Default for Library {
 /// Starter part ids that are no longer listed, and the part each one is now.
 const RETIRED: [(&str, &str); 1] = [("TYPE-C-31-M-12", "USB-C-16P")];
 
+/// The parts that only their id finds, as no list or search shows them: the connectors with their
+/// earlier symbol.
+pub fn unlisted() -> impl Iterator<Item = &'static Part> {
+    connectors::plain().iter()
+}
+
 /// The id a starter part is listed under today, when `id` is one it had before.
 pub fn renamed(id: &str) -> Option<&'static str> {
     RETIRED.iter().find(|(old, _)| old.eq_ignore_ascii_case(id)).map(|r| r.1)
@@ -452,9 +460,10 @@ pub fn renamed(id: &str) -> Option<&'static str> {
 
 impl Library {
     /// The part with this id, the last added first. An id that a starter part once had finds the
-    /// part that took its place, so older projects and scripts keep working.
+    /// part that took its place, so older projects and scripts keep working. The [`unlisted`] parts
+    /// are found too.
     pub fn get(&self, id: &str) -> Option<&Part> {
-        let by_id = |id: &str| self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id));
+        let by_id = |id: &str| self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id)).or_else(|| unlisted().find(|p| p.id.eq_ignore_ascii_case(id)));
         by_id(id).or_else(|| by_id(renamed(id)?))
     }
     /// Whether a component that says it is part `reference` is part `id` here, which it also is
@@ -656,7 +665,7 @@ mod tests {
     fn search_finds_kind_words() {
         let lib = Library::default();
         assert!(lib.search("button").any(|p| p.id == "SW-TACT-6MM"));
-        assert!(lib.search("usb connector").any(|p| p.id == "USB-C-16P"));
+        assert!(lib.search("usb connector").any(|p| p.id == "USB-C-RECEPTACLE-16P"));
     }
 
     #[test]
@@ -677,7 +686,7 @@ mod tests {
         let ids = |q: &str| lib.search(q).map(|p| p.id.clone()).collect::<Vec<_>>();
         assert!(ids("resitor 0603").contains(&"RES-0603".to_string()), "one letter swapped");
         assert!(ids("capacitr").iter().any(|id| lib.get(id).unwrap().prefix == "C"), "one letter missing");
-        assert!(ids("conector").contains(&"USB-C-16P".to_string()));
+        assert!(ids("conector").contains(&"USB-C-RECEPTACLE-16P".to_string()));
         assert_eq!(ids("RES-0603").first().map(String::as_str), Some("RES-0603"), "the exact id comes first");
         let some = lib.parts.iter().find(|p| p.mpn.len() > 4 && !p.mpn.contains(char::is_whitespace)).expect("a part with an MPN");
         assert_eq!(lib.search(&some.mpn).next().map(|p| p.id.as_str()), Some(some.id.as_str()), "the exact MPN comes first");
