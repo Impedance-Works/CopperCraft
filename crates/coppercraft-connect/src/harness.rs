@@ -227,7 +227,7 @@ pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, globa
             let last = l.2.last().unwrap();
             let mut free = vec![];
             for (k, e) in [first, last].into_iter().enumerate() {
-                if l.2.len() < 2 && k == 1 {
+                if k == 1 && last == first {
                     continue;
                 }
                 let on_conn = conns.iter().filter(|c| c.0 == si).any(|&(_, ii, _)| matches!(&sheet.items[ii].kind, Kind::HarnessConnector(c) if exit_point(c).distance(*e) < 1.0));
@@ -628,6 +628,17 @@ mod tests {
         p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SignalHarness { .. }));
         let h = analyse(&p, false);
         assert_eq!(h.issues.iter().filter(|i| i.kind == IssueKind::Dangling).count(), 2, "{:?}", h.issues);
+    }
+
+    #[test]
+    fn a_zero_length_harness_has_one_loose_end() {
+        let mut s = named("Main");
+        harness(&mut s, &[(500.0, 500.0), (500.0, 500.0)], "");
+        let mut p = Project::new("t");
+        p.sheets.push(s.into());
+        let h = analyse(&p, false);
+        let loose: Vec<_> = h.issues.iter().filter(|i| i.kind == IssueKind::Dangling && i.message.contains("loose end")).collect();
+        assert_eq!(loose.len(), 1, "{:?}", h.issues);
     }
 
     #[test]
