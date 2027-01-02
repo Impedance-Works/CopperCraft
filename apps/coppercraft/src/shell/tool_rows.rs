@@ -23,6 +23,11 @@ pub(super) fn panel(ui: &mut Ui, title: &str, next: &str, sections: impl FnOnce(
     });
 }
 
+/// An editable drop-down of `choices`; `open` opens the list on this frame. The new text, once it changes.
+pub(super) fn combo(ui: &mut Ui, label: &str, tip: &str, value: &str, hint: &str, choices: &[&str], open: bool) -> Option<String> {
+    rows::row(ui, label, tip, |ui| rows::combo_open(ui, ("tool-combo", label), ui.available_width(), rows::Shown { value, hint, unit: "" }, choices, open))
+}
+
 /// A line of text the tool uses as it is typed. `focus` puts the keyboard in it. True when it changed.
 pub(super) fn text(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, focus: bool) -> bool {
     rows::row(ui, label, tip, |ui| {

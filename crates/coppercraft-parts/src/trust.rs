@@ -99,9 +99,9 @@ pub fn annotate(mut p: Part) -> Part {
     if let Some(m) = model_for(&p.footprint.name) {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
     }
-    // SOT-23 pads are typed from a manufacturer's drawing: the package's, or (below) the part's own.
-    if let Some(source) = crate::generate::sot23_source(&p.footprint.name) {
-        p.footprint_source = Some(serde_json::json!({"kind": "package_drawing", "document": source}));
+    // Pads typed from a manufacturer's drawing: the package's, or (below) the part's own.
+    if let Some(source) = crate::packages::source(&p.footprint.name).filter(|_| p.checked_against.is_empty()) {
+        p.footprint_source.get_or_insert_with(|| serde_json::json!({"kind": "package_drawing", "document": source}));
         p.checked_against = source.into();
     }
     // Footprints of everything else but the generic inductors were compared with KiCad's stock library.

@@ -89,11 +89,20 @@ pub(crate) fn around(board: &Board, on: &dyn Fn(pcb::Layer) -> bool, parts: &dyn
 impl Room {
     /// The room round `lines` on `layer` of `board`.
     pub fn new(board: &Board, layer: pcb::Layer, lines: &Lines) -> Option<Room> {
+        Room::on(board, &|l| l == layer || l == pcb::Layer::MultiLayer, lines)
+    }
+
+    /// The room round `lines` on every copper layer of `board`, as a via needs.
+    pub fn through(board: &Board, lines: &Lines) -> Option<Room> {
+        Room::on(board, &pcb::Layer::is_copper, lines)
+    }
+
+    fn on(board: &Board, on: &dyn Fn(pcb::Layer) -> bool, lines: &Lines) -> Option<Room> {
         let reach = coppercraft_model::rules::Clearances::of(&coppercraft_drc::effective_rules(board)).reach();
         // A little more than the lines, as the next place asked for is near.
         let area = bounds(lines)?.inflate(1_000_000);
         let look = area.inflate(reach + 1_000);
-        let few = around(board, &|l| l == layer || l == pcb::Layer::MultiLayer, &pcb::Layer::is_copper, &|r| r.intersects(&look));
+        let few = around(board, on, &pcb::Layer::is_copper, &|r| r.intersects(&look));
         Some(Room { ix: Index::new(&few), board: few, area })
     }
 
@@ -137,7 +146,22 @@ impl Room {
     /// not, or not as close; `Some(None)` is the board edge. The items `gone` have moved too. What
     /// can be pushed aside is no matter with `push`, unless it is of one of the nets given there.
     pub fn blocker(&self, like: Id, was: &Lines, now: &Lines, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
-        let ob = self.item(like)?;
+        self.hits(self.item(like)?, was, now, gone, push)
+    }
+
+    /// What the round via `id`, moved to `to`, would be too close to on any of its layers and was
+    /// not, or not as close, as [`Room::blocker`] tells it.
+    pub fn via_blocker(&self, id: Id, to: Point, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
+        let via = |o: &&Ob| matches!(&o.key, Some(ItemRef::Item(i)) if *i == id);
+        self.ix.obs.iter().filter(via).find_map(|ob| {
+            let (min, max) = (ob.shape.bbox.min, ob.shape.bbox.max);
+            let at = Point { x: i64::midpoint(min.x, max.x), y: i64::midpoint(min.y, max.y) };
+            self.hits(ob, &[((at, at), max.x - min.x)], &[((to, to), max.x - min.x)], gone, push)
+        })
+    }
+
+    /// [`Room::blocker`] for copper on the layer of `ob`, ruled as it is.
+    fn hits(&self, ob: &Ob, was: &Lines, now: &Lines, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
         let info = &self.ix.world.infos[ob.info?];
         // Pushing keeps the full clearance; the check lets a rounding of it go.
         let slack = if push.is_some() { 0.0 } else { SLACK };

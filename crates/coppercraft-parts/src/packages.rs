@@ -4,7 +4,7 @@
 //! terminals, test points and fiducials. All lengths here are millimetres.
 
 mod drawn;
-pub(crate) use drawn::{Drawn, sot23 as sot23_drawn, sot23_5_6, sot23_pads};
+pub(crate) use drawn::{Drawn, source, sot23 as sot23_drawn, sot23_5_6, sot23_pads};
 
 use super::generate::{Items, dual_row, pin1_marker};
 use super::{mm, mms, smd, tht};
@@ -117,13 +117,16 @@ pub fn dfn(pins: usize, pitch: f64, body_w: f64, body_h: f64, ep: Option<(f64, f
 
 /// Square QFP/LQFP/TQFP with gull-wing leads (`pitch` 0.5 or 0.8; `body` is the plastic width;
 /// leads span `body + 2` mm unless `lead_span` says otherwise). Pads are 1.475 mm long and
-/// reach 0.4 mm past the lead tips. Pin 1 is at the top of the left side, counter-clockwise.
+/// reach 0.4 mm past the lead tips; TQFP-32 has the ones Microchip prints. Pin 1 is at the top of the left side, counter-clockwise.
 pub fn qfp(pins: usize, pitch: f64, body: f64, lead_span: Option<f64>, ep: Option<(f64, f64)>) -> Footprint {
     let w = match pitch {
         p if (p - 0.8).abs() < 1e-9 => 0.55,
         p if (p - 0.5).abs() < 1e-9 => 0.3,
         _ => panic!("qfp pitch must be 0.5 or 0.8"),
     };
+    if (pins, body, lead_span) == (32, 7.0, None) && pitch > 0.6 {
+        return qfp_pads(pins, pitch, body, 4.25, (1.6, 0.55), ep);
+    }
     let len = 1.475;
     qfp_pads(pins, pitch, body, lead_span.unwrap_or(body + 2.0) / 2.0 + 0.4 - len / 2.0, (len, w), ep)
 }
@@ -170,29 +173,29 @@ pub fn sod123() -> Footprint {
 
 /// SOD-323 diode. Pad 1 is the cathode.
 pub fn sod323() -> Footprint {
-    two_pad("D_SOD-323", "SOD-323 diode, pad 1 cathode", 1.05, (0.6, 0.45), (1.7, 1.25))
+    two_pad("D_SOD-323", "SOD-323 diode, pad 1 cathode", 1.115, (0.63, 0.83), (1.7, 1.25))
 }
 
 /// SMA (DO-214AC) diode. Pad 1 is the cathode.
 pub fn sma() -> Footprint {
-    two_pad("D_SMA", "SMA (DO-214AC) diode, pad 1 cathode", 2.0, (2.5, 1.8), (4.3, 2.6))
+    two_pad("D_SMA", "SMA (DO-214AC) diode, pad 1 cathode", 2.0, (2.0, 2.0), (4.3, 2.6))
 }
 
 /// SMB (DO-214AA) diode. Pad 1 is the cathode.
 pub fn smb() -> Footprint {
-    two_pad("D_SMB", "SMB (DO-214AA) diode, pad 1 cathode", 2.15, (2.5, 2.3), (4.4, 3.6))
+    two_pad("D_SMB", "SMB (DO-214AA) diode, pad 1 cathode", 2.21, (2.159, 2.743), (4.4, 3.6))
 }
 
 /// SMC (DO-214AB) diode. Pad 1 is the cathode.
 pub fn smc() -> Footprint {
-    two_pad("D_SMC", "SMC (DO-214AB) diode, pad 1 cathode", 3.4, (2.5, 3.3), (6.9, 5.9))
+    two_pad("D_SMC", "SMC (DO-214AB) diode, pad 1 cathode", 3.25, (2.25, 3.79), (6.9, 5.9))
 }
 
 /// 3.4 x 3.0 mm PLCC-2 (3528) LED. Pad 1 is the cathode (left), pad 2 the anode.
 pub fn led_plcc2() -> Footprint {
     let mut it = Items::default();
-    it.add(rect_pad("1", (-1.5, 0.0), (1.5, 2.6)));
-    it.add(rect_pad("2", (1.5, 0.0), (1.5, 2.6)));
+    it.add(rect_pad("1", (-1.55, 0.0), (1.5, 2.2)));
+    it.add(rect_pad("2", (1.55, 0.0), (1.5, 2.2)));
     it.line((-1.6, 1.8), (1.6, 1.8));
     it.line((-1.6, -1.8), (1.6, -1.8));
     it.line((-2.6, 1.3), (-2.6, -1.3));
@@ -205,9 +208,9 @@ pub fn led_plcc2() -> Footprint {
 pub fn sot223() -> Footprint {
     let mut it = Items::default();
     for (n, y) in [("1", 2.3), ("2", 0.0), ("3", -2.3)] {
-        it.add(rect_pad(n, (-3.15, y), (2.0, 1.5)));
+        it.add(rect_pad(n, (-3.05, y), (1.9, 0.95)));
     }
-    it.add(rect_pad("2", (3.15, 0.0), (2.0, 3.8)));
+    it.add(rect_pad("2", (3.05, 0.0), (1.9, 3.25)));
     it.line((-1.75, 3.25), (1.75, 3.25));
     it.line((-1.75, -3.25), (1.75, -3.25));
     pin1_marker(&mut it, (-1.75, -3.25, 1.75, 3.25));
@@ -227,13 +230,14 @@ pub fn sot89() -> Footprint {
     it.finish("SOT-89-3", "SOT-89, 3 pins and tab (pin 2), 1.5 mm pitch")
 }
 
-/// TO-252 (DPAK), 3 leads with the tab joined to the middle pin (two pads named 2).
+/// TO-252 (DPAK), 3 leads with the tab joined to the middle pin (two pads named 2). TI prints no
+/// pad for the cut off middle lead; it is here, the size of the other two, for parts that keep it.
 pub fn to252() -> Footprint {
     let mut it = Items::default();
-    for (n, y) in [("1", 2.28), ("2", 0.0), ("3", -2.28)] {
-        it.add(rect_pad(n, (-5.04, y), (2.2, 1.2)));
+    for (n, y) in [("1", 2.285), ("2", 0.0), ("3", -2.285)] {
+        it.add(rect_pad(n, (-5.065, y), (2.15, 1.3)));
     }
-    it.add(pad("2", (1.26, 0.0), (6.4, 5.8), PadShape::RoundRect(25), Expansion { mask: None, paste: Some(-nm(0.6)), tented: Default::default() }));
+    it.add(pad("2", (1.6, 0.0), (5.7, 5.5), PadShape::RoundRect(25), Expansion { mask: None, paste: Some(-nm(0.6)), tented: Default::default() }));
     it.line((-4.0, 3.3), (-0.5, 3.3));
     it.line((-4.0, -3.3), (-0.5, -3.3));
     pin1_marker(&mut it, (-4.0, -3.3, 3.0, 3.3));
@@ -242,14 +246,14 @@ pub fn to252() -> Footprint {
 
 /// SOT-363 / SC-70-6, 0.65 mm pitch.
 pub fn sot363() -> Footprint {
-    dual_row("SOT-363_SC-70-6", "SOT-363 (SC-70-6), 6 pins, 0.65 mm pitch", 6, 0.65, 0.8375, (1.025, 0.35), (1.25, 1.8))
+    dual_row("SOT-363_SC-70-6", "SOT-363 (SC-70-6), 6 pins, 0.65 mm pitch", 6, 0.65, 0.92, (0.66, 0.3), (1.25, 1.8))
 }
 
 /// MSOP-8 (0.65 mm pitch) or MSOP-10 (0.5 mm pitch), 3 mm body.
 pub fn msop(pins: usize) -> Footprint {
     match pins {
-        8 => dual_row("MSOP-8_3x3mm_P0.65mm", "MSOP, 8 pins, 0.65 mm pitch, 3 mm body", 8, 0.65, 2.1125, (1.625, 0.4), (3.0, 3.0)),
-        10 => dual_row("MSOP-10_3x3mm_P0.5mm", "MSOP, 10 pins, 0.5 mm pitch, 3 mm body", 10, 0.5, 2.1, (1.5, 0.35), (3.0, 3.0)),
+        8 => dual_row("MSOP-8_3x3mm_P0.65mm", "MSOP, 8 pins, 0.65 mm pitch, 3 mm body", 8, 0.65, 2.2, (1.45, 0.45), (3.0, 3.0)),
+        10 => dual_row("MSOP-10_3x3mm_P0.5mm", "MSOP, 10 pins, 0.5 mm pitch, 3 mm body", 10, 0.5, 2.2, (1.4, 0.3), (3.0, 3.0)),
         _ => panic!("msop pins must be 8 or 10"),
     }
 }
@@ -257,10 +261,10 @@ pub fn msop(pins: usize) -> Footprint {
 /// SSOP with 0.65 mm pitch and a 5.3 mm body: 16, 20, 24 or 28 pins.
 pub fn ssop(pins: usize) -> Footprint {
     let (x, pad, h) = match pins {
-        16 => (3.4125, (1.775, 0.5), 6.2),
-        20 => (3.5, (1.9, 0.4), 7.2),
-        24 => (3.5, (1.9, 0.4), 8.2),
-        28 => (3.5, (1.9, 0.4), 10.2),
+        16 => (3.5, (1.85, 0.45), 6.2),
+        20 => (3.6, (1.75, 0.45), 7.2),
+        24 => (3.6, (1.75, 0.45), 8.2),
+        28 => (3.6, (1.75, 0.45), 10.2),
         _ => panic!("ssop pins must be 16, 20, 24 or 28"),
     };
     dual_row(&format!("SSOP-{pins}_5.3x{h}mm_P0.65mm"), &format!("SSOP, {pins} pins, 0.65 mm pitch, 5.3 mm body"), pins, 0.65, x, pad, (5.3, h))
@@ -274,7 +278,7 @@ pub fn elec_cap(diameter: f64, height: f64) -> Option<Footprint> {
     let (x, size) = match (diameter, height) {
         (4.0, 5.4) => (1.8, (2.6, 1.6)),
         (5.0, 5.4) => (2.2, (3.0, 1.6)),
-        (6.3, 5.4) => (2.8, (3.5, 1.6)),
+        (6.3, 5.4) => (2.7, (3.5, 1.6)),
         (6.3, 7.7) => (2.7, (3.5, 1.6)),
         (8.0, 10.0) => (3.25, (3.5, 2.5)),
         (10.0, 10.0) => (4.0, (4.0, 2.5)),
@@ -293,13 +297,13 @@ pub fn elec_cap(diameter: f64, height: f64) -> Option<Footprint> {
     Some(it.finish(&format!("CP_Elec_{diameter}x{height}"), &format!("SMD electrolytic capacitor, {diameter} x {height} mm can, pad 1 positive")))
 }
 
-/// SMD power inductor, square body `4`, `6` or `8` mm. Land patterns follow KiCad's Bourns
-/// SRN4018, SRN6028 and SRN8040TA footprints; check the datasheet of the inductor you choose.
+/// SMD power inductor, square body `4`, `6` or `8` mm. The pads are the ones Bourns
+/// prints for SRN4018, SRN6045 and SRN8040; check the datasheet of the inductor you choose.
 pub fn power_inductor(size: u32) -> Option<Footprint> {
     let (x, pad_size) = match size {
         4 => (1.525, (1.5, 3.6)),
-        6 => (2.35, (1.6, 5.7)),
-        8 => (2.825, (2.85, 6.6)),
+        6 => (2.15, (2.0, 6.0)),
+        8 => (2.8, (2.6, 8.2)),
         _ => return None,
     };
     let mut it = Items::default();
