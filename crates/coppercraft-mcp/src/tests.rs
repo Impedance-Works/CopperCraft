@@ -209,7 +209,7 @@ const READ_ONLY: &[&str] = &[
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
     "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status", "reports_silkscreen_cut",
     "rules_list", "sch_blanket_nets", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
-    "sch_sheet_template_list", "sch_tools_component_management", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
+    "sch_sheet_template_list", "sch_style_check", "sch_tools_component_management", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
     "sch_tools_generate_footprint_report",
     "screenshot", "skill_reference", "vcs_diff", "vcs_log", "vcs_releases", "vcs_status",
 ];
