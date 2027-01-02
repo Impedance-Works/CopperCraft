@@ -364,12 +364,14 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.drc.waive" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("violation", Kind::Any, true, "A violation from pcb.drc, with its kind, items and message."),
-            p("reason", Kind::Text, false, "Reason the violation is acceptable; needed to waive."),
+            p("violation", Kind::Any, false, "A violation from pcb.drc, with its kind, items and message, or a list of them."),
+            p("violations", Kind::Any, false, "A list of violations from pcb.drc, with their kind, items and message."),
+            p("reason", Kind::Text, false, "Reason the violations are acceptable; needed to waive."),
         ] }),
         "pcb.drc.unwaive" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("violation", Kind::Any, false, "A violation from pcb.drc to unwaive; default remove every waiver."),
+            p("violation", Kind::Any, false, "A violation from pcb.drc, or a list of them, to unwaive; default remove every waiver."),
+            p("violations", Kind::Any, false, "A list of violations from pcb.drc to unwaive; default remove every waiver."),
         ] }),
         "pcb.panel.new" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -408,7 +410,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("net", Kind::Any, false, "Net name, or null for no net; default no net."),
             p("layer", Kind::Layer, true, "Copper layer by number (0 = top) or name."),
             p("points", Kind::Points, true, "Outline corners [x, y]; at least three."),
-            p("name", Kind::Text, false, "Pour name; default \"Polygon 1\" and so on."),
+            p("name", Kind::Text, false, "Pour name; default the next \"Polygon N\" above those in use."),
             p("order", Kind::Whole, false, "Place in the pour order, lower pours first; default 0."),
             p("settings", Kind::Any, false, "Object of settings such as clearance, connect and remove_islands; default the board's pour settings."),
         ] }),

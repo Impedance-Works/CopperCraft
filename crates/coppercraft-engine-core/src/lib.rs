@@ -151,7 +151,7 @@ pub use turn::{Step, Turn};
 pub const UNDO_LIMIT: usize = 64;
 
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
-pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire", "sch.sheet_entry.move"];
 
 /// Tells a design what a save called the things it wrote.
 pub type Tell = std::sync::Arc<dyn Fn(&mut Project) + Send + Sync>;
@@ -628,7 +628,7 @@ impl Session {
         let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
         let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
             self.seen_parts.insert(had);
-            if !builtin.contains(&p) {
+            if !builtin.contains(&p) && !coppercraft_parts::unlisted().any(|q| *q == p) {
                 self.add_project_part(p);
             }
             return;

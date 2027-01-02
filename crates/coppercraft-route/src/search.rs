@@ -27,6 +27,17 @@ pub(crate) fn corner_paths(a: Point, b: Point, corner: Corner) -> Vec<Vec<Point>
     }
 }
 
+/// The second of the two one-bend paths from `a` to `b` turns less from the way `h` than the first.
+pub(crate) fn second_is_straighter(h: Point, a: Point, b: Point, corner: Corner) -> bool {
+    let paths = corner_paths(a, b, corner);
+    // The cosine of the turn into a path, times the length of `h`.
+    let turn = |path: &[Point]| {
+        let d = path[1] - path[0];
+        (h.x as f64 * d.x as f64 + h.y as f64 * d.y as f64) / (d.x as f64).hypot(d.y as f64)
+    };
+    paths.len() == 2 && turn(&paths[1]) > turn(&paths[0]) + 1.0
+}
+
 /// Length of the path between two points in a corner mode.
 pub(crate) fn cost(a: Point, b: Point, corner: Corner) -> i64 {
     let (dx, dy) = ((b.x - a.x).abs() as f64, (b.y - a.y).abs() as f64);

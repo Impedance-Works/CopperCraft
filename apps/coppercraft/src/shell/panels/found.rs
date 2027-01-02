@@ -34,7 +34,7 @@ pub(in crate::shell) struct Found {
     pub warning: bool,
     /// Why it was waived, if it was.
     pub waived: Option<String>,
-    /// `kind`, `items` and `message` as pcb.drc gave them: what pcb.drc.waive takes.
+    /// `kind`, `items` and `message` as pcb.drc gave them: what pcb.drc.waive takes, or a list of them.
     pub raw: Value,
 }
 
@@ -61,15 +61,27 @@ impl Checked {
         self.classes.values().sum()
     }
 
-    /// Violation `i` was waived for `reason`, at edit `edits`.
-    pub(super) fn waive(&mut self, i: usize, reason: &str, edits: u64) {
-        let f = Found { waived: Some(reason.into()), ..self.found.remove(i) };
-        if let Some(n) = self.classes.get_mut(&f.class) {
-            *n = n.saturating_sub(1);
+    /// Violations `ids` were waived for `reason`, at edit `edits`, as one change to the list.
+    pub(super) fn waive_many(&mut self, ids: &[usize], reason: &str, edits: u64) {
+        let mut idx: Vec<usize> = ids.iter().copied().filter(|&i| i < self.found.len()).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        if idx.is_empty() {
+            return;
         }
+        let mut waived = vec![];
+        for i in idx.into_iter().rev() {
+            let f = Found { waived: Some(reason.into()), ..self.found.remove(i) };
+            if let Some(n) = self.classes.get_mut(&f.class) {
+                *n = n.saturating_sub(1);
+            }
+            waived.push(f);
+        }
+        waived.reverse();
         self.classes.retain(|_, n| *n > 0);
-        self.found.push(f);
-        (self.waived, self.edits, self.serial) = (self.waived + 1, edits, self.serial + 1);
+        self.waived += waived.len();
+        self.found.extend(waived);
+        (self.edits, self.serial) = (edits, self.serial + 1);
     }
 }
 
