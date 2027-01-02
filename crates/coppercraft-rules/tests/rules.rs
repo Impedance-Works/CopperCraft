@@ -186,6 +186,18 @@ fn priority_resolution() {
     assert_eq!(applicable(&set.rules, &RuleKind::Width, &gnd, None).unwrap().name(), "Width");
 }
 
+#[test]
+fn board_wide_skips_clearance_rules_for_one_net_or_one_pair() {
+    let mut same = clearance("SameNetOnly", 1, "All", "All", 9);
+    same.set("NETSCOPE", "SameNetOnly");
+    let mut pair = clearance("Pairs", 2, "All", "All", 4);
+    pair.set("NETSCOPE", "SameDiffPairs");
+    let different = clearance("Different", 3, "All", "All", 6);
+    let rules = [same, pair, different];
+    assert_eq!(gap(board_wide(&rules, &RuleKind::Clearance)), Some(Length::mil(6)));
+    assert_eq!(gap(board_wide(&rules[..1], &RuleKind::Clearance)), None);
+}
+
 const SAMPLE: &str = "|SELECTION=FALSE|LAYER=UNKNOWN|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE|UNIONINDEX=0|RULEKIND=Clearance|NETSCOPE=DifferentNets|LAYERKIND=SameLayer|SCOPE1EXPRESSION=InNetClass('Mains')|SCOPE2EXPRESSION=All|NAME=Mains Clearance|ENABLED=TRUE|PRIORITY=1|COMMENT=Creepage per IEC 62368|UNIQUEID=ABCDEFGH|DEFINEDBYLOGICALDOCUMENT=FALSE|GAP=78.74mil|GENERICCLEARANCE=78.74mil|OBJECTCLEARANCES=|FUTUREKEY=keep me\r\n\
 |SELECTION=FALSE|LAYER=UNKNOWN|RULEKIND=Width|NAME=Width|ENABLED=TRUE|PRIORITY=2|SCOPE1EXPRESSION=All|MINLIMIT=0.2mm|MAXLIMIT=1.0mm|PREFEREDWIDTH=0.25mm|TOPLAYER_MINWIDTH=0.2mm|TOPLAYER_PREFWIDTH=0.25mm|TOPLAYER_MAXWIDTH=1.0mm|\r\n\
 |RULEKIND=SignalStimulus|NAME=Stim|ENABLED=FALSE|PRIORITY=1|SCOPE1EXPRESSION=All|STIMULUSKIND=Single Pulse\r\n\
