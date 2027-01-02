@@ -152,7 +152,7 @@ pub(super) fn board(board: &Board, now: &Board, was: &Board, file: &str, known: 
     // What cuts an internal plane of a new file is made for it and is no object of the design.
     let cuts = |i: &pcb::Item| known.negative && on_plane(&i.kind).is_some();
     let wants: Vec<Want> = all(board).filter(|(i, c)| !left.contains(&i.id) && own_record(i) && !cuts(i) && whole(*c)).filter_map(|(i, c)| {
-        let now = if known.keepouts.contains(&i.id) { on_board(&pcb::Item { kind: keepout::read(i.kind.clone(), true), ..i.clone() }, c) } else { on_board(i, c) }?;
+        let now = if known.keepouts.contains(&i.id) { on_board(&pcb::Item { kind: keepout::read(i.kind.clone(), true, board.imported >= crate::pcb::KEEPOUT_ARC_REV), ..i.clone() }, c) } else { on_board(i, c) }?;
         Some(Want { was: before(&i.origin), say: say(i, c, now.2), now })
     }).collect();
     // A cutout drawn as a region is one of the board's own when it is read.

@@ -907,7 +907,8 @@ cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's rout
                 removed.extend(gone);
             }
         }
-        let gone: HashSet<u64> = removed.iter().copied().collect();
+        let drops = coppercraft_route::teardrops_gone(b, &removed.iter().map(|id| Id(*id)).collect());
+        let gone: HashSet<u64> = removed.iter().copied().chain(drops.iter().map(|d| d.0)).collect();
         let was = b.clone();
         b.items.retain(|i| !gone.contains(&i.id.0));
         let stale: Vec<u64> = if removed.is_empty() { vec![] } else { coppercraft_pour::stale_since(b, &was).iter().map(|i| i.0).collect() };

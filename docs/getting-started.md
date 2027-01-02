@@ -19,7 +19,7 @@ From an empty project to files a board house can make. The same steps are in the
 6. **Place the parts on the board.** Drag each part inside the outline. To turn one, select it and
    press Space (Edit > Move > Rotate Selection). Short ratsnest lines make routing easier.
 7. **Route the tracks.** Route > Interactive Routing (`P, T`). Click a pad, click at
-   each corner, and finish on the pad the ratsnest points to. The status bar counts what is
+   each corner, and finish where the ratsnest line ends. The status bar counts what is
    still unrouted.
 8. **Pour copper.** Place > Polygon Pour (`P, G`). Choose the net (usually GND) in Properties,
    click the corners around the board, then click the first one again or press Enter to close it

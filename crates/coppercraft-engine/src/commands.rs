@@ -7,6 +7,7 @@ use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A length: nanometres, or a string with a unit.
@@ -117,6 +118,7 @@ mod backanno;
 pub mod eco;
 mod back_annotate;
 pub(crate) mod board;
+pub use board::board_text_at;
 mod channels;
 mod bom_checks;
 mod check;
@@ -160,6 +162,7 @@ mod replace_keep;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
+mod sch_style;
 mod sch_more;
 mod netparams;
 mod edit2;
@@ -299,6 +302,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
+    v.extend(sch_style::all());
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
@@ -430,7 +434,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. A project imported from Altium gets a compressed copy of each Altium file in altium-originals beside the .ccprj, which export.altium uses when the originals are gone: whoever gets the project gets those files too. `warnings` names a file it could not copy. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit), and a save sets up the merge driver of a git repository that was there before for CopperCraft files when it is missing or the program it names has gone; `note` says so. A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. A project imported from Altium gets a compressed copy of each Altium file in altium-originals beside the .ccprj, which export.altium uses when the originals are gone: whoever gets the project gets those files too. `warnings` names a file it could not copy. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -461,11 +465,10 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             s.wrote_project_lib(lib);
         }
         s.see_disk();
-        let repo = if first {
+        let (repo, driver) = if first {
             vcs::ensure_repo(&path)?
         } else {
-            vcs::keep_driver(&path);
-            None
+            (None, vcs::keep_driver(&path))
         };
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
@@ -474,6 +477,9 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
         save_as::tell_copies(&mut out, first_copies, &path);
+        if driver {
+            save_as::add_note(&mut out, vcs::DRIVER_NOTE);
+        }
         kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
@@ -589,14 +595,59 @@ struct Targets {
     items: Option<Vec<Sel>>,
 }
 
+/// The items a command acts on: `items` as sent, all of which must exist, or else what is
+/// selected, less anything that has gone since (undo leaves the selection as it was).
 fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
+    let stale = t.items.is_none();
     let items = t.items.unwrap_or_else(|| s.selection.clone());
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
     }
     // What is inside a part that is itself in the list goes with the part.
-    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
-    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
+    let whole: HashSet<Sel> = items.iter().copied().filter(|x| matches!(x, Sel::Board { .. })).collect();
+    let mut seen: HashSet<Sel> = HashSet::with_capacity(items.len());
+    // A few items are looked up one by one: listing every id of a large board costs more.
+    let few = items.len() <= 16;
+    let mut sheets: HashMap<usize, HashSet<Id>> = HashMap::new();
+    let mut boards: HashMap<usize, HashSet<Id>> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+    for sel in items.iter().copied() {
+        let inside = matches!(sel, Sel::Part { board, id, .. } if whole.contains(&Sel::Board { board, id }));
+        if inside || !seen.insert(sel) {
+            continue;
+        }
+        let missing = match sel {
+            Sel::Sheet { sheet, id } => match s.project.sheets.get(sheet) {
+                Some(sh) => {
+                    let mut ids = sh.items.iter().map(|i| i.id);
+                    let found = if few { ids.any(|x| x == Id(id)) } else { sheets.entry(sheet).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)")))
+                }
+                None => Some(Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len()))),
+            },
+            Sel::Board { board, id } => match s.project.boards.get(board) {
+                Some(b) => {
+                    let mut ids = b.items.iter().map(|i| i.id)
+                        .chain(b.components.iter().map(|c| c.id))
+                        .chain(b.arrays.iter().map(|a| a.id))
+                        .chain(b.shelved.iter().map(|i| i.id));
+                    let found = if few { ids.any(|x| x == Id(id)) } else { boards.entry(board).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)")))
+                }
+                None => Some(Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len()))),
+            },
+            Sel::Part { board, id, item } => part_item(s, board, id, item).err(),
+        };
+        match missing {
+            None => out.push(sel),
+            Some(e) if !stale => return Err(e),
+            Some(_) => {}
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::Refused("nothing selected".into()));
+    }
+    Ok(out)
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On a panel an embedded board array is one item, by its id: every copy goes, the panel's rails, slots and tabs stay.", edits: true,
@@ -953,14 +1004,19 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         Ok(out)
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right. On the wiring end of a pin whose body is to the right, a label with no `angle` or `justify` is placed at angle 0 and justified \"bottom_right\", so its text runs away from the part; any angle or justification given is used as it is. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
+        struct A { sheet: usize, at: P, text: String, angle: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, justify: Option<sch::Justify> }
         let a: A = params("sch.place.net_label", v)?;
+        if a.text.trim().is_empty() {
+            return Err(Error::Refused("a net label needs `text`: the name of the net".into()));
+        }
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
+        let at = a.at.pt();
+        let (angle, justify) = crate::sch_snap::net_label_place(s.project.sheets.get(a.sheet).map(|x| &**x), at, a.angle, a.justify);
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at, text: a.text, angle, size: 0, justify, font }))
     });
 
 cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
@@ -969,6 +1025,9 @@ cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, net: String, #[serde(default)] style: sch::PowerStyle, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.power_port", v)?;
+        if a.net.trim().is_empty() {
+            return Err(Error::Refused("a power port needs a `net` name, such as \"GND\"".into()));
+        }
         push_sch(s, a.sheet, sch::Kind::PowerPort(sch::PowerPort { at: a.at.pt(), net: a.net, style: a.style, angle: a.angle, show_net: true, label: Point::ZERO, ..Default::default() }))
     });
 
@@ -1017,7 +1076,15 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
     let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
-    let name = sheets::canonical(name);
+    let trimmed = name.trim();
+    let stored = c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+        .or_else(|| c.params.iter().find(|p| !trimmed.is_empty() && p.name.trim().eq_ignore_ascii_case(trimmed)))
+        .or_else(|| if trimmed.is_empty() { c.params.iter().find(|p| p.name.trim().is_empty()) } else { None })
+        .map(|p| p.name.clone());
+    if trimmed.is_empty() && stored.is_none() {
+        return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
+    }
+    let name = stored.unwrap_or_else(|| sheets::canonical(name));
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
     edit_sch_items(s, hit, |it| {
         if let sch::Kind::Component(u) = &mut it.kind {
@@ -1094,13 +1161,14 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         #[derive(Deserialize)]
         struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
-        if a.points.len() < 2 {
-            return Err(Error::Refused("a track needs two points".into()));
-        }
         if a.width.0 <= 0 {
             return Err(Error::Refused("a track needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
         }
-        let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
+        let segs: Vec<(Point, Point)> = a.points.windows(2).map(|w| (w[0].pt(), w[1].pt())).filter(|(p, q)| p != q).collect();
+        if segs.is_empty() {
+            return Err(Error::Refused("a track needs two different `points`".into()));
+        }
+        let ids: Vec<Id> = segs.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         let layer = board::copper_layer(b, &a.layer).map_err(|e| match board::layer(b, &a.layer) {
             Ok(_) => Error::Refused(format!("{e}; to draw a plain line on that layer use pcb.place.drawing_line")),
@@ -1108,32 +1176,27 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         })?;
         coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
-        for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+        for ((p, q), id) in segs.into_iter().zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` must be above zero and the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` default to the preferred size of its net's RoutingVias rule (of the board's, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
+        struct A { board: usize, at: P, diameter: Option<Len>, hole: Option<Len>, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        if a.diameter.0 <= 0 || a.hole.0 <= 0 {
-            return Err(Error::Refused("a via needs a diameter and a hole above zero, e.g. \"diameter\": \"0.6mm\" and \"hole\": \"0.3mm\"".into()));
-        }
-        if a.hole.0 >= a.diameter.0 {
-            return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm): make `diameter` bigger or `hole` smaller", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
-        }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
+        let probe = a.diameter.map_or_else(|| coppercraft_route::preferred_via_for(b, None).diameter, |l| l.0);
         let net = match a.net {
             Some(n) if n.is_empty() => None,
             Some(n) => net_of(b, Some(n)),
-            None => match via_net::touching_nets(b, at, a.diameter.0)[..] {
+            None => match via_net::touching_nets(b, at, probe)[..] {
                 [] => None,
                 [one] => Some(one),
                 ref many => {
@@ -1143,7 +1206,19 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
+        let preferred = coppercraft_route::preferred_via_for(b, net);
+        let diameter = a.diameter.map_or(preferred.diameter, |l| l.0);
+        let hole = a.hole.map_or(preferred.hole, |l| l.0);
+        if diameter <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if hole <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
+        }
+        if hole >= diameter {
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", hole as f64 / 1e6, diameter as f64 / 1e6)));
+        }
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter, hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let stale = if listed { coppercraft_pour::stale(b) } else { vec![] };
         let pours = pour::touch(b, stale, refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
@@ -1254,4 +1329,15 @@ mod tests {
             assert!((c.example)().is_object(), "{}", c.id);
         }
     }
+    #[test]
+    fn a_parameter_needs_a_name() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("sch.set_param", json!({"designator": "R1", "name": "  ", "value": "x"})).unwrap_err().to_string();
+        assert!(e.contains("name"), "{e}");
+        assert_eq!(s.project, before);
+    }
+
 }

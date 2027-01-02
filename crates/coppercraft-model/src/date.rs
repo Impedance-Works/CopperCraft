@@ -5,6 +5,11 @@ pub fn today() -> String {
     jiff::ZonedDateTime::now().date().to_string()
 }
 
+/// The seconds this computer's time zone is ahead of UTC at Unix time `secs`.
+pub fn local_offset(secs: i64) -> i64 {
+    jiff::Timestamp::from_second(secs).map_or(0, |t| i64::from(jiff::tz::TimeZone::system().to_offset(t).seconds()))
+}
+
 /// Format a calendar day relative to the Unix epoch as `YYYY-MM-DD`.
 pub fn date_from_epoch_days(days: i64) -> String {
     let z = i128::from(days) + 719468;

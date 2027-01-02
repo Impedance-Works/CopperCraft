@@ -143,17 +143,28 @@ fn otherwise([b, o, r, t]: [&Value; 4], h: Option<&Value>) -> Option<String> {
     Some(String::new())
 }
 
+/// The face a text of sheet `id` that names none is written in; nothing for a board.
+fn system_face(p: &Project, id: Id) -> Value {
+    let Some(s) = p.sheets.iter().find(|s| s.id == id) else { return Value::Null };
+    match &s.system_font.face {
+        face @ coppercraft_model::pcb::TextFont::TrueType { .. } => json(face),
+        _ => serde_json::json!({ "kind": "true_type", "family": "Times New Roman" }),
+    }
+}
+
 /// The first thing in which `r`, the result, is not as it is in `t`heirs, though it was changed
 /// there from the `b`ase. `h` is a part as the last export drew it: that is not Altium's change.
-fn dropped([b, t, r]: [&Value; 3], h: Option<&Value>) -> Option<String> {
+fn dropped([b, t, r]: [&Value; 3], h: Option<&Value>, system: &Value) -> Option<String> {
     if near(b, t) || near(t, r) || h.is_some_and(|h| near(t, h)) {
         return None;
     }
-    let inner = |k: &str, of: [&Value; 3], h: Option<&Value>| dropped(of, h).map(|w| if w.is_empty() || k.is_empty() { format!("{k}{w}") } else { format!("{k}.{w}") });
+    let inner = |k: &str, of: [&Value; 3], h: Option<&Value>| dropped(of, h, system).map(|w| if w.is_empty() || k.is_empty() { format!("{k}{w}") } else { format!("{k}.{w}") });
     if [t, r].iter().all(|v| v.is_object() || v.is_null()) {
         let keys: BTreeSet<&String> = [b, t, r].into_iter().filter_map(Value::as_object).flat_map(|m| m.keys()).collect();
         // Altium has whole points only, so its files have this for the size it is here.
-        let rounded = |k: &str| k == "size" && written(&serde_json::json!({ k: r[k] }), &serde_json::json!({ k: t[k] }));
+        // A text that names no font is written in the sheet's system face.
+        let default_font = |k: &str| matches!(k, "font" | "name_font" | "number_font") && r[k].is_null() && t[k] == *system;
+        let rounded = |k: &str| k == "size" && written(&serde_json::json!({ k: r[k] }), &serde_json::json!({ k: t[k] })) || default_font(k);
         return keys.into_iter().filter(|k| !rounded(k)).find_map(|k| inner(k, [&b[k], &t[k], &r[k]], h.map(|h| &h[k])));
     }
     let null = Value::Null;
@@ -317,7 +328,7 @@ pub fn check(s: &Sides, new: &Project) -> Result<(), String> {
                     there["part"] = here["part"].clone();
                 }
                 let h = s.drawn.get(&id).map(|c| serde_json::json!({ "kind": json(c) }));
-                if let Some(what) = dropped([&was, &there, &here], h.as_ref()) {
+                if let Some(what) = dropped([&was, &there, &here], h.as_ref(), &system_face(new, k.0)) {
                     let what = if what.is_empty() { "a change".into() } else { format!("a change of its {what}") };
                     wrong.push(format!("{} ({what} in Altium would not be loaded)", b.name(&s.base, id)));
                 }
@@ -377,6 +388,17 @@ mod tests {
     }
 
     #[test]
+    fn a_text_with_no_font_is_only_the_same_as_one_in_the_system_face() {
+        let face = |f: &str| json!({ "kind": "true_type", "family": f });
+        for key in ["font", "name_font", "number_font"] {
+            let [base, theirs, now] = [json!({ key: face("Courier New") }), json!({ key: face("Times New Roman") }), json!({})];
+            assert_eq!(dropped([&base, &theirs, &now], None, &face("Times New Roman")), None);
+            assert_eq!(dropped([&base, &theirs, &now], None, &face("Arial")), Some(format!("{key}.family")));
+            assert_eq!(dropped([&base, &theirs, &now], None, &Value::Null), Some(format!("{key}.family")));
+        }
+    }
+
+    #[test]
     fn what_altium_did_not_change_stays() {
         let was = project();
         let (mut ours, mut theirs) = (was.clone(), was.clone());
@@ -384,7 +406,7 @@ mod tests {
         part(&mut theirs, "R2").lib_ref = "47k".into();
         let wire = ours.sheets[0].items.iter().position(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap();
         let wire = ours.sheets[0].items.remove(wire);
-        let sides = line_up(&ours, was, theirs, &[], None).unwrap();
+        let sides = line_up(&ours, was, theirs, &[], None, false).unwrap();
         let why = |change: &dyn Fn(&mut Project)| {
             let mut new = ours.clone();
             part(&mut new, "R2").lib_ref = "47k".into();
@@ -409,7 +431,7 @@ mod tests {
         part(&mut ours, "R1").attrs.locked = true;
         ours.params.push(rev("A"));
         part(&mut theirs, "R2").lib_ref = "47k".into();
-        let sides = line_up(&ours, was.clone(), theirs, &[], None).unwrap();
+        let sides = line_up(&ours, was.clone(), theirs, &[], None, false).unwrap();
         let mut loaded = ours.clone();
         part(&mut loaded, "R2").lib_ref = "47k".into();
         assert_eq!(check(&sides, &loaded), Ok(()));
@@ -428,10 +450,10 @@ mod tests {
         theirs.boards[0].components.iter_mut().filter(|c| c.designator == "R1").for_each(|c| c.part.clear());
         let mut loaded = ours.clone();
         gone(&mut loaded);
-        let said = check(&line_up(&ours, was.clone(), theirs.clone(), &[], None).unwrap(), &loaded).unwrap_err();
+        let said = check(&line_up(&ours, was.clone(), theirs.clone(), &[], None, false).unwrap(), &loaded).unwrap_err();
         assert!(said.contains("R1 (changed here, it would be gone)"), "{said}");
         let mut loaded = was.clone();
         gone(&mut loaded);
-        assert_eq!(check(&line_up(&was, was.clone(), theirs, &[], None).unwrap(), &loaded), Ok(()));
+        assert_eq!(check(&line_up(&was, was.clone(), theirs, &[], None, false).unwrap(), &loaded), Ok(()));
     }
 }

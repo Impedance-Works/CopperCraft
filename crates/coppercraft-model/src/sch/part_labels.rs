@@ -33,6 +33,23 @@ pub fn label_offset(c: &Component, name: &str) -> Point {
     v.map_or(Point { x: 0, y: 0 }, |(x, y)| Point { x, y })
 }
 
+/// Half the side of the small box drawn for a symbol with no pins and no shapes.
+pub const EMPTY_SYMBOL_HALF: crate::geom::Coord = 1_270_000;
+
+/// The small rectangle drawn for an empty symbol, in the symbol's own frame.
+pub fn empty_symbol_shape() -> Shape {
+    let h = EMPTY_SYMBOL_HALF;
+    Shape::Rect { a: Point { x: -h, y: h }, b: Point { x: h, y: -h }, width: crate::sch_look::LINE_W, filled: false }
+}
+
+/// The box of an empty symbol on a sheet, so it can still be seen and picked. None when the symbol has pins or shapes.
+pub fn empty_symbol_box(c: &Component) -> Option<coppercraft_geom::Rect> {
+    (c.symbol.pins.is_empty() && c.symbol.shapes.is_empty()).then(|| {
+        let b = empty_symbol_shape().bbox();
+        [b.min, Point { x: b.max.x, y: b.min.y }, b.max, Point { x: b.min.x, y: b.max.y }].into_iter().map(|q| c.placement.apply(q)).collect()
+    })
+}
+
 /// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
 pub fn component_box(c: &Component) -> coppercraft_geom::Rect {
     let mut r = coppercraft_geom::Rect::EMPTY;
@@ -45,7 +62,7 @@ pub fn component_box(c: &Component) -> coppercraft_geom::Rect {
         r.add(c.placement.apply(own.min));
         r.add(c.placement.apply(own.max));
     }
-    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    if r.is_empty() { empty_symbol_box(c).unwrap_or_else(|| coppercraft_geom::Rect::new(c.placement.at, c.placement.at)) } else { r }
 }
 
 /// The extents of a placed component that text must stay clear of: body shapes, pins out to
@@ -83,7 +100,7 @@ pub(crate) fn body_box(c: &Component) -> coppercraft_geom::Rect {
             r.add(c.placement.apply(q));
         }
     }
-    r
+    r.union(empty_symbol_box(c).unwrap_or(coppercraft_geom::Rect::EMPTY))
 }
 
 /// What a placed component covers, piece by piece: its body, and each pin with its number. The
@@ -155,6 +172,8 @@ pub struct LabelRoom {
     /// Each box with the address of the part it belongs to (0 for other objects, wires included),
     /// so a part's own boxes are skipped.
     boxes: coppercraft_geom::RectGrid,
+    /// The sheet's system font, for the texts that name none of their own.
+    system: crate::pcb::TextFont,
 }
 
 /// 400 mil: a part, its text and a wire stub land in one or a few cells.
@@ -166,14 +185,23 @@ fn addr(c: &Component) -> usize {
 
 impl LabelRoom {
     pub fn new(sheet: &Sheet) -> LabelRoom {
+        let system = sheet.system_font.face.clone();
         let mut boxes = vec![];
         for i in &sheet.items {
             match &i.kind {
                 Kind::Component(o) => {
                     boxes.push((addr(o), component_extent(o)));
                     let (d, v) = component_labels(o);
-                    let shown = crate::params::component_params(o).into_iter().map(|x| x.1);
-                    boxes.extend(std::iter::once(d).chain(v).chain(shown).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
+                    let lab = |font: &crate::pcb::TextFont, l: &LabelPlace| label_rect_font(font, l);
+                    if !d.text.is_empty() {
+                        boxes.push((addr(o), lab(&crate::part_text::drawn_font(o, crate::part_text::DESIGNATOR_TEXT, &system), &d)));
+                    }
+                    if let Some(v) = v.filter(|v| !v.text.is_empty()) {
+                        boxes.push((addr(o), lab(&crate::part_text::drawn_font(o, crate::part_text::COMMENT_TEXT, &system), &v)));
+                    }
+                    for (name, l) in crate::params::component_params(o).into_iter().filter(|(_, l)| !l.text.is_empty()) {
+                        boxes.push((addr(o), lab(&crate::params::shown_font(o, &name, &system), &l)));
+                    }
                 }
                 Kind::Wire { points, .. } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
                 Kind::NetLabel(l) => boxes.push((0, l.rect())),
@@ -186,11 +214,11 @@ impl LabelRoom {
                 }
                 Kind::Port(p) => boxes.push((0, port_box(p))),
                 Kind::NoErc { at, .. } => boxes.push((0, no_erc_box(*at))),
-                Kind::Text(x) => boxes.push((0, label_rect(&x.place()))),
+                Kind::Text(x) => boxes.push((0, label_rect_font(&x.font, &x.place()))),
                 _ => {}
             }
         }
-        LabelRoom { boxes: coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, boxes) }
+        LabelRoom { boxes: coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, boxes), system }
     }
 
     /// Whether `r` (a text box of `c`) keeps clear of the wires, the other parts and their text,
@@ -226,11 +254,15 @@ impl LabelRoom {
         if c.shown.is_some() {
             return base;
         }
-        let clear = |l: &LabelPlace| l.text.is_empty() || self.clear(c, label_rect(l));
+        use crate::part_text::{COMMENT_TEXT, DESIGNATOR_TEXT};
+        let d_face = crate::part_text::drawn_font(c, DESIGNATOR_TEXT, &self.system);
+        let k_face = crate::part_text::drawn_font(c, COMMENT_TEXT, &self.system);
+        let clear_d = |l: &LabelPlace| l.text.is_empty() || self.clear(c, label_rect_font(&d_face, l));
+        let clear_k = |l: &LabelPlace| l.text.is_empty() || self.clear(c, label_rect_font(&k_face, l));
         // The side is chosen as if nothing was dragged, so dragging a label never makes it jump.
         let (d0, k0) = (label_offset(c, DESIGNATOR_OFFSET), label_offset(c, COMMENT_OFFSET));
         let undragged = |l: &LabelPlace, off: Point| LabelPlace { at: l.at - off, ..l.clone() };
-        if clear(&undragged(&base.0, d0)) && base.1.as_ref().is_none_or(|k| clear(&undragged(k, k0))) {
+        if clear_d(&undragged(&base.0, d0)) && base.1.as_ref().is_none_or(|k| clear_k(&undragged(k, k0))) {
             return base;
         }
         let r = component_extent(c);
@@ -246,8 +278,8 @@ impl LabelRoom {
             let (above, below) = (Point { x, y: body.max.y + gap }, Point { x, y: body.min.y - gap });
             [(above + up, (side, 0.0), above, (side, 0.0)), (below, (side, 1.0), below - down, (side, 1.0))]
         }).filter(|&(da, dn, ka, kn)| {
-            let own = |l: LabelPlace| meets_component(c, label_rect(&l).inflate(NAME_GAP));
-            !own(LabelPlace { at: da, anchor: dn, ..base.0.clone() }) && !base.1.clone().is_some_and(|k| own(LabelPlace { at: ka, anchor: kn, ..k }))
+            let own = |font: &crate::pcb::TextFont, l: LabelPlace| meets_component(c, label_rect_font(font, &l).inflate(NAME_GAP));
+            !own(&d_face, LabelPlace { at: da, anchor: dn, ..base.0.clone() }) && !base.1.clone().is_some_and(|k| own(&k_face, LabelPlace { at: ka, anchor: kn, ..k }))
         });
         let sides = [
             (top + up, (0.5, 0.0), top, (0.5, 0.0)),
@@ -259,7 +291,7 @@ impl LabelRoom {
         for (da, dn, ka, kn) in sides {
             let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
             let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
-            if clear(&d) && k.as_ref().is_none_or(clear) {
+            if clear_d(&d) && k.as_ref().is_none_or(&clear_k) {
                 return (LabelPlace { at: da + d0, ..d }, k.map(|k| LabelPlace { at: ka + k0, ..k }));
             }
         }
@@ -268,7 +300,7 @@ impl LabelRoom {
         if base.1.as_ref().is_some_and(|k| k.text.eq_ignore_ascii_case(&c.lib_ref)) {
             for (da, dn) in [(top, (0.5, 0.0)), (bottom, (0.5, 1.0)), (right, (0.0, 0.0)), (left, (1.0, 0.0))] {
                 let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
-                if clear(&d) {
+                if clear_d(&d) {
                     return (LabelPlace { at: da + d0, ..d }, None);
                 }
             }

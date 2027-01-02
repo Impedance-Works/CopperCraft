@@ -44,6 +44,12 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
             }
             _ => return Err(Error::Refused("give the blanket corners `a` and `b`, or a polygon `points`".into())),
         };
+        if coppercraft_model::geom::on_one_line(&points) {
+            return Err(Error::Refused("the blanket has no area: give corners or `points` that are not in a line".into()));
+        }
+        if a.params.keys().any(|k| k.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"ClassName\"".into()));
+        }
         let mut ps: Vec<Param> = vec![];
         let mut put = |n: &str, val: String| ps.push(Param { name: n.into(), value: val });
         if let Some(c) = a.class.filter(|c| !c.trim().is_empty()) {
@@ -72,7 +78,7 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
         Ok(out)
     });
 
-cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class`, the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, labels, ports, power ports or whole wires is inside the outline; what only touches the outline is not.", edits: false, effect: Reads,
+cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class` (and `more_classes` when there are several), the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, labels, ports, power ports or whole wires is inside the outline; what only touches the outline is not.", edits: false, effect: Reads,
     example: json!({"sheet": 0, "id": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -85,55 +91,24 @@ cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, w
             return Err(Error::Refused(format!("item {} on sheet {} is not a blanket or a directive on the edge of one; {fix}", a.id, a.sheet)));
         };
         let mut out = json!({"blanket": id.0, "nets": plan.nets, "class": plan.class, "differential_pairs": plan.pairs(), "impedance": plan.impedance});
+        if !plan.more_classes.is_empty() {
+            out["more_classes"] = json!(plan.more_classes);
+        }
         if plan.nets.is_empty() {
             out["warning"] = json!(format!("the blanket covers no nets; {COVER}"));
         }
         Ok(out)
     });
 
+pub use coppercraft_connect::directives::nets_in;
+pub(super) use coppercraft_connect::directives::on_edge;
+
 /// What to do about a blanket on no net.
 pub(super) const COVER: &str = "resize it (sch.resize) or move it (edit.move) so wires, labels or pins of the nets lie inside it";
-
-/// The nets with a pin, whole wire, label, power port or port inside the blanket `id` on
-/// `sheet`. One that only touches the outline is not inside, as in Altium. On a sheet that several
-/// channels use, `project` may be the drawn one: then it is the nets of every channel.
-pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet: usize, id: Id) -> BTreeSet<String> {
-    let Some(sh) = project.sheets.get(sheet) else { return Default::default() };
-    let Some(sch::Kind::Blanket(bl)) = sh.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return Default::default() };
-    let covers = |p: Point| bl.contains(p) && !on_edge(bl, p);
-    let compiled = project.sheets.len() == netlist.drawn.len();
-    let sheets: Vec<usize> = if compiled { vec![sheet] } else { (0..netlist.drawn.len()).filter(|&i| netlist.drawn[i] == sheet).collect() };
-    let pins: HashSet<(&str, &str)> = sh.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c) } else { None })
-        .flat_map(|c| c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && covers(c.placement.apply(p.hot()))).map(|p| (c.designator.as_str(), p.number.as_str())))
-        .collect();
-    let drawn = |d: &'_ str| -> Option<&str> { if compiled { None } else { netlist.drawn_names.get(d).map(String::as_str) } };
-    let mut out: BTreeSet<String> = netlist.nets.iter().filter(|_| !pins.is_empty())
-        .filter(|n| n.pins.iter().any(|p| pins.contains(&(drawn(&p.designator).unwrap_or(&p.designator), p.pin.as_str()))))
-        .map(|n| n.name.clone()).collect();
-    for it in &sh.items {
-        let inside = match &it.kind {
-            // One that only crosses the outline does not bring its net: Altium's boards leave it out.
-            sch::Kind::Wire { points, .. } => points.iter().all(|p| covers(*p)),
-            sch::Kind::NetLabel(l) => covers(l.at),
-            sch::Kind::PowerPort(p) => covers(p.at),
-            sch::Kind::Port(p) => covers(p.at),
-            _ => false,
-        };
-        if inside {
-            out.extend(sheets.iter().filter_map(|&si| netlist.items.get(&(si, it.id)).cloned()));
-        }
-    }
-    out
-}
 
 /// True when a Parameter Set at `at` belongs to a blanket on `sheet` (its tip is on the outline, or a hair off it).
 pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
     project.sheets.get(sheet).is_some_and(|sh| coppercraft_connect::directives::sets_a_blanket(sh, at))
-}
-
-pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
-    let points = &blanket.points;
-    (0..points.len()).any(|i| coppercraft_model::geom::distance_to_segment(at, points[i], points[(i + 1) % points.len()]) < 1.0)
 }
 
 /// `(base, true when it is the positive side)` for a net named like a pair side.
@@ -152,6 +127,8 @@ pub(super) fn pair_side(net: &str) -> Option<(String, bool)> {
 /// One blanket's settings and the nets it covers, read from the schematic.
 pub struct Plan {
     pub class: Option<String>,
+    /// The other classes it names. Its rules go by the first.
+    pub more_classes: Vec<String>,
     pub nets: BTreeSet<String>,
     pairs_on: bool,
     pub impedance: Option<String>,
@@ -161,6 +138,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Every class the blanket puts its nets in.
+    pub fn classes(&self) -> impl Iterator<Item = &str> {
+        self.class.iter().chain(&self.more_classes).map(String::as_str)
+    }
+
     /// The differential pairs the blanket makes: its nets named like the two sides of one.
     pub fn pairs(&self) -> Vec<pcb::DiffPair> {
         let mut sides: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
@@ -196,6 +178,11 @@ pub fn plan_at(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
     Some((id, plan(project, netlist, sheet, id, bl)))
 }
 
+/// Every net class that `params` name.
+fn class_names(params: &[Param]) -> impl Iterator<Item = &str> {
+    params.iter().filter(|p| p.name.eq_ignore_ascii_case("ClassName")).map(|p| p.value.trim()).filter(|v| !v.is_empty())
+}
+
 fn blanket_of(kind: &sch::Kind) -> Option<&sch::Blanket> {
     if let sch::Kind::Blanket(bl) = kind { Some(bl) } else { None }
 }
@@ -219,8 +206,10 @@ fn plan(project: &Project, netlist: &coppercraft_connect::Netlist, si: usize, id
     let get = |n: &str| coppercraft_model::param(&all, n).map(str::trim).filter(|v| !v.is_empty());
     let impedance = get("Impedance").map(str::to_string);
     let diff_imp = impedance.as_deref().is_some_and(|i| i.to_ascii_lowercase().contains("diff"));
+    let mut classes = class_names(&all).map(str::to_string);
     Plan {
-        class: get("ClassName").map(str::to_string).or_else(|| (!bl.name.trim().is_empty() && !bl.is_diff_pair()).then(|| bl.name.trim().to_string())),
+        class: classes.next().or_else(|| (!bl.name.trim().is_empty() && !bl.is_diff_pair()).then(|| bl.name.trim().to_string())),
+        more_classes: classes.collect(),
         nets: nets_in(project, netlist, si, id),
         pairs_on: edge_pairs || get("DifferentialPairs").map(enabled).unwrap_or(diff_imp),
         impedance,
@@ -250,7 +239,7 @@ pub(super) fn all_on_no_net(project: &Project, netlist: &coppercraft_connect::Ne
 /// blanket for it is still there and so are the nets, `drawn`: it covers them no more.
 pub(super) fn no_longer_covered(was: &pcb::Board, now: &pcb::Board, plans: &[Plan], drawn: &HashSet<String>) -> Vec<String> {
     let mut out = vec![];
-    for had in was.schematic_constraints.members.iter().filter(|c| plans.iter().any(|p| p.class.as_ref() == Some(&c.name))) {
+    for had in was.schematic_constraints.members.iter().filter(|c| plans.iter().any(|p| p.classes().any(|name| name == c.name))) {
         let has = now.classes.iter().find(|c| c.name == had.name).map_or(&[][..], |c| &c.nets);
         let mut lost: Vec<&str> = had.nets.iter().filter(|n| drawn.contains(*n) && !has.contains(n)).map(String::as_str).collect();
         lost.sort_unstable();
@@ -288,8 +277,9 @@ pub(super) fn update_schematic_constraints(
     let board_pairs = board.pairs.len();
     let board_member_count: Vec<_> = board.classes.iter().map(|class| class.nets.len()).collect();
     for (net, params) in &netlist.params {
-        let Some(class) = coppercraft_model::param(params, "ClassName").filter(|name| !name.is_empty()) else { continue };
-        add_class_members(board, class, std::iter::once(net));
+        for class in class_names(params) {
+            add_class_members(board, class, std::iter::once(net));
+        }
     }
     super::sch_more::pairs_from_netlist(board, netlist);
     apply_blankets(board, plans);
@@ -333,7 +323,7 @@ pub(super) fn add_pair(board: &mut pcb::Board, pair: pcb::DiffPair) -> bool {
 pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
     for plan in plans {
         let Plan { class, nets, impedance, diff_imp, .. } = plan;
-        if let Some(class) = class {
+        for class in plan.classes() {
             add_class_members(b, class, nets);
         }
         for pair in plan.pairs() {
@@ -444,7 +434,7 @@ mod tests {
         let mut board = pcb::Board::default();
         board.pairs.push(pcb::DiffPair { name: "Named USB".into(), positive: "USB_P".into(), negative: "USB_N".into() });
         let plan = Plan {
-            class: None, nets: ["USB_P".into(), "USB_N".into()].into_iter().collect(),
+            class: None, more_classes: vec![], nets: ["USB_P".into(), "USB_N".into()].into_iter().collect(),
             pairs_on: true, impedance: None, diff_imp: false, gives: true,
         };
         apply_blankets(&mut board, &[plan]);
@@ -496,7 +486,8 @@ mod tests {
         assert_eq!(warnings(&mut s, json!({})), [""; 0]);
         assert_eq!((s.project.boards[0].classes[0].nets.len(), s.project.boards[0].pairs.len()), (2, 1));
         let floating = |s: &mut crate::Session| {
-            let r = s.run("design.check", json!({"limit": 0})).unwrap().to_string();
+            let r = s.run("design.check", json!({"limit": 0})).unwrap();
+            let r = r["checks"].as_array().unwrap().iter().map(|c| c["details"].to_string() + c["fix"].as_str().unwrap_or("")).collect::<String>();
             (r.matches("blanket USB on Top at (40.64mm, 20.32mm) covers no net").count(), r.contains("sch.resize"))
         };
         assert_eq!(floating(&mut s), (0, false));
@@ -680,6 +671,16 @@ mod tests {
             let r = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": [x, "800mil"], "b": ["1550mil", "1200mil"]})).unwrap();
             assert_eq!(s.run("sch.blanket.nets", json!({"sheet": 0, "id": r["id"]})).unwrap()["nets"].as_array().unwrap().iter().filter(|n| n.as_str().unwrap().contains("SIG")).count(), 2);
         }
+    }
+
+    #[test]
+    fn a_self_crossing_blanket_with_area_is_placed() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let crossed = json!([[0, 0], ["1000mil", "1000mil"], [0, "1000mil"], ["1000mil", 0]]);
+        s.run("sch.place.directives.blanket", json!({"sheet": 0, "points": crossed})).unwrap();
+        let line = json!([[0, 0], ["1000mil", 0], ["2000mil", 0]]);
+        assert!(s.run("sch.place.directives.blanket", json!({"sheet": 0, "points": line})).is_err());
     }
 
     #[test]

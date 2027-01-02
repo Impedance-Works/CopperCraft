@@ -526,6 +526,7 @@ pub const BUILT: &[&str] = &[
     "view.refresh",
     "view.full_screen",
     "view.status_bar",
+    "view.frame_times",
     "view.grid_menu",
     "view.grids.cycle_snap_grid",
     "view.grids.toggle_visible_grid",
@@ -597,11 +598,14 @@ pub const BUILT: &[&str] = &[
     "app.export.kicad",
 ];
 
+/// Built only in development and beta builds: a release leaves them out too.
+const DEV_ONLY: &[&str] = &["view.frame_times"];
+
 /// Built for a sheet only: a board's menu has these too, still as Soon.
 const SHEET_ONLY: &[&str] = &["edit.smart_paste"];
 
 pub fn is_built(command: &str) -> bool {
-    BUILT.contains(&command)
+    BUILT.contains(&command) && (!DEV_ONLY.contains(&command) || shown())
 }
 
 /// Whether a menu row for `command` works in the editor `context` stands for.
@@ -626,6 +630,7 @@ pub fn menu_row(ui: &mut Ui, width: f32, icon: Option<&str>, label: &str, accel:
     let t = Tokens::get();
     let font = FontId::proportional(t.font_label);
     let (r, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, built, false, label));
     let hovered = resp.hovered();
     if hovered {
         ui.painter().rect_filled(r.shrink2(vec2(2.0, 0.0)), t.radius_sm, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -650,4 +655,33 @@ pub fn menu_row(ui: &mut Ui, width: f32, icon: Option<&str>, label: &str, accel:
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(title).strong().color(Tokens::get().form_dim));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::Toggled;
+
+    #[test]
+    fn menu_rows_name_their_label_enabled_state_and_tick() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 240.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            menu_row(ui, 200.0, None, "Cut", None, Some("Cmd+X"), true);
+            menu_row(ui, 200.0, None, "Panels", None, None, true);
+            menu_row(ui, 200.0, None, "Log", None, None, true);
+            menu_row(ui, 200.0, None, "Snippets", None, None, false);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let node = |label: &str| update.nodes.iter().find_map(|(_, n)| (n.label() == Some(label)).then_some(n)).unwrap_or_else(|| panic!("{label} has no accessibility node"));
+        let cut = node("Cut");
+        assert!(!cut.is_disabled(), "a built row is enabled");
+        assert_eq!(cut.toggled(), Some(Toggled::False), "an unticked row is not selected");
+        assert_eq!(node("Panels").label(), Some("Panels"), "a submenu row is named");
+        assert!(!node("Panels").is_disabled(), "a submenu row is enabled");
+        assert_eq!(node("Log").toggled(), Some(Toggled::False), "an unticked row is not selected");
+        assert!(node("Snippets").is_disabled(), "a Soon row is disabled");
+    }
 }

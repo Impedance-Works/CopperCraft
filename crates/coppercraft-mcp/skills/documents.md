@@ -4,7 +4,7 @@
 
  PDFs for people: `export.pdf.schematic {}` (every sheet, vector, full-resolution pictures, one PDF layer per object kind; options `include_hover_notes`, `include_bookmarks`, and `variant` to cross out the parts it leaves off), `export.pdf.assembly {"board": 0}` (top and,
  if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
- `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).
+ `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template; `variant`, if given, must be one the project has).
  Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`). The schematic and
  assembly PDFs also take `variant`, which defaults to the active variant (`""` for the base design). Each returns
  `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
@@ -31,7 +31,10 @@
  test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm (from the board's user origin, as the
  Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
  through-hole), pad size and hole (names with commas or quotes are quoted as CSV fields), and returns `nets_without_test_point` (nets with two or more pads and no probe):
- place `TP-1.5` parts on those nets when the assembler tests boards.
+ place `TP-1.5` parts on those nets when the assembler tests boards. `preview: true` writes nothing and lists the file in `list`.
+ In the app, File > Fabrication Outputs > Gerber X2 Files opens the Gerber export preview for the open board and
+ writes only its Gerber X2 layers and drill files into the project's output folder; Gerber Files there runs the
+ whole default Export Set.
 
 ## Schematic PDF page setup
 
@@ -77,7 +80,7 @@
  V-scores. Each copy's pads keep the solder and paste mask expansion of their own board's rules; the panel's rules
  cover its rails (and the pads of a board that has no such rule). `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
  design.check's `panel` gives the copies and size. By hand: `pcb.place.embedded_board {board, child, at, rows, cols,
- spacing?, rotation?}` adds an array to a panel; with `id` (from its result) it edits that array, changing only the
+ spacing?, rotation?}` adds an array to a panel (rows and cols 1 to 50); with `id` (from its result) it edits that array, changing only the
  fields given. An array is one object, `{"in": "board", "board": <panel>, "id": <array>}`, for edit.select, edit.move,
  edit.rotate (90, 180 or 270 degrees; one copy by any angle) and edit.delete; the panel's outline, rails, slots and
  tabs do not follow it, so lay the panel out again with `pcb.panel.auto`, or move them too. Bottom-side (mirrored)

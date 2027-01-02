@@ -94,7 +94,7 @@ impl LivePair {
 /// `pcb.route.diff_pair`'s params for a pair started at `from` on copper layer `on` (None: that of
 /// what is there). A click may fall short of the cursor, so the stops are `partial`.
 fn start_params(board: usize, from: Point, on: Option<u8>, o: &SteerOptions) -> Value {
-    let mut p = json!({"board": board, "from": [from.x, from.y], "mode": o.mode, "corner": o.corner, "ground_vias": o.ground_vias, "partial": true});
+    let mut p = json!({"board": board, "from": [from.x, from.y], "mode": o.mode, "corner": o.corner, "ground_vias": o.ground_vias, "partial": true, "straight_on": o.straight_on});
     let via = o.via.map(|(d, h)| super::size_pick::via_stop(d, h).replacen("via_size:", "", 1));
     for (name, v) in [("layer", on.map(Value::from)), ("via_size", via.map(Value::from)), ("via_spacing", o.via_spacing.map(Value::from)), ("gather", o.gather.map(Value::from)), ("arc_radius", o.arc_radius.map(Value::from))] {
         if let Some(v) = v {
@@ -108,7 +108,7 @@ impl Shell {
     fn pair_options(&self) -> SteerOptions {
         let k = &self.opts.pair;
         let corner = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0;
-        SteerOptions { mode: MODES[self.opts.route_mode as usize].0, corner, width: None, gap: None, via: k.via, via_spacing: k.spacing, gather: k.gather, arc_radius: self.opts.arc_radius, ground_vias: k.ground }
+        SteerOptions { mode: MODES[self.opts.route_mode as usize].0, corner, width: None, gap: None, via: k.via, via_spacing: k.spacing, gather: k.gather, arc_radius: self.opts.arc_radius, ground_vias: k.ground, straight_on: true }
     }
 
     /// Say why a click or key did nothing: in Messages and on the drawing.
@@ -122,7 +122,7 @@ impl Shell {
         self.tool = Tool::Pair;
         let Some(board) = self.board_index() else { return };
         let Some(on) = self.route_start_layer(board) else { return };
-        self.notice.clear();
+        self.clear_notice();
         let opts = self.pair_options();
         let b = &self.session.project.boards[board];
         let at = PairStart::At(from);
@@ -163,8 +163,22 @@ impl Shell {
             if click != Click::Left {
                 return true;
             }
-            let Some((at, _, on)) = self.route_from(raw, tol) else { return true };
-            self.route_layer_current(on);
+            // On or just beside a pair's ends; else whatever copper a track would start on.
+            let Some(board) = self.board_index() else { return true };
+            let shown = |l| self.layers.iter().all(|x| x.id != l || x.visible);
+            let near = |shown: &dyn Fn(Layer) -> bool| coppercraft_route::pair_start_near(&self.session.project.boards[board], raw, tol, shown);
+            let at = match near(&shown) {
+                Some(at) => at,
+                None => {
+                    let Some((at, net, on)) = self.route_from(raw, tol) else { return true };
+                    if net.is_none() && near(&|_| true).is_some() {
+                        self.pair_refused("that pair's ends are on a hidden layer: show the layer first".into());
+                        return true;
+                    }
+                    self.route_layer_current(on);
+                    at
+                }
+            };
             self.pair_begin(at);
             return true;
         }

@@ -178,8 +178,9 @@ impl Wrote {
 
 /// Give each document made here under the name of an imported one the name that an export wrote it
 /// under, `Top_2`, where `there` has it. With no `wrote`, `there` is what an export just wrote.
-/// Refused, naming both, when it cannot be told whether the one there is it.
-pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote>) -> Result<(), String> {
+/// Refused, naming both, when it cannot be told whether the one there is it; with `mine`, it is
+/// taken as another then. Returns the ids of those made here that have another in their place there.
+pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote>, mine: bool) -> Result<Vec<Id>, String> {
     let (here, found) = (docs(p), docs(there));
     let count = p.sheets.len();
     let made = |k: usize| if k < count { p.sheets[k].imported == 0 } else { p.boards[k - count].imported == 0 };
@@ -189,9 +190,9 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
         stem(file).strip_prefix(&format!("{}_", stem(name))).is_some_and(|n| n.parse::<u32>().is_ok())
     };
     let imported = |f: &str| here.iter().enumerate().any(|(i, o)| !made(i) && o.name.eq_ignore_ascii_case(f));
-    let mut to: Vec<(usize, usize)> = vec![];
+    let (mut to, mut aside): (Vec<(usize, usize)>, Vec<Id>) = (vec![], vec![]);
     for (k, a) in here.iter().enumerate().filter(|(k, a)| made(*k) && imported(&a.name)) {
-        let mut unsure = None;
+        let (mut unsure, mut other) = (None, false);
         for (j, b) in found.iter().enumerate() {
             if (k < count) != (j < there.sheets.len()) || !written(&a.name, &b.name) || imported(&b.name) || to.iter().any(|t| t.1 == j) {
                 continue;
@@ -199,15 +200,20 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
             match wrote.map_or(if a.became(b) { Ours::Yes } else { Ours::No }, |w| w.has(id(k), a, b)) {
                 Ours::Yes => {
                     to.push((k, j));
-                    unsure = None;
+                    (unsure, other) = (None, false);
                     break;
                 }
                 Ours::Unsure => unsure = Some(b),
-                Ours::No => {}
+                Ours::No => other = true,
             }
         }
-        if let Some(b) = unsure {
-            return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another: if it is another, give it another file name in Altium", a.name, b.path, b.path));
+        match unsure {
+            Some(b) if !mine => {
+                return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another", a.name, b.path, b.path));
+            }
+            None if !other => {}
+            // Also when the files come from an export: that one is not what it wrote there.
+            _ => aside.push(id(k)),
         }
     }
     for (k, j) in to {
@@ -219,7 +225,7 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
             (b.name, b.file) = (t.name.clone(), t.file.clone());
         }
     }
-    Ok(())
+    Ok(aside)
 }
 
 /// Have `p`, the changes of both sides in one design, name the top sheet that the design here has,

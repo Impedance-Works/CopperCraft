@@ -304,10 +304,10 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
     assert_eq!(said(PourSettings { clearance: Some(MM * 3 / 10), min_width: Some(base.min_width), edge_clearance: Some(base.edge_clearance), pads: Some(base.pads.to_model()), vias: Some(PourConnect::Direct), ..own }, &gap), None);
     assert_eq!(said(PourSettings { clearance: Some(MM / 5), ..own }, &gap), None, "a smaller one than the rule's does nothing");
     assert_eq!(said(PourSettings { pads: Some(PourConnect::Direct), ..own }, &direct), None);
+    assert_eq!(said(PourSettings { min_width: Some(MM / 4), ..own }, &gap), None, "the smallest width is written");
     // What does is named, with its value.
     for (settings, rules, want) in [
         (PourSettings { clearance: Some(MM / 2), ..own }, &gap, "GND (clearance 0.5 mm)"),
-        (PourSettings { min_width: Some(MM / 4), ..own }, &gap, "GND (smallest width 0.25 mm)"),
         (PourSettings { pads: Some(PourConnect::Direct), ..own }, &gap, "GND (pad connection)"),
         (PourSettings { pads: Some(PourConnect::None), vias: Some(PourConnect::None), ..own }, &direct, "GND (pad connection, via connection)"),
     ] {
@@ -317,4 +317,23 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
     assert_eq!(said(PourSettings { min_island: Some(5_000_000_000_000), ..own }, &gap), None, "the smallest island is written");
     let unnamed = named("", PourSettings { clearance: Some(MM / 2), ..own }, &gap).unwrap();
     assert!(unnamed.contains(": no net on ") && unnamed.contains(" (clearance 0.5 mm)"), "{unnamed}");
+}
+
+/// A pour's own smallest width is in a new Altium file and comes back.
+#[test]
+fn a_pours_smallest_width_comes_back_in_a_new_file() {
+    for (name, remove_necks, want) in [("neck", "TRUE", 5 * 25_400), ("kept", "FALSE", 0)] {
+        let (_, src, _dir) = board(name);
+        let mut d = PcbDoc::read(&src).unwrap();
+        d.polygons_mut()[0].set("REMOVENECKS", remove_necks);
+        d.polygons_mut()[0].set("NECKWIDTHTHRESHOLD", "5mil");
+        d.to_compound().write(&src).unwrap();
+        let p = import(&src).unwrap().project;
+        let mut have = p.clone();
+        assert_eq!(pour(&mut have).settings.min_width, Some(want), "{name}");
+        let out = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        export_new(&p, out.path()).unwrap();
+        let mut back = import(&out.path().join("B.PcbDoc")).unwrap().project;
+        assert_eq!(pour(&mut back).settings.min_width, Some(want), "{name}");
+    }
 }

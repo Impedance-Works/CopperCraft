@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use cad_mesh::Mesh;
 use cad_values::Vec3;
-use coppercraft_geom::{Rect, pt};
+use coppercraft_geom::{Point, Rect, pt};
 use coppercraft_model::pcb::{self, Component, Kind};
 use solidcraft_viewport::Rgb;
 
@@ -500,11 +500,31 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
         l.cuboid(PLASTIC, x0, y0, 0.0, x1, y1, h);
     }
     for p in &th {
-        let (x, y) = (mm(p.at.x), mm(p.at.y));
-        let r = p.hole.as_ref().map_or(0.3, |hl| mm(hl.diameter) * 0.35);
-        l.cuboid(TIN, x - r, y - r, -through - 1.2, x + r, y + r, 0.2);
+        lead(&mut l, p, through);
     }
     (l, from)
+}
+
+/// A through-hole pad's lead: round in a round hole and a flat oval in a slot, 70 % across the
+/// hole, from 1.2 mm past the far face to 0.2 mm above the near one. A non-plated hole holds no
+/// lead, so its hole is seen through.
+fn lead(l: &mut Local, p: &pcb::Pad, through: f64) {
+    let Some(h) = &p.hole else { return };
+    if !h.plated {
+        return;
+    }
+    let (z0, z1, k) = (-through - 1.2, 0.2, 0.7);
+    let r = h.diameter as f64 / 2.0 * k;
+    let (a, b) = coppercraft_shapes::hole_ends(p.at, p.angle, h);
+    if a == b {
+        let ring = geo::hole_circle((p.at.x as f64, p.at.y as f64), r);
+        l.piece(TIN).prism(&vec![vec![ring]], z0, z1);
+        return;
+    }
+    let scale = |q: Point| pt((p.at.x as f64 + (q.x - p.at.x) as f64 * k).round() as i64, (p.at.y as f64 + (q.y - p.at.y) as f64 * k).round() as i64);
+    let mut ring = vec![];
+    geo::hole_capsule(scale(a), scale(b), r, &mut ring);
+    l.piece(TIN).prism(&geo::union(&ring), z0, z1);
 }
 
 /// A gull-wing lead from the body's side at `edge` out to its pad (mm, footprint frame): the
@@ -596,7 +616,7 @@ fn crystal(l: &mut Local, c: &Component, ps: &[&pcb::Pad], h: f64, hc49: bool, t
         for p in ps {
             if th {
                 let (x, y) = (mm(p.at.x), mm(p.at.y));
-                l.cuboid(TIN, x - 0.22, y - 0.22, -through - 1.2, x + 0.22, y + 0.22, 0.2);
+                l.cylinder(TIN, (x, y), 0.22, -through - 1.2, 0.2);
             } else {
                 let (px0, py0, px1, py1) = rect_mm(pad_box(p), 0.1);
                 l.cuboid(TIN, px0, py0, 0.0, px1, py1, 0.12);

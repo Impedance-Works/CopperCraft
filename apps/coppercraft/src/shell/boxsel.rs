@@ -175,12 +175,19 @@ pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(p
 
 /// The sheet items a box `r` selects: parts, wires, labels, ports, junctions, text and the rest.
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
+    sheet_hits_cached(s, r, window, &Default::default())
+}
+
+/// [`sheet_hits`] with the differential pair mark values `cache` looked up.
+pub fn sheet_hits_cached(s: &sch::Sheet, r: Rect, window: bool, cache: &view::SheetCache) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
+    let values = cache.diff_pair_values();
+    let boxed = |i: &sch::Item| view::sheet_item_box_cached(i, values);
     let touches = |i: &sch::Item| match i.kind.path() {
         Some(pts) => pts.windows(2).any(|w| seg_hits(w[0], w[1], r)),
-        None => view::sheet_item_box(i).intersects(&r),
+        None => boxed(i).intersects(&r),
     };
-    s.items.iter().filter(|i| view::sch_shown(&i.kind)).filter(|i| if window { within(view::sheet_item_box(i)) } else { touches(i) }).map(|i| i.id.0).collect()
+    s.items.iter().filter(|i| view::sch_shown(&i.kind)).filter(|i| if window { within(boxed(i)) } else { touches(i) }).map(|i| i.id.0).collect()
 }
 
 /// The box: blue and solid for a window, green and dashed for touching.
@@ -210,7 +217,7 @@ impl Shell {
     fn box_result(&self, b: &BoxSel, cur: Point) -> Vec<Sel> {
         let (r, window) = (Rect::new(b.start, cur), b.window(cur));
         let hits: Vec<Sel> = if let Some(sheet) = self.sheet_index() {
-            self.session.project.sheets.get(sheet).map(|s| { let mut ids = sheet_hits(s, r, window); super::sch_filter::retain(s, &mut ids, super::sch_filter::filter()); ids.into_iter().map(|id| Sel::Sheet { sheet, id }).collect() }).unwrap_or_default()
+            self.session.project.sheets.get(sheet).map(|s| { let mut ids = sheet_hits_cached(s, r, window, &self.sheet_cache); super::sch_filter::retain(s, &mut ids, super::sch_filter::filter()); ids.into_iter().map(|id| Sel::Sheet { sheet, id }).collect() }).unwrap_or_default()
         } else if let Some(board) = self.board_index() {
             let shown = |l: pcb::Layer| self.can_pick(l);
             let f = super::board_props::filter();
@@ -344,6 +351,21 @@ mod tests {
         // A thin box across the middle of the long track touches it with neither end inside.
         assert_eq!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), false, ALL, &all, false), vec![2]);
         assert!(board_hits(&b, Rect::new(mm(7.0, 4.0), mm(8.0, 6.0)), true, ALL, &all, false).is_empty());
+    }
+
+    #[test]
+    fn a_window_takes_a_pad_by_its_real_outline_not_a_square_round_it() {
+        let pad = |angle| {
+            let mut b = pcb::Board::default();
+            let p = pcb::Pad { name: "1".into(), at: mm(0.0, 0.0), angle, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(4_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
+            b.items.push(item(7, pcb::Kind::Pad(p)).into());
+            b
+        };
+        let all = |_: pcb::Layer| true;
+        let flat = Rect::new(mm(-2.1, -0.6), mm(2.1, 0.6));
+        assert_eq!(board_hits(&pad(0.0), flat, true, ALL, &all, false), vec![7], "a 4 x 1 pad fits its box");
+        let turned = Rect::new(mm(-1.82, -1.82), mm(1.82, 1.82));
+        assert_eq!(board_hits(&pad(45.0), turned, true, ALL, &all, false), vec![7], "turned 45 degrees, its corners fit");
     }
 
     #[test]
