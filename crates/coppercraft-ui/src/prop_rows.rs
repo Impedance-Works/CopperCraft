@@ -440,12 +440,18 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
 
 /// A [`field`] with a menu of `choices` at its right: type in it, or pick one. A choice picked is
 /// returned at once, and typed text once it changes on Enter or when the box is left; Esc drops what
-/// was typed. The menu opens from a click on the box.
+/// was typed. The menu opens from a click on the box, or at once when `open` is true.
 pub fn combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown, choices: &[&str]) -> Option<String> {
+    combo_open(ui, id, width, shown, choices, false)
+}
+
+/// [`combo`] that opens its menu on this frame when `open` is true.
+pub fn combo_open(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown, choices: &[&str], open: bool) -> Option<String> {
     let id = window_id(ui, Id::unique(("prop-combo", id)));
     let out = edit_box(ui, &id, width, shown, 26.0, |ui, r| {
         let mut pick = None;
-        egui::Popup::menu(r).show(|ui| {
+        let popup = if open { egui::Popup::menu(r).open_memory(Some(egui::SetOpenCommand::Bool(true))) } else { egui::Popup::menu(r) };
+        popup.show(|ui| {
             ui.set_min_width(width);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for choice in choices {
