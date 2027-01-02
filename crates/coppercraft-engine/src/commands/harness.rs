@@ -305,6 +305,7 @@ pub(crate) fn entry_note(project: &coppercraft_model::Project, c: &sch::HarnessC
 
 #[cfg(test)]
 mod tests {
+    use coppercraft_model::sch;
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
@@ -355,5 +356,18 @@ mod tests {
         // An entry can still change its own capitals.
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["SCK", "sck"]})).unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["sck", "SCK"]})).unwrap();
+        // Two entries trade names and stay where they are.
+        let names = |s: &crate::Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) => Some(c.entries.iter().map(|e| (e.name.clone(), e.offset)).collect::<Vec<_>>()),
+            _ => None,
+        }).unwrap();
+        let before = names(&s);
+        let (one, other) = (before[0].0.clone(), before[1].0.clone());
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "swap_entries", "value": [one, other]})).unwrap();
+        let after = names(&s);
+        assert_eq!((&after[0].0, &after[1].0), (&before[1].0, &before[0].0));
+        assert!(after.iter().zip(&before).all(|(a, b)| a.1 == b.1) && after[2..] == before[2..]);
+        assert!(s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "swap_entries", "value": ["SCK", "NOPE"]})).is_err());
+        assert_eq!(names(&s), after);
     }
 }

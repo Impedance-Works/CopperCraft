@@ -440,12 +440,17 @@ impl Shell {
         let prop = set.prop.as_str();
         if matches!(g.run, Run::Sheet) && let Some(index) = prop.strip_prefix("entry:") {
             let (Some(Sel::Sheet { sheet, id }), Ok(index), Some(from)) = (one, index.parse::<usize>(), value.as_str()) else { return };
-            let Some(old) = self.session.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
-                sch::Kind::HarnessConnector(c) => c.entries.get(index).map(|e| e.name.clone()),
+            let Some((old, holder)) = self.session.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+                // The other entry that has the chosen signal now: the two trade places.
+                sch::Kind::HarnessConnector(c) => c.entries.get(index).map(|e| {
+                    let holder = c.entries.iter().enumerate().find(|(i, o)| *i != index && coppercraft_connect::spelling::same(&o.name, from));
+                    (e.name.clone(), holder.map(|(_, o)| o.name.clone()))
+                }),
                 _ => None,
             }) else { return };
             if from == old { return; }
-            self.engine("sch.set_property", json!({"items": items, "props": {"rename_entry": [old, from]}}));
+            let props = holder.map_or_else(|| json!({"rename_entry": [&old, from]}), |h| json!({"swap_entries": [&old, h]}));
+            self.engine("sch.set_property", json!({"items": items, "props": props}));
             return;
         }
         let mut p = match (set.ed, value) {
