@@ -95,10 +95,66 @@ fn token_value(g: &Generic, kind: Kind, tokens: &[&str], lower: &[String], i: us
     }
 }
 
+fn number_word(w: &str) -> bool {
+    !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.') && w.chars().any(|c| c.is_ascii_digit())
+}
+
+fn unit_word(w: &str) -> bool {
+    let units = ['p', 'n', 'u', 'µ', 'm', 'r', 'R', 'k', 'K', 'M', 'f', 'F', 'h', 'H'];
+    w.chars().count() <= 2
+        && w.chars().next().is_some_and(|c| units.contains(&c))
+        && w.chars().all(|c| units.contains(&c) || c == 'Ω')
+}
+
+/// Split `query` into words, joining a number and the unit after it: `10 k` reads as `10k`.
+fn split_words(query: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut it = query.split_whitespace().peekable();
+    while let Some(w) = it.next() {
+        if number_word(w) && it.peek().is_some_and(|u| unit_word(u)) {
+            out.push(format!("{w}{}", it.next().unwrap()));
+        } else {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+fn rows_cols(query: &str) -> bool {
+    let mut parts = query.split('x');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(r), Some(c), None) => !r.is_empty() && !c.is_empty() && r.chars().all(|ch| ch.is_ascii_digit()) && c.chars().all(|ch| ch.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+fn package_hit(package: &str, query: &str) -> bool {
+    if package_matches(package, query) {
+        return true;
+    }
+    let q: String = query.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect();
+    if !rows_cols(&q) {
+        return false;
+    }
+    let p: String = package.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect();
+    p.ends_with(&q)
+}
+
+fn has_word(hay: &str, word: &str) -> bool {
+    if word.chars().count() != 1 {
+        return hay.contains(word);
+    }
+    hay.match_indices(word).any(|(i, _)| {
+        hay[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
+            && hay[i + word.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
 /// What `query` names for `g`; nothing when it does not fit or names no package and no value.
 pub fn named(g: &'static Generic, query: &str) -> Option<Found> {
-    let tokens: Vec<&str> = query.split_whitespace().collect();
-    let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    let words = split_words(query);
+    let tokens: Vec<&str> = words.iter().map(String::as_str).collect();
+    let lower: Vec<String> = words.iter().map(|t| t.to_lowercase()).collect();
     one(g, &tokens, &lower).filter(|f| f.package.is_some() || f.value.is_some())
 }
 
@@ -109,7 +165,7 @@ fn one(g: &'static Generic, tokens: &[&str], lower: &[String]) -> Option<Found> 
     let mut value: Option<String> = None;
     let mut real = false;
     for (i, w) in lower.iter().enumerate() {
-        let hits: Vec<&str> = packages.iter().copied().filter(|p| package_matches(p, w)).collect();
+        let hits: Vec<&str> = packages.iter().copied().filter(|p| package_hit(p, w)).collect();
         if !hits.is_empty() {
             real = true;
             if hits.len() == 1 && !package_candidates.contains(&hits[0]) {
@@ -124,7 +180,7 @@ fn one(g: &'static Generic, tokens: &[&str], lower: &[String]) -> Option<Found> 
             real = true;
             continue;
         }
-        if hay.contains(w.as_str()) {
+        if has_word(&hay, w) {
             real = true;
             continue;
         }
@@ -142,11 +198,12 @@ fn one(g: &'static Generic, tokens: &[&str], lower: &[String]) -> Option<Found> 
 /// The generic parts that fit `query`, with the package and value it names for each, name matches
 /// first and each group in table order. An empty query gives every generic part.
 pub fn find(query: &str) -> Vec<Found> {
-    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let words = split_words(query);
+    let tokens: Vec<&str> = words.iter().map(String::as_str).collect();
     if tokens.is_empty() {
         return all().iter().map(|g| Found { generic: g, package: None, value: None }).collect();
     }
-    let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    let lower: Vec<String> = words.iter().map(|t| t.to_lowercase()).collect();
     let (mut named, mut rest) = (vec![], vec![]);
     for g in all() {
         let Some(found) = one(g, &tokens, &lower) else { continue };

@@ -287,6 +287,20 @@ fn a_search_ignores_a_tolerance_or_rating_after_a_value() {
 }
 
 #[test]
+fn a_search_joins_a_unit_and_reads_a_header_by_its_rows_and_columns() {
+    let one = |q: &str, name: &str| query::find(q).into_iter().find(|f| f.generic.name == name).unwrap_or_else(|| panic!("no {name} in {q}"));
+    let res = one("10 k", "Resistor");
+    assert_eq!(res.value.as_deref(), Some("10k"));
+    assert_eq!(res.package, None);
+    assert_eq!(one("100 nF", "Capacitor").value.as_deref(), Some("100nF"));
+    let header = one("header 2x5", "Pin header");
+    assert!(header.package.is_none() || header.package.as_deref().unwrap().contains("2 x 5"));
+    let names: Vec<&str> = search("mosfet n").iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names.first(), Some(&"N-channel MOSFET"));
+    assert!(!names.contains(&"P-channel MOSFET"), "{names:?}");
+}
+
+#[test]
 fn every_generic_name_still_finds_it_first() {
     for g in all() {
         assert_eq!(search(&g.name).first().map(|f| f.name.as_str()), Some(g.name.as_str()), "{}", g.name);
