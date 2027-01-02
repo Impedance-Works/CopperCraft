@@ -656,6 +656,30 @@ fn seen_names_only_the_files_that_changed() {
 }
 
 #[test]
+fn seen_and_own_files_cover_the_logo_and_pictures() {
+    let mut p = Project::new("Pictures");
+    let sheet = p.new_id();
+    p.sheets.push(sch::Sheet { id: sheet, name: "Main".into(), ..Default::default() }.into());
+    let hash = p.add_image(b"picture".to_vec());
+    let image = sch::Image { a: pt(0, 0), b: pt(1000, 1000), hash: hash.clone(), keep_aspect: true, border: false };
+    let id = p.new_id();
+    p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Image(image) }.into());
+    p.logo = b"logo".to_vec().into();
+    let header = save(&p, &scratch("seen-pictures")).unwrap();
+    let (logo, picture) = (header.with_file_name(LOGO_FILE), header.with_file_name(image_path(&hash)));
+    let listed = own_files(&header);
+    assert!(listed.contains(&logo) && listed.contains(&picture), "{listed:?}");
+    let seen = Seen::now(&header);
+    std::fs::write(&logo, b"changed logo").unwrap();
+    std::fs::write(&picture, b"changed picture").unwrap();
+    let mut changed = seen.changed();
+    changed.sort();
+    let mut want = vec![logo, picture];
+    want.sort();
+    assert_eq!(changed, want);
+}
+
+#[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
     let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });

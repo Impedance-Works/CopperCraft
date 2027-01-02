@@ -1265,13 +1265,15 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     Ok(p)
 }
 
-/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj` and the sheets
-/// and boards it lists, or the lone document. Other projects' files in the same folder are not among them.
+/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj`, the sheets and
+/// boards it lists and its logo and pictures, or the lone document. Other projects' files in the
+/// same folder are not among them, and nor are content-addressed models.
 pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
     let prev = read_previous(&file);
-    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
+    let models: BTreeSet<&str> = prev.models.iter().map(|m| m.path.as_str()).collect();
+    let docs = prev.files.iter().filter(|rel| !models.contains(rel.as_str())).filter_map(|rel| Some(dir.join(relative(rel).ok()?)));
     std::iter::once(file).chain(docs).collect()
 }
 
