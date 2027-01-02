@@ -5,6 +5,7 @@ use coppercraft_model::pcb::{Component, Pad};
 use solidcraft_viewport::Rgb;
 
 use crate::bodies::{BUTTON, CERAMIC, GOLD, LED, Local, METAL, PLASTIC, RESISTOR, TIN, courtyard, lead, named_size, pad_box, rect_mm};
+use crate::cases;
 use crate::geo::mm;
 use crate::kinds::{self, Kind};
 
@@ -21,17 +22,17 @@ const GLASS: Rgb = Rgb(196, 110, 62);
 
 /// A frame on the part: `u` runs the way `sgn` says along X or Y, `v` across, from `c`.
 #[derive(Clone, Copy)]
-struct Way {
-    c: (f64, f64),
-    along_x: bool,
-    sgn: f64,
+pub(crate) struct Way {
+    pub c: (f64, f64),
+    pub along_x: bool,
+    pub sgn: f64,
 }
 
 impl Way {
-    fn at(self, u: f64, v: f64) -> (f64, f64) {
+    pub fn at(self, u: f64, v: f64) -> (f64, f64) {
         if self.along_x { (self.c.0 + self.sgn * u, self.c.1 + v) } else { (self.c.0 + v, self.c.1 + self.sgn * u) }
     }
-    fn uv(self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub fn uv(self, (x, y): (f64, f64)) -> (f64, f64) {
         let (x, y) = (x - self.c.0, y - self.c.1);
         if self.along_x { (self.sgn * x, y) } else { (self.sgn * y, x) }
     }
@@ -40,12 +41,21 @@ impl Way {
         let (a, b) = (self.uv((x0, y0)), self.uv((x1, y1)));
         (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1))
     }
-    fn block(self, l: &mut Local, col: Rgb, (u0, u1): (f64, f64), (v0, v1): (f64, f64), (z0, z1): (f64, f64)) {
+    pub fn block(self, l: &mut Local, col: Rgb, (u0, u1): (f64, f64), (v0, v1): (f64, f64), (z0, z1): (f64, f64)) {
         let (a, b) = (self.at(u0, v0), self.at(u1, v1));
         l.cuboid(col, a.0, a.1, z0, b.0, b.1, z1);
     }
+    /// A shape in `(u, z)`, drawn out along `v`.
+    pub fn side(self, l: &mut Local, col: Rgb, (v0, v1): (f64, f64), ring: &[(f64, f64)]) {
+        let (mid, across) = if self.along_x { (self.c.0, self.c.1) } else { (self.c.1, self.c.0) };
+        let mut ring: Vec<(f64, f64)> = ring.iter().map(|(u, z)| (mid + self.sgn * u, *z)).collect();
+        if self.sgn < 0.0 {
+            ring.reverse();
+        }
+        l.sweep(col, &ring, across + v0, across + v1, !self.along_x);
+    }
     /// A shape in `(v, z)`, drawn out along `u`.
-    fn sweep(self, l: &mut Local, col: Rgb, (u0, u1): (f64, f64), ring: &[(f64, f64)]) {
+    pub fn sweep(self, l: &mut Local, col: Rgb, (u0, u1): (f64, f64), ring: &[(f64, f64)]) {
         let mid = if self.along_x { self.c.1 } else { self.c.0 };
         let ring: Vec<(f64, f64)> = ring.iter().map(|(v, z)| (mid + v, *z)).collect();
         let (a, b) = (self.at(u0, 0.0), self.at(u1, 0.0));
@@ -59,7 +69,7 @@ impl Way {
     }
 }
 
-fn middle(p: &Pad) -> (f64, f64) {
+pub(crate) fn middle(p: &Pad) -> (f64, f64) {
     (mm(p.at.x), mm(p.at.y))
 }
 
@@ -86,6 +96,7 @@ pub(crate) fn draw(l: &mut Local, c: &Component, ps: &[&Pad], h: f64, through: f
         Kind::Plug { side } => plug(l, c, ps, h, side)?,
         Kind::Ffc => flat_cable(l, c, ps, h, name.contains("BACKFLIP"))?,
         Kind::Hdmi => hdmi(l, c, ps, h)?,
+        Kind::Chip => cases::draw(l, &name, ps, h)?,
         _ if kinds::lying_header(&name) => lying_header(l, c, ps, &name)?,
         _ => two_ends(l, c, ps, &name, h, kind)?,
     };
@@ -126,13 +137,14 @@ fn two_ends(l: &mut Local, c: &Component, ps: &[&Pad], name: &str, h: f64, kind:
             moulded(l, way, (len, wid, h), wide, TANTALUM, RESISTOR, band);
         }
         Kind::Diode if name.contains("MELF") => {
-            let r = (wide / 2.0).min(span / 4.0);
-            way.bar(l, GLASS, (-span / 2.0, span / 2.0), r, r * 0.94);
+            // MiniMELF from Vishay's drawing in 85557 rev. 2.2: 3.5 long, 1.5 across, ends of 0.47.
+            let (half, r, end) = if name.contains("MINIMELF") { (1.75, 0.75, 0.47) } else { (span / 2.0 + 0.1, (wide / 2.0).min(span / 4.0), span * 0.12 + 0.1) };
+            way.bar(l, GLASS, (-half, half), r, r * 0.94);
             for s in [-1.0, 1.0] {
-                way.bar(l, TIN, (s * span * 0.38, s * (span / 2.0 + 0.1)), r, r);
+                way.bar(l, TIN, (s * (half - end), s * half), r, r);
             }
             if let Some(s) = band {
-                way.bar(l, PLASTIC, (s * span * 0.22, s * span * 0.32), r, r * 0.97);
+                way.bar(l, PLASTIC, (s * half * 0.42, s * half * 0.62), r, r * 0.97);
             }
         }
         Kind::Diode => {
@@ -477,7 +489,7 @@ mod tests {
         ] {
             check(name, &with_footprint(name, d), want);
         }
-        check("MiniMELF", &called("D_MiniMELF_SOD-80", "D_SMA", "D1"), GLASS);
+        check("MiniMELF", &with_footprint("D_MiniMELF_SOD-80", "D1"), GLASS);
         check("DO-41", &called("D_DO-41_P10.16mm", "R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal", "D1"), BAND);
     }
 
@@ -531,6 +543,50 @@ mod tests {
         let (lo, hi) = extent(&c, BAND);
         assert!((lo[0] + hi[0]) * k > 0.0, "band {lo:?} {hi:?}, cathode at {k}");
         assert!(!colours(&called("D_SMA_TwoWay", "D_SMA", "D1")).contains(&BAND));
+    }
+
+    #[test]
+    fn a_standing_transistor_case_is_as_its_drawing_says() {
+        let near = |got: f64, want: f64, what: &str| assert!((got - want).abs() < 1e-3, "{what}: {got}, not {want}");
+        let c = with_footprint("TO-220-3_Vertical", "Q1");
+        let ((lo, hi), (tab, top)) = (extent(&c, PLASTIC), extent(&c, METAL));
+        near(hi[0] - lo[0], 10.10, "width");
+        near(hi[1] - lo[1], 4.45, "depth");
+        near(lo[2] - 1.6, 3.45, "the plastic stands on the wide part of the leads");
+        near(top[2] - lo[2], 15.12, "height");
+        assert!(tab[1] > (lo[1] + hi[1]) / 2.0, "the tab is at the back: {tab:?}");
+        near(crate::bodies::default_height(&c), 18.57, "the height the part reports");
+
+        let c = with_footprint("TO-92-3_Formed_P2.60mm", "Q1");
+        let (lo, hi) = extent(&c, PLASTIC);
+        near(lo[2] - 1.6, 2.75, "formed leads hold it up");
+        near(hi[2] - lo[2], 4.825, "height");
+        near(hi[1] - lo[1], 3.685, "depth");
+        near(hi[1], 2.35, "the round side is at the back");
+
+        let (lo, hi) = extent(&with_footprint("D_MiniMELF_SOD-80", "D1"), TIN);
+        near(hi[0] - lo[0], 3.5, "MiniMELF length");
+        near(hi[2] - lo[2], 1.5, "MiniMELF diameter");
+    }
+
+    #[test]
+    fn a_turned_case_keeps_its_tab_behind_pin_two() {
+        let mut c = with_footprint("TO-220-3_Vertical", "Q1");
+        for i in &mut c.footprint.items {
+            if let pcb::Kind::Pad(p) = &mut i.kind {
+                (p.at.x, p.at.y) = (-p.at.y, p.at.x);
+            }
+        }
+        let ((lo, hi), (tab, _)) = (extent(&c, PLASTIC), extent(&c, METAL));
+        assert!((hi[1] - lo[1] - 10.10).abs() < 1e-3 && tab[0] < lo[0] + 0.01, "{lo:?} {hi:?} {tab:?}");
+    }
+
+    #[test]
+    fn a_case_that_may_lie_or_has_no_drawing_is_a_plain_block() {
+        for name in ["TO-220-3_Horizontal_TabDown", "TO-220", "TO-220F-3_Vertical", "TO-247-3_Vertical"] {
+            let got = colours(&called(name, "TO-220-3_Vertical", "Q1"));
+            assert!(got.contains(&NEUTRAL) && !got.contains(&PLASTIC), "{name}: {got:?}");
+        }
     }
 
     #[test]

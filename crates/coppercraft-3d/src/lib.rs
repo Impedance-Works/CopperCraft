@@ -6,6 +6,7 @@ pub mod bodies;
 pub mod board;
 pub mod clearance;
 pub mod geo;
+mod cases;
 mod kinds;
 pub mod paint;
 mod shapes;

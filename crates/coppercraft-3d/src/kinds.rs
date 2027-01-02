@@ -4,6 +4,9 @@
 
 use coppercraft_model::pcb::{Component, Pad};
 
+use crate::bodies::pads;
+use crate::cases;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Resistor,
@@ -51,7 +54,7 @@ fn prefix(c: &Component) -> String {
     c.designator.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase()
 }
 
-fn words(name: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn words(name: &str) -> impl Iterator<Item = &str> {
     name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty())
 }
 
@@ -71,8 +74,6 @@ fn by_name(name: &str) -> Option<Kind> {
     let word = |list: &[&str]| words(name).any(|w| list.contains(&w));
     let first = words(name).next().unwrap_or_default();
     let starts = |list: &[&str]| list.iter().any(|s| first.starts_with(s));
-    // `TO-220` and `TO220`, not `TOUCH`.
-    let cased = |s: &str| first.strip_prefix(s).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()));
     Some(if has(&["FFC", "FPC"]) {
         Kind::Ffc
     } else if name.contains("HDMI_A_") && !name.contains("VERTICAL") {
@@ -97,11 +98,16 @@ fn by_name(name: &str) -> Option<Kind> {
         Kind::Inductor
     } else if matches!(first, "F" | "FUSE") || starts(&["FUSC", "FUSM"]) {
         Kind::Fuse
-    } else if has(&["SOT", "SOIC", "SOP", "QFP", "QFN", "DFN", "SON", "LGA", "BGA", "SC-70", "SC70", "DIP-", "PDIP", "PLCC"]) || first.starts_with("DIP") || cased("TO") || cased("SO") {
+    } else if has(&["SOT", "SOIC", "SOP", "QFP", "QFN", "DFN", "SON", "LGA", "BGA", "SC-70", "SC70", "DIP-", "PDIP", "PLCC"]) || first.starts_with("DIP") || cased(name, "TO") || cased(name, "SO") {
         Kind::Chip
     } else {
         return None;
     })
+}
+
+/// Whether the name starts with a case code: `TO-220` and `TO220`, not `TOUCH`.
+pub(crate) fn cased(name: &str, code: &str) -> bool {
+    words(name).next().and_then(|w| w.strip_prefix(code)).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn by_designator(prefix: &str) -> Kind {
@@ -182,6 +188,7 @@ fn positive(s: &str) -> Option<f64> {
 pub(crate) fn height(c: &Component) -> Option<f64> {
     let name = c.footprint.name.to_ascii_uppercase();
     match kind(c) {
+        Kind::Chip => cases::height(c, &pads(c)),
         Kind::Tantalum => tantalum_size(&name).map(|s| s.2),
         Kind::Can => can_size(&name)?.1,
         Kind::Diode | Kind::Resistor => diode_size(&name).map(|s| s.2).or_else(|| axial_size(&name).map(|s| s.1)),

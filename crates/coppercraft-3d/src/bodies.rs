@@ -259,6 +259,12 @@ impl Local {
         let ring = geo::circle((c.0 * 1e6, c.1 * 1e6), r * 1e6);
         self.piece(col).prism(&vec![vec![ring]], z0, z1);
     }
+    /// An upright block with this outline (mm), counter-clockwise.
+    pub(crate) fn upright(&mut self, col: Rgb, ring: &[(f64, f64)], z0: f64, z1: f64) {
+        let mut cs = vec![];
+        geo::polygon(&ring.iter().map(|p| pt((p.0 * 1e6).round() as i64, (p.1 * 1e6).round() as i64)).collect::<Vec<_>>(), &[], &mut cs);
+        self.piece(col).prism(&geo::union(&cs), z0, z1);
+    }
     /// A convex profile in (across, z), counter-clockwise, swept along X (`along_x`) or Y from
     /// `a0` to `a1`, closed at both ends.
     pub(crate) fn sweep(&mut self, col: Rgb, profile: &[(f64, f64)], a0: f64, a1: f64, along_x: bool) {
@@ -456,7 +462,8 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
             l.cuboid(PLASTIC, x0 + wall, y0 + wall, 0.0, x1 - wall, y1 - wall, zb);
         }
     } else {
-        l.cuboid(if chip { PLASTIC } else { NEUTRAL }, x0, y0, 0.0, x1, y1, h);
+        // A transistor case that is not drawn above stands or lies in a way its name does not say.
+        l.cuboid(if chip && !kinds::cased(&name, "TO") { PLASTIC } else { NEUTRAL }, x0, y0, 0.0, x1, y1, h);
     }
     for p in &th {
         lead(&mut l, p, through);
