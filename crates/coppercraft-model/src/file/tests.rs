@@ -1342,6 +1342,23 @@ fn a_kept_document_without_its_file_stays_listed_with_a_warning() {
 }
 
 #[test]
+fn a_kept_document_under_images_is_not_taken_for_a_picture() {
+    let dir = scratch("kept-image-doc");
+    let (p, header, _) = saved_project(&dir);
+    let photo = sch::Sheet::new(Id(5000), "Photo", "Photo.ccsch".into());
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    std::fs::write(dir.join("images/Photo.ccsch"), write_sheet(&photo).unwrap()).unwrap();
+    let text = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":5000,\"path\":\"images/Photo.ccsch\"}}}}\n")).unwrap();
+    save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    let saved = std::fs::read_to_string(&header).unwrap();
+    assert!(!saved.contains(r#""image":{"path":"images/Photo.ccsch"}"#), "{saved}");
+    let back = open(&header).unwrap();
+    assert_eq!(back.images, p.images);
+    assert!(back.sheets.iter().any(|s| s.name == "Photo"), "{:?}", back.sheets.iter().map(|s| &s.name).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
     let dir = scratch("recovered-missing-sheet");
     let (mut p, header, files) = saved_project(&dir);
