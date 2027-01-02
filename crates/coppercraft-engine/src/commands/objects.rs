@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Keepouts: `keeps_out`, the kinds of object they keep out, from via, track, copper (fills, regions and pours), smd_pad and through_pad: a list such as [\"via\"] sets them, and an object such as {\"track\": false} changes some; a new keepout keeps out all five. A keepout in a part's footprint is the part's own. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -25,6 +25,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             mask: Option<String>, #[serde(default, deserialize_with = "some")] mask_expansion: Option<Option<Len>>,
             #[serde(default, deserialize_with = "some")] protection: Option<Option<String>>,
             #[serde(default, deserialize_with = "some")] net: Option<Option<String>>,
+            keeps_out: Option<Value>,
         }
         let a: A = params("pcb.items.set", v)?;
         let mask = a.mask.as_deref().map(mask_open).transpose()?;
@@ -32,6 +33,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             None => Ok(None),
             Some(w) => pcb::ViaProtection::parse(w).map(Some).ok_or_else(|| Error::Refused(format!("protection must be an IPC-4761 type: Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb or VII (or null for none), not \"{w}\""))),
         }).transpose()?;
+        let keeps_out = a.keeps_out.as_ref().map(super::keeps_out::parse).transpose()?;
         let items = targets(s, a.t)?;
         // Each field given, and whether it found an item it applies to.
         let mut given: Vec<(&str, &str, bool)> = [
@@ -41,6 +43,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             (a.at.is_some(), "at", "vias and pads"), (a.from.is_some(), "from", "vias"), (a.to.is_some(), "to", "vias"), (a.angle.is_some(), "angle", "pads"),
             (a.name.is_some(), "name", "pads"), (a.shape.is_some(), "shape", "pads"), (a.plated.is_some(), "plated", "pads with a hole"), (a.net.is_some(), "net", "any copper"),
             (a.mask.is_some(), "mask", "vias and pads"), (a.mask_expansion.is_some(), "mask_expansion", "vias and pads"), (a.protection.is_some(), "protection", "vias"),
+            (keeps_out.is_some(), "keeps_out", "keepouts"),
         ].into_iter().filter(|g| g.0).map(|(_, k, w)| (k, w, false)).collect();
         if given.is_empty() {
             return Err(Error::Refused("give at least one property to change, such as width, layer, net, at, start or size".into()));
@@ -77,6 +80,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
                 return Err(Error::Refused(format!("item {id} {what}")));
             };
+            // A pour's record has nowhere to say it.
+            let keepout = item.is_keepout() && !matches!(item.kind, pcb::Kind::Pour(_));
             match &mut item.kind {
                 pcb::Kind::Track { layer: il, width: w, a: p, b: q } => {
                     if let Some(x) = &a.width { (*w, _) = (x.0, hit("width")); }
@@ -205,6 +210,11 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             if let Some(n) = net {
                 item.net = n;
                 hit("net");
+            }
+            // After the layer: a line moved off the keepout layer is no keepout any more.
+            if let Some(change) = &keeps_out && keepout {
+                super::keeps_out::apply(b, Id(id), change)?;
+                hit("keeps_out");
             }
             changed += 1;
         }

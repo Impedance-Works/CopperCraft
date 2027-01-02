@@ -313,6 +313,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("mask_expansion", Kind::Any, false, "Mask expansion as a length, or null for the board rules; default unchanged."),
             p("protection", Kind::Any, false, "IPC-4761 via type such as VII, or null for none; default unchanged."),
             p("net", Kind::Any, false, "Net name, or null for no net, on copper kinds only; default unchanged."),
+            p("keeps_out", Kind::Any, false, "Kinds of object a keepout keeps out: a list from via, track, copper, smd_pad and through_pad, or an object such as {\"track\": false} to change some; default unchanged."),
         ] }),
         "pcb.flip" => Some(const { &[
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),

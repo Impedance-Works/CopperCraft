@@ -13,7 +13,7 @@ pub enum Role {
     Hole(bool),
     /// Removes pour without clearance (a polygon cutout).
     Cutout,
-    /// A keep-out: removes pour with clearance whatever its net.
+    /// A keep-out: removes pour with clearance, unless the pour is on the keep-out's net.
     KeepOut,
 }
 

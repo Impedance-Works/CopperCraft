@@ -442,7 +442,10 @@ impl Shell {
             (Ed::Font(_), font) => font,
             (_, value) => match board::half(&v.points, prop, &value).filter(|_| matches!(g.run, Run::Items)) {
                 Some((key, both)) => json!({key: both}),
-                None => json!({prop: value}),
+                None => match prop.strip_prefix("keeps_out.") {
+                    Some(kind) => json!({"keeps_out": {kind: value}}),
+                    None => json!({prop: value}),
+                },
             },
         };
         let copper = group.is_none() || matches!(g.run, Run::Items);

@@ -42,6 +42,7 @@ mod connect;
 mod copper;
 mod ends;
 mod fonts;
+mod keeps_out;
 mod net;
 mod nets;
 mod new;
@@ -682,6 +683,8 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);
     }
+    // Also before any record moves or goes.
+    keeps_out::sync(board, &reference, doc, file, report);
     let tuning_kept = tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 

@@ -31,7 +31,7 @@ A change made here that Altium's files cannot hold (a locked part, a symbol's co
 Files of one name in different folders are told apart by their path in the project. When it is not clear which is which, for example after a file was moved and copied, the command names them and changes nothing.
 The window marks such a file Changed in the Projects panel and asks. To tell the two sides apart, CopperCraft keeps a copy of the Altium files
 of the last 10 imports in its own data folder; without that copy `here` is null and the changes here cannot be kept.
-A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout.
+A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout. One that keeps out only some kinds of object (vias, tracks, fills and pours, SMD pads, through-hole pads) keeps that choice: the rule check, the router and pours go by it, and `pcb.items.set {"keeps_out": [..]}` changes it.
 One that keeps out only some kinds of object in Altium, such as pads, does so in `pcb.drc`, pours and the router too, and `warnings` counts these. A project imported by an older
 CopperCraft still has them as copper: import it again.
 It reads Altium's part types, and names parts whose type number it does not know, which come in as Standard: set each one with `sch.set_property` (`type`).

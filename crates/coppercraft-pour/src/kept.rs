@@ -30,7 +30,7 @@ pub fn kept_off(board: &Board, layer: Layer) -> Vec<Polygon> {
         let area = geo::op(&geo::union(&outline), &earlier, OverlayRule::Difference);
         before.extend(outline);
         let mut grown = vec![];
-        keep.iter().for_each(|c| c.geo.grown(gaps.to(c) as f64, tol, &mut grown));
+        keep.iter().filter(|c| net.is_none() || c.net != net).for_each(|c| c.geo.grown(gaps.to(c) as f64, tol, &mut grown));
         let mut gone = geo::op(&geo::union(&grown), &area, OverlayRule::Intersect);
         // An island in a keep-out has no copper here when the pour drops those.
         let fill = geo::union(&p.fill.iter().flat_map(|f| geo::polygon(&[std::slice::from_ref(&f.outline), &f.holes].concat())).collect::<Vec<_>>());

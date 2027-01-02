@@ -125,6 +125,9 @@ Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on t
 `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
 `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` (a `net` lets that net's own copper in; leave `net` out to keep all copper off) marks an area copper must
 stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
+A keepout keeps out every kind of object. To keep out only some, such as vias or pads, set them by its id:
+`pcb.items.set {"items": [{"in": "board", "board": 0, "id": 50}], "keeps_out": ["via"]}`, from `via`, `track`,
+`copper` (fills, regions and pours), `smd_pad` and `through_pad`; `{"keeps_out": {"track": false}}` changes one.
 A track, arc, fill or copper region drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too:
 `keep_out` then gives the distance, for pours as well. Pours and the router keep that distance, and keep out only what a
 shape that forbids some kinds of object forbids. (`pcb.place.drawing_line` and

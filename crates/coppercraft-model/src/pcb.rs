@@ -1210,6 +1210,15 @@ impl KeepOutKinds {
         all.iter().find(|k| k.id == item && k.owner == owner).map(|k| &*k.kinds)
     }
 
+    /// Record what that keepout keeps out. One that keeps out every kind has no entry.
+    pub fn set(all: &mut Vec<Self>, component: Option<Id>, item: Id, kinds: Vec<KeptOut>) {
+        let owner = KeepOutOwner::of(component);
+        all.retain(|k| k.id != item || k.owner != owner);
+        if !KeptOut::ALL.iter().all(|k| kinds.contains(k)) {
+            all.push(Self { id: item, kinds, owner });
+        }
+    }
+
     /// Part `component`'s footprint items had the ids `was` and are now `now`, in the same order:
     /// its entries go along.
     pub fn follow(all: &mut [Self], component: Id, was: &[Id], now: &[Item]) {
@@ -1288,6 +1297,10 @@ pub enum KeptOut {
     SmdPad,
     /// A pad with a hole.
     ThroughPad,
+}
+
+impl KeptOut {
+    pub const ALL: [Self; 5] = [Self::Via, Self::Track, Self::Copper, Self::SmdPad, Self::ThroughPad];
 }
 
 /// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.

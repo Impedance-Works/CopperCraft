@@ -259,6 +259,18 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
     }
 }
 
+/// The ticks of a keepout for what it keeps out.
+fn keepout_rows(kept: Option<&[pcb::KeptOut]>, f: &mut Rows) {
+    use pcb::KeptOut as K;
+    const ROWS: [(K, &str, &str); 5] = [
+        (K::Via, "Vias", "keeps_out.via"), (K::Track, "Tracks", "keeps_out.track"), (K::Copper, "Fills and pours", "keeps_out.copper"),
+        (K::SmdPad, "SMD pads", "keeps_out.smd_pad"), (K::ThroughPad, "Through-hole pads", "keeps_out.through_pad"),
+    ];
+    for (kind, label, prop) in ROWS {
+        f.add("Keeps out", label, prop, Ed::Check, V::On(pcb::keeps_out(kept, kind)));
+    }
+}
+
 fn component_rows(c: &pcb::Component, one: bool, f: &mut Rows) {
     const G: &str = "General";
     if one {
@@ -385,6 +397,9 @@ impl Shell {
                     let Some((c, k)) = places.part(id).and_then(|c| Some((c, view::part_item_of(b, c, item)?))) else { continue };
                     let net = if let Kind::Pad(p) = &k { p.net } else { None };
                     kind_rows(&k, net, one, false, last, &mut buf);
+                    if c.footprint.items.iter().any(|i| i.id.0 == item && i.is_keepout()) {
+                        keepout_rows(b.kept_out(Some(c.id), Id(item)), &mut buf);
+                    }
                     if matches!(k, Kind::Text(_)) {
                         // Its words are the part's own.
                         if let Some(r) = buf.0.iter_mut().find(|r| r.prop == "text") {
@@ -402,6 +417,9 @@ impl Shell {
                 Sel::Board { id, .. } => {
                     if let Some(i) = places.item(id) {
                         kind_rows(&i.kind, net_of(i), one, true, last, &mut buf);
+                        if i.is_keepout() && !matches!(i.kind, Kind::Pour(_)) {
+                            keepout_rows(b.kept_out(None, i.id), &mut buf);
+                        }
                         what(&i.kind)
                     } else if let Some(c) = places.part(id) {
                         component_rows(c, one, &mut buf);

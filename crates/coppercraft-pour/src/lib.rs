@@ -999,7 +999,8 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
             Role::Cutout => cuts.push((c, 0.0)),
-            Role::Hole(true) if same(c) => {}
+            // A keepout on a net lets that net's own copper in.
+            Role::Hole(true) | Role::KeepOut if same(c) => {}
             Role::KeepOut | Role::Hole(_) => cuts.push((c, clear(c))),
             _ if !same(c) || connect == Connect::None => cuts.push((c, clear(c))),
             _ => {
