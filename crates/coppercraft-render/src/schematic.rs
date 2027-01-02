@@ -421,7 +421,7 @@ mod extent_tests {
     fn pin(hidden: bool, at: Point, length: i64, angle: f64) -> sch::Pin {
         sch::Pin {
             number: "1".into(), name: String::new(), at, length, angle, electrical: sch::PinType::Passive, hidden,
-            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
         }
     }
 
