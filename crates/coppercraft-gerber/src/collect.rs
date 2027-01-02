@@ -261,19 +261,21 @@ fn unfilled_text(board: &Board) -> std::collections::BTreeSet<String> {
 }
 
 /// What an older import read wrongly, for `board` and each board on the flattened panel it is:
-/// keepouts as copper, bare vias and copper as covered by mask, and inner copper.
+/// keepouts as copper, bare vias and copper as covered by mask, inner copper, and text and part
+/// graphics on an internal plane.
 pub fn import_warnings(board: &Board) -> Vec<String> {
-    let said = |who: &str, rev: u32| {
+    let said = |who: &str, rev: u32, old_plane_art: bool| {
         let read = [
             ((1..KEEPOUT_REV).contains(&rev), "read keepouts on copper layers as copper, so the fab files may have copper where the design keeps it out"),
             ((1..MASK_REV).contains(&rev), "did not read where Altium leaves vias and copper bare of solder mask, so the solder mask files cover them"),
             // Older boards are told to import again by the two above.
             ((MASK_REV..PADS_REV).contains(&rev), "could read the copper of pads, internal planes and polygons wrongly, mostly on inner layers"),
+            ((1..PLANE_VOID_REV).contains(&rev) && old_plane_art, "read the text and the graphics of parts drawn on an internal plane as copper, so the fab files may have copper where Altium cuts the plane away"),
         ];
         read.into_iter().filter(|r| r.0).map(|(_, what)| format!("{who} was imported from Altium by an older CopperCraft, which {what}: import it again before making fab files")).collect::<Vec<_>>()
     };
-    let on_panel = board.copied.boards.iter().flat_map(|(name, rev)| said(&format!("board `{name}`"), *rev));
-    said("this board", board.imported).into_iter().chain(on_panel).collect()
+    let on_panel = board.copied.boards.iter().flat_map(|(name, rev)| said(&format!("board `{name}`"), *rev, board.copied.old_plane_art.contains(name)));
+    said("this board", board.imported, board.plane_art_as_copper()).into_iter().chain(on_panel).collect()
 }
 
 /// What to know before sending `board`'s files to a fab: its blind and buried vias, copper drawn on

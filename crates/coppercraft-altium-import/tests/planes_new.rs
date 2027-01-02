@@ -657,6 +657,8 @@ fn drawn(doc: &mut PcbDoc, layer: AL, only: &str) {
         t.set_layer(layer);
         t.set_x(2000 * MIL);
         t.set_y(1500 * MIL);
+        t.set_height(100 * MIL);
+        t.set_stroke_width(10 * MIL);
         doc.texts_mut().push(t);
     }
 }
@@ -726,12 +728,13 @@ fn a_layer_made_a_plane_here_stays_a_signal_layer_in_the_original() {
 }
 
 /// What cut a plane in Altium still does in a new file, also after the plane was a signal layer here
-/// for a while. Texts and the objects of parts are drawn here as copper, which is said.
+/// for a while. Texts become polygon cutouts, as Altium has them.
 #[test]
 fn voids_of_an_altium_plane_stay_voids() {
     for what in DRAWN {
         let mut doc = original();
         let was = count_on(&doc, what, 41);
+        let regions = count_on(&doc, "region", 41);
         drawn(&mut doc, AL::Plane(3), what);
         let mut p = read(folder(&format!("void-{what}")).path(), &doc);
         for turned in [false, true] {
@@ -745,12 +748,27 @@ fn voids_of_an_altium_plane_stay_voids() {
             if matches!(what, "track" | "arc") {
                 let at = if what == "arc" { pt(nm(2300), nm(1500)) } else { pt(nm(2250), nm(1500)) };
                 assert!(!copper_at(&back.boards[0], 0, at) && copper_at(&back.boards[0], 0, pt(nm(2250), nm(1300))), "{what}");
+            } else if what == "text" {
+                assert_eq!(count_on(&doc, "text", 41), was, "{what}");
+                assert!(count_on(&doc, "region", 41) > regions, "{what}");
             } else {
                 assert_eq!(count_on(&doc, what, 41), was + 1, "{what}");
             }
-            assert_eq!(said.iter().any(|w| w.contains("cut its copper in Altium")), matches!(what, "text" | "part"), "{what}: {said:?}");
+            assert!(!said.iter().any(|w| w.contains("cut its copper in Altium")), "{what}: {said:?}");
         }
     }
+}
+
+/// Text with no stroke width covers nothing, so it cuts nothing: it stays a text and the board is
+/// still written.
+#[test]
+fn text_that_covers_nothing_on_a_plane_stays_a_text() {
+    let mut doc = original();
+    drawn(&mut doc, AL::Plane(3), "text");
+    doc.texts_mut().last_mut().unwrap().set_stroke_width(0);
+    let p = read(folder("thin-text").path(), &doc);
+    assert_eq!(p.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Text(_))).count(), 1);
+    there_and_back("thin-text-back", &p);
 }
 
 /// A line moved from a signal layer onto an Altium plane is copper there, whatever file it is from.

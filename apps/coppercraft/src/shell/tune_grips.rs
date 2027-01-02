@@ -144,6 +144,7 @@ pub(super) struct State {
     pub styles: std::collections::HashMap<(usize, u64), super::tune_select::Styles>,
     /// The last change to a picked pattern, where it was refused.
     pub refused: Option<super::tune_select::Refused>,
+    pub matched: Option<super::tune_target::Matched>,
 }
 
 fn left(a: Point, b: Point) -> (f64, f64) {
