@@ -16,6 +16,7 @@ pub struct Refused {
     pub id: u64,
     pub stays: TuningSettings,
     pub why: String,
+    pub revision: (u64, u64),
 }
 
 /// The settings on show for the selected pattern, and what they were when it was selected.
@@ -221,6 +222,25 @@ mod tests {
         let seen = properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(settings(&s).style, TuningStyle::Sawtooth);
         assert!(seen.iter().any(|t| t.0.starts_with("No room for a trombone that reaches ") && t.0.ends_with(" mm short. Nothing was changed.")), "the panel says why nothing changed: {seen:?}");
+    }
+
+    #[test]
+    fn a_refused_change_is_not_shown_after_the_board_changes() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
+        for y in ["1.5mm", "-1.5mm"] {
+            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
+        }
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        click_properties(&ctx, &mut s, "Trombone");
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert!(seen.iter().any(|t| t.0.contains("No room for a trombone")), "the panel says why nothing changed: {seen:?}");
+        s.session.undo();
+        s.session.undo();
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert!(!seen.iter().any(|t| t.0.contains("No room for a trombone")), "the old refusal is gone: {seen:?}");
     }
 
     #[test]
