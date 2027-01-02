@@ -3,7 +3,7 @@
 
 use super::check::loc;
 use crate::sch_snap::{on_grid, pin_ends, snap};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Session, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Project, sch};
 use serde::Deserialize;
