@@ -127,6 +127,30 @@ fn channels_keep_boolean_pair_parameters_and_suffix_pair_names() {
 }
 
 #[test]
+fn repeated_sheets_do_not_drop_the_same_warning_from_another_sheet() {
+    for scope in [None, Some("KiCad")] {
+        let mut p = repeated(&[("A", &[]), ("B", &[])]);
+        if let Some(scope) = scope {
+            p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+        }
+        for name in ["One", "Two"] {
+            let mut s = named(name);
+            push(&mut s, Kind::ParameterSet(coppercraft_model::sch::ParameterSet {
+                at: pt(0, 0),
+                angle: 0.0,
+                name: String::new(),
+                params: vec![coppercraft_model::Param { name: "ClassName".into(), value: "X".into() }],
+                ..Default::default()
+            }));
+            p.sheets.push(s.into());
+        }
+        let n = netlist(&p);
+        let w: Vec<_> = n.warnings.iter().filter(|w| w.contains("touches no net")).collect();
+        assert_eq!(w.len(), 2, "{scope:?}: {:?}", n.warnings);
+    }
+}
+
+#[test]
 fn repeat_names_channels_by_its_range_and_fans_a_bus_out() {
     let mut p = repeated(&[("Repeat(Ch, 2, 4)", &["Repeat(SIG)"])]);
     assert_eq!(parts(&p), ["R2.2", "R2.3", "R2.4"]);
