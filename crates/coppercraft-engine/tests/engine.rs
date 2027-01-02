@@ -108,7 +108,7 @@ mod route_replay;
 mod rp2040_min;
 mod rules;
 mod same_name_footprints;
-mod sot23_pads;
+mod typed_pads;
 mod save_as;
 mod sch_edit_bad_input;
 mod sch_place_bad_input;

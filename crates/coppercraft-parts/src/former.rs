@@ -1,5 +1,6 @@
-//! Footprint names that built-in parts had before they got their manufacturer's own pads. A sheet
-//! or a board made then still says the former name, and the part is still the one it means.
+//! Built-in parts as older versions had them. Some had another footprint name before they got their
+//! manufacturer's own pads: a sheet or a board made then still says it, and the part is still the
+//! one it means. Some named another document their pads were compared with.
 
 use crate::Part;
 
@@ -13,4 +14,14 @@ impl Part {
         self.footprint.name.eq_ignore_ascii_case(name)
             || FORMER.iter().any(|(id, old)| *id == self.id && old.eq_ignore_ascii_case(name)) && crate::starter().iter().any(|p| p.id == self.id && p.footprint.name == self.footprint.name)
     }
+    /// Is `other` this part but for the note of what its pads were compared with? That note is the
+    /// program's own and says nothing new about the part.
+    pub fn same_but_note(&self, other: &Part) -> bool {
+        self.id == other.id && self.footprint == other.footprint && *self == Part { checked_against: self.checked_against.clone(), footprint_source: self.footprint_source.clone(), ..other.clone() }
+    }
+}
+
+/// Is `p` a part the program holds, as this version or an older one with the same drawings wrote it?
+pub fn is_builtin(p: &Part) -> bool {
+    crate::starter().iter().any(|q| q.same_but_note(p))
 }
