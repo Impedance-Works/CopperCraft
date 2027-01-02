@@ -210,6 +210,67 @@ fn a_board_too_far_out_or_too_big_is_left_to_egui() {
     assert_eq!(Kept::build(&BoardCache::build(1, &b), &b).err(), Some(Plain::Far));
 }
 
+/// A board of one thing on the top copper.
+fn only(kind: pcb::Kind) -> pcb::Board {
+    pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind }.into()], ..Default::default() }
+}
+
+/// Why `cache` is left to egui once it is put together.
+fn left(cache: &mut BoardCache, b: &pcb::Board) -> Option<Plain> {
+    if cache.kept.is_none() {
+        cache.kept = Some(Kept::build(cache, b).map(Box::new));
+    }
+    cache.kept.as_ref().unwrap().as_ref().err().copied()
+}
+
+#[test]
+fn an_edit_too_far_out_goes_to_egui_and_comes_back() {
+    let track = |x| only(pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 });
+    // All of these arcs pass near the origin: only the middle of the circle moves out.
+    let arc = |r| only(pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc: coppercraft_model::geom::Arc { centre: pt(r, 0), radius: r, start: 180.0, sweep: 0.001 }, width: 200_000 });
+    let s = example();
+    let part = |x: Coord| {
+        let mut b = pcb::Board::clone(&s.project.boards[0]);
+        let c = b.components.iter_mut().next().unwrap();
+        let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(1), outline: vec![pt(x, 0), pt(x + 1_000_000, 0), pt(x, 1_000_000)], standoff: 0, height: 0, params: vec![], placement: None, file: String::new(), origin: None };
+        c.footprint.bodies = vec![body];
+        b
+    };
+    for (what, near, far) in [("track", track(0), track(FURTHEST + 1_000)), ("arc", arc(1_000_000), arc(3 * FURTHEST)), ("body", part(0), part(2 * FURTHEST))] {
+        assert_eq!(left(&mut BoardCache::build(1, &far), &far), Some(Plain::Far), "{what}: built far out");
+        let mut cache = BoardCache::build(1, &near);
+        assert_eq!(left(&mut cache, &near), None, "{what}");
+        assert!(cache.update(2, &far));
+        assert_eq!(left(&mut cache, &far), Some(Plain::Far), "{what}: moved far out");
+        assert!(cache.update(3, &near));
+        assert_eq!(left(&mut cache, &near), None, "{what}: moved back");
+        same_as_new(&mut cache, &mut BoardCache::build(1, &near), &near, what);
+    }
+}
+
+/// The board was kept while every pad was the same on both sides.
+#[test]
+fn a_pad_given_another_shape_below_shows_it_from_below() {
+    let mut b = slotted(&pcb::Board::default());
+    let (ctx, looks) = (egui::Context::default(), [LayerLook::new(pcb::Layer::MultiLayer, Color32::WHITE, true)]);
+    install(&ctx, FORMAT);
+    let xf = Xf { screen: Pos2::ZERO, centre: Pos2::ZERO, zoom: 1.0 };
+    let show = |cache: &mut BoardCache, b: &pcb::Board, active| ctx.run_ui(Default::default(), |ui| crate::board_cached(ui.painter(), &xf, cache, b, &looks, active, None)).textures_delta.clear();
+    let mut cache = BoardCache::build(1, &b);
+    show(&mut cache, &b, pcb::Layer::Copper(0));
+    let pcb::Kind::Pad(pad) = &mut b.items[0].kind else { panic!() };
+    pad.bottom = Some((pcb::PadShape::Rect, pt(1_400_000, 1_400_000)));
+    assert!(cache.update(2, &b) && cache.kept.is_some());
+    let mut new = BoardCache::build(1, &b);
+    for (step, active) in [("below", pcb::Layer::Copper(1)), ("above", pcb::Layer::Copper(0))] {
+        show(&mut cache, &b, active);
+        show(&mut new, &b, active);
+        assert_eq!(cache.side == PadSide::Bottom, step == "below");
+        new.kept = None;
+        same_as_new(&mut cache, &mut new, &b, step);
+    }
+}
+
 /// A note two metres long does not send the board to egui, and what is far out is where it belongs.
 #[test]
 fn a_track_four_metres_long_is_drawn_to_its_ends() {
@@ -361,12 +422,82 @@ fn the_graphics_card_draws_what_egui_draws() {
     same_picture(card);
 }
 
-/// By hand, as it takes minutes: what the two tests of pictures do on the usual one.
+/// By hand, as it takes minutes: what the three tests of pictures do on the usual one.
 #[test]
 #[ignore = "takes minutes; run it after a change to how boards are drawn"]
 fn every_graphics_driver_draws_what_egui_draws() {
     Card::each(same_picture);
+    Card::each(same_shapes);
     Card::each(same_after_edits);
+}
+
+/// Whether `paint` gives the same picture with egui and, when told so, on the graphics card.
+fn alike(card: &mut Card, ctx: &egui::Context, (size, scale): (Vec2, f32), name: &str, mut paint: impl FnMut(&egui::Painter, bool)) -> bool {
+    let [egui, ours] = [false, true].map(|on_card| card.picture(ctx, size, scale, |p| {
+        p.rect_filled(p.clip_rect(), 0.0, palette().board());
+        paint(p, on_card);
+    }));
+    let (edges, far) = (apart(&egui, &ours, 40), apart(&egui, &ours, 120));
+    eprintln!("{name}: {edges:.1} and {far:.1} of 10,000 pixels");
+    if let Some(to) = std::env::var_os("BOARD_PICTURES") {
+        egui.save(std::path::Path::new(&to).join(format!("{name}-egui.png"))).unwrap();
+        ours.save(std::path::Path::new(&to).join(format!("{name}-card.png"))).unwrap();
+    }
+    edges <= 60.0 && far <= 5.0
+}
+
+/// Pads of each shape, square and turned by 37 degrees, and arcs of one degree, close up. The square
+/// pads have their edges on whole pixels, where only the graphics card would otherwise put them, and
+/// egui gets dots for the round ends it leaves off an arc.
+#[test]
+fn turned_pads_octagons_and_short_arcs_are_what_egui_draws() {
+    let Some(card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    same_shapes(card);
+}
+
+fn same_shapes(mut card: Card) {
+    let layer = pcb::Layer::Copper(0);
+    let pad = |shape, angle| pcb::Kind::Pad(pcb::Pad {
+        name: String::new(), at: pt(0, 0), angle, layer, shape, size: pt(80 * 25_400, 40 * 25_400),
+        bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+    });
+    let arc = |radius: Coord, start, width| pcb::Kind::Arc { layer, arc: coppercraft_model::geom::Arc { centre: pt(-radius, 0), radius, start, sweep: 1.0 }, width };
+    let ends = |k: &pcb::Kind| match k {
+        pcb::Kind::Arc { arc, width, .. } => [arc.start, arc.start + arc.sweep].map(|a| {
+            let (sin, cos) = a.to_radians().sin_cos();
+            let r = arc.radius as f64;
+            let pcb::Kind::Pad(dot) = pad(pcb::PadShape::Round, 0.0) else { unreachable!() };
+            pcb::Kind::Pad(pcb::Pad { at: arc.centre + pt((r * cos).round() as Coord, (r * sin).round() as Coord), size: pt(*width, *width), ..dot })
+        }).to_vec(),
+        _ => vec![],
+    };
+    let mut all = vec![("arc-long", arc(50_000_000, -0.5, 200_000)), ("arc-dot", arc(1_000_000, -0.5, 200_000)), ("arc-turned", arc(50_000_000, 0.0, 600_000))];
+    for (name, shape) in [("round", pcb::PadShape::Round), ("rect", pcb::PadShape::Rect), ("roundrect", pcb::PadShape::RoundRect(25)), ("octagon", pcb::PadShape::Octagon)] {
+        all.extend([0.0, 37.0].map(|angle| (name, pad(shape, angle))));
+    }
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let looks = [LayerLook::new(layer, Color32::WHITE, true)];
+    let mut wrong = vec![];
+    for (n, (name, kind)) in all.into_iter().enumerate() {
+        let (mut plain, b) = (only(kind.clone()), only(kind));
+        plain.items.extend(ends(&b.items[0].kind).into_iter().zip(2..).map(|(kind, id)| pcb::Item { id: Id(id), origin: None, net: None, kind }.into()));
+        let mut cache = BoardCache::build(1, &b);
+        for (zoom, scale) in [(0.3, 1.0), (3.0, 1.0), (3.0, 2.0)] {
+            let xf = Xf { screen: Pos2::new(150.0, 150.0), centre: Pos2::ZERO, zoom };
+            let name = format!("{name}-{n}-{zoom}-at-{scale}");
+            if !alike(&mut card, &ctx, (vec2(300.0, 300.0), scale), &name, |p, on_card| {
+                if on_card {
+                    crate::board_cached(p, &xf, &mut cache, &b, &looks, layer, None);
+                } else {
+                    crate::board(p, &xf, &plain, &looks, layer, None);
+                }
+            }) {
+                wrong.push(name);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "look at these with BOARD_PICTURES=<a folder>: {wrong:?}");
 }
 
 fn same_picture(mut card: Card) {
@@ -376,7 +507,6 @@ fn same_picture(mut card: Card) {
     // One for both: laid out names are kept from one picture to the next.
     let ctx = egui::Context::default();
     install(&ctx, FORMAT);
-    let keep = std::env::var_os("BOARD_PICTURES");
     let mut wrong = vec![];
     for scale in [1.0, 2.0] {
         for (view, zoom) in [0.05, 0.4, 1.0, 4.0, 20.0].into_iter().enumerate() {
@@ -385,25 +515,14 @@ fn same_picture(mut card: Card) {
                 looks.iter_mut().filter(|l| l.layer != active).for_each(|l| l.dim = dim);
                 let xf = Xf { screen: Pos2::new(401.3, 299.6), centre: middle(b) + vec2(1.37, -2.11), zoom };
                 let mut cache = BoardCache::build(1, b);
-                let mut draw = |on_card: bool| {
-                    card.picture(&ctx, size, scale, |p| {
-                        p.rect_filled(p.clip_rect(), 0.0, palette().board());
-                        if on_card {
-                            crate::board_cached(p, &xf, &mut cache, b, &looks, active, lit);
-                        } else {
-                            crate::board(p, &xf, b, &looks, active, lit);
-                        }
-                    })
-                };
-                let (egui, ours) = (draw(false), draw(true));
                 let name = format!("{how}-{view}-at-{scale}");
-                let (edges, far) = (apart(&egui, &ours, 40), apart(&egui, &ours, 120));
-                eprintln!("{name}: {edges:.1} and {far:.1} of 10,000 pixels");
-                if let Some(to) = &keep {
-                    egui.save(std::path::Path::new(to).join(format!("{name}-egui.png"))).unwrap();
-                    ours.save(std::path::Path::new(to).join(format!("{name}-card.png"))).unwrap();
-                }
-                if edges > 60.0 || far > 5.0 {
+                if !alike(&mut card, &ctx, (size, scale), &name, |p, on_card| {
+                    if on_card {
+                        crate::board_cached(p, &xf, &mut cache, b, &looks, active, lit);
+                    } else {
+                        crate::board(p, &xf, b, &looks, active, lit);
+                    }
+                }) {
                     wrong.push(name);
                 }
             }

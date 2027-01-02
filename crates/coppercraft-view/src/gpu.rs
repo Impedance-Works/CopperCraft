@@ -137,18 +137,25 @@ struct Shapes {
     points: Vec<[i32; 2]>,
     tris: Vec<u32>,
     fills: Vec<Fill>,
+    /// Some of it is too [`FURTHEST`] out to be drawn where it is.
+    far: bool,
 }
 
 /// Further out than this (over two metres) a position does not fit the whole numbers of the shader.
 const FURTHEST: Coord = i32::MAX as Coord;
 
-fn near(q: Point) -> [i32; 2] {
-    [q.x, q.y].map(|v| v.clamp(-FURTHEST, FURTHEST) as i32)
-}
-
 impl Shapes {
+    /// `q` in the whole numbers of the shader.
+    fn at(&mut self, q: Point) -> [i32; 2] {
+        [q.x, q.y].map(|v| {
+            self.far |= v.abs() > FURTHEST;
+            v.clamp(-FURTHEST, FURTHEST) as i32
+        })
+    }
+
     fn mark(&mut self, a: Point, b: Point, high: f64, round: f64, style: u32, from_zoom: f32) {
-        self.marks.push(Mark { a: near(a), b: near(b), high: high as f32, round: round as f32, from_zoom, style });
+        let (a, b) = (self.at(a), self.at(b));
+        self.marks.push(Mark { a, b, high: high as f32, round: round as f32, from_zoom, style });
     }
 
     /// `make` the shapes of primitive `of` that take `ink`.
@@ -178,7 +185,10 @@ impl Shapes {
             return;
         }
         let (base, start) = (self.points.len() as u32, self.tris.len() as u32);
-        self.points.extend(t.pts.iter().map(|q| near(*q)));
+        for q in &t.pts {
+            let q = self.at(*q);
+            self.points.push(q);
+        }
         self.tris.extend(t.tris.iter().map(|i| base + i));
         let at = |r: &Range<usize>| start + r.start as u32..start + r.end as u32;
         let tiles = if t.tiles.is_empty() { vec![(t.pts.iter().copied().collect(), at(&(0..t.tris.len())))] } else { t.tiles.iter().map(|t| (t.bounds, at(&t.tris))).collect() };
@@ -200,7 +210,7 @@ impl Shapes {
             pcb::Kind::Arc { arc, width, .. } => {
                 let middle = (arc.start + arc.sweep / 2.0 + 180.0).rem_euclid(360.0) - 180.0;
                 let turn = [middle, arc.sweep.abs().min(360.0)].map(|d| (d * 1e6).round() as i32);
-                let mark = Mark { a: near(arc.centre), b: turn, high: arc.radius as f32, round: *width as f32 / 2.0, from_zoom: 0.0, style: LINE | ARC };
+                let mark = Mark { a: self.at(arc.centre), b: turn, high: arc.radius as f32, round: *width as f32 / 2.0, from_zoom: 0.0, style: LINE | ARC };
                 self.run(of, Ink::Copper, |s| s.marks.push(mark));
             }
             pcb::Kind::Via(v) => self.run(of, Ink::Metal, |s| s.mark(v.at, v.at, 0.0, v.diameter as f64 / 2.0, 0, 0.0)),
@@ -461,6 +471,11 @@ impl Kept {
     }
 }
 
+/// Whether `k` is a pad with other copper on another side.
+fn two_sided(k: &pcb::Kind) -> bool {
+    matches!(k, pcb::Kind::Pad(pad) if pad.mid.is_some() || pad.bottom.is_some())
+}
+
 /// From what zoom net names and pad numbers are written on `k`, as `net_labels` has it.
 fn named_from(k: &pcb::Kind) -> Option<f32> {
     let (points, across) = match k {
@@ -499,12 +514,15 @@ impl Kept {
             let from = Source::of(cache);
             par::each(&of, |of| shapes(&from, b, *of))
         };
+        if shapes.iter().any(|s| s.far) {
+            return Err(Plain::Far);
+        }
         let most = budget::largest() / 2;
         if shapes.iter().any(|s| s.bytes() > most) || shapes.iter().map(Shapes::bytes).sum::<usize>() > 2 * most {
             return Err(Plain::Big);
         }
         let parts = of.into_iter().zip(shapes).map(|(of, s)| (of, Part::new(s, &lost))).collect();
-        let sided = cache.prims.iter().any(|p| matches!(&p.1, pcb::Kind::Pad(pad) if pad.mid.is_some() || pad.bottom.is_some()));
+        let sided = cache.prims.iter().any(|p| two_sided(&p.1));
         let mut named: Vec<(f32, u32)> = cache.prims.iter().enumerate().filter_map(|(i, p)| Some((named_from(&p.1)?, i as u32))).collect();
         named.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(Self { parts, side: cache.side, sided, named, lit: vec![], count: 0, lost })
@@ -534,7 +552,11 @@ impl Kept {
         let of = i as u32;
         let mut new = Shapes::default();
         new.prim(of, &self.side.see(&now.1), tess);
-        let (net, hole) = (was.2 != now.2, drill(&now.1));
+        let (net, hole) = (was.2 != now.2, drill(&now.1).map(|h| holed(of, h)));
+        if new.far || hole.as_ref().is_some_and(|h| h.far) {
+            return false;
+        }
+        self.sided |= two_sided(&now.1);
         let Some(part) = self.part(Of::Layer(now.0, paint_group(&now.1))) else { return false };
         if net {
             part.inked.clear();
@@ -542,11 +564,12 @@ impl Kept {
         if !part.replace(of, &new) {
             return false;
         }
-        hole.is_none_or(|hole| self.part(Of::Holes(now.0)).is_some_and(|p| p.replace(of, &holed(of, hole))))
+        hole.is_none_or(|hole| self.part(Of::Holes(now.0)).is_some_and(|p| p.replace(of, &hole)))
     }
 
-    /// Put the parts that are drawn from the whole board together again.
-    pub(super) fn reshape(&mut self, cache: &BoardCache, b: &pcb::Board, outline: bool) {
+    /// Put the parts that are drawn from the whole board together again; false when one of them is
+    /// too far out.
+    pub(super) fn reshape(&mut self, cache: &BoardCache, b: &pcb::Board, outline: bool) -> bool {
         let lost = self.lost.clone();
         let mut of: Vec<Of> = if outline { vec![Of::Ground, Of::Edges] } else { vec![] };
         for (l, ..) in bodies(b) {
@@ -557,12 +580,16 @@ impl Kept {
         self.parts.retain(|p| !matches!(p.0, Of::Bodies(_)) || of.contains(&p.0));
         for of in of {
             let new = shapes(&Source::of(cache), b, of);
+            if new.far {
+                return false;
+            }
             match self.part(of) {
                 Some(p) if p.shapes.marks == new.marks && !matches!(of, Of::Ground) => {}
                 Some(p) => *p = Part::new(new, &lost),
                 None => self.parts.push((of, Part::new(new, &lost))),
             }
         }
+        true
     }
 }
 
