@@ -211,6 +211,18 @@ impl Shell {
         out
     }
 
+    /// A save an agent ran updates Home and draws its picture, as one from the menus does.
+    fn keep_home_saved(&mut self, id: &str, v: &Value) {
+        let path = match id {
+            "project.save" | "project.save_as" => v["path"].as_str().map(std::path::PathBuf::from),
+            "project.save_kicad" => self.session.path.clone(),
+            _ => None,
+        };
+        if let Some(path) = path {
+            self.home_keep(&path);
+        }
+    }
+
     /// Carry out one request. `turn`: it is part of the Agents panel's current request.
     pub(super) fn control_request(&mut self, method: &str, p: &Value, turn: bool) -> Result<Value, String> {
         match method {
@@ -231,6 +243,9 @@ impl Shell {
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
                 self.libraries_changed(id);
+                if let Ok(v) = &r {
+                    self.keep_home_saved(id, v);
+                }
                 if let (Some(seen), Ok(v)) = (check, &r) {
                     self.keep_check(board, seen, v);
                 }
@@ -263,6 +278,9 @@ impl Shell {
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
+                        for (step, v) in p["steps"].as_array().into_iter().flatten().zip(&out) {
+                            self.keep_home_saved(step["command"].as_str().unwrap_or(""), v);
+                        }
                         out.iter().for_each(|v| self.show_recovered(v));
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
                         Ok(coppercraft_engine::script_reply(&p["steps"], &out))

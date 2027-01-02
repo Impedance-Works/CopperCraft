@@ -113,6 +113,7 @@ mod tiles;
 mod layer_tabs;
 mod flat;
 mod pointer;
+mod tune_target;
 mod tune_tool;
 mod tune_suggest;
 mod tune_suggest_report;

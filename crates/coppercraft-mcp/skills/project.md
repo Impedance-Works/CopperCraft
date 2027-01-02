@@ -54,6 +54,9 @@
  `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
  Give every project its own folder: two in one folder would share sheet and board files, so `project.save`,
  `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
+ Saving to a lone `.ccsch` or `.ccpcb` is refused when the project has more than that one document or any
+ project-only data (parameters, variants, harness types, net names, a font, libraries, a logo, images, change orders):
+ save it as a `.ccprj` instead.
  All three also refuse an existing file the session was not opened from, unless `overwrite: true`
  (that replaces the project there, sheets and boards included; `--overwrite` on the command line).
  When another session, program or git changed the open project's files, saving is refused too. `overwrite: true` then

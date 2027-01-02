@@ -376,6 +376,7 @@ impl Rows {
             let c = &board.components[index];
             let d = c.designator.as_str();
             let sch = parts.of(c);
+            let mut deleted = false;
             match sch {
                 Some(k) => {
                     let name = if panel::base_designator(d) == Some(k.designator.as_str()) { d } else { k.designator.as_str() };
@@ -398,7 +399,7 @@ impl Rows {
                 // Drawings and mounting holes are on the board alone on purpose.
                 None if c.kind().is_some_and(|k| !k.on_board()) => {}
                 None if c.part.is_empty() => never.add(d, d.to_string()),
-                None => gone.add(d, d.to_string()),
+                None => deleted = true,
             }
             self.push(d, &|var| {
                 let params = built_params(d, &c.params, sch, var);
@@ -414,6 +415,9 @@ impl Rows {
                     base: None,
                 }
             });
+            if deleted && self.lines.last().is_some_and(|l| l.fitted && l.in_bom) {
+                gone.add(d, d.to_string());
+            }
         }
         self.off_board_lines(project, parts, def, &placed);
         const UPDATE: &str = "run Update PCB (pcb.update_from_schematic)";

@@ -94,6 +94,8 @@ impl Saved {
             let put = Put { sure: sure(e.id), had: &self.had, here };
             let none = vec![];
             put.items(&mut b.items, &e.items, s.map_or(&none, |s| &s.items), |i| i.id);
+            // Altium's sheets hold no lock: the file says nothing of it, so the saved one is an edit here.
+            b.items.iter_mut().for_each(|i| if let sch::Kind::Component(c) = &mut i.kind { c.attrs.locked = false });
             if let Some(s) = s.filter(|_| put.sure) {
                 let bare = |x: &sch::Sheet| sch::Sheet { items: vec![], ..x.clone() };
                 let head = patch(&bare(e), &bare(s), &bare(b));

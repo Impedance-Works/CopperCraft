@@ -4,18 +4,21 @@
 //! layer beside it, with nothing that names the copper. Its shape does: it is the copper's
 //! outline grown or shrunk by one distance.
 
+use crate::Id;
 use crate::outline::fill_ring;
 use crate::pcb::{Board, Item, Kind, Layer, RegionKind};
 use coppercraft_geom::{Point, Polygon, distance_to_segment, pt};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// How far an opening's edge may be off: curves are drawn as short lines, and points are rounded.
 const OFF: f64 = 3_000.0;
 
 /// The outline of a copper region, a teardrop or a fill.
-fn shape(k: &Kind) -> Option<(Layer, Polygon)> {
+fn shape<'a>(k: &'a Kind) -> Option<(Layer, Cow<'a, Polygon>)> {
     match k {
-        Kind::Region { layer, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } => Some((*layer, polygon.clone())),
-        Kind::Fill { layer, a, b, angle } => Some((*layer, Polygon::new(fill_ring(*a, *b, *angle)))),
+        Kind::Region { layer, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } => Some((*layer, Cow::Borrowed(polygon))),
+        Kind::Fill { layer, a, b, angle } => Some((*layer, Cow::Owned(Polygon::new(fill_ring(*a, *b, *angle))))),
         _ => None,
     }
 }
@@ -24,13 +27,11 @@ fn edges(p: &Polygon) -> impl Iterator<Item = (Point, Point)> + '_ {
     std::iter::once(&p.outline).chain(&p.holes).flat_map(|r| r.iter().enumerate().map(|(i, &a)| (a, r[(i + 1) % r.len()])))
 }
 
-/// How far `copper` was grown (less than 0: shrunk) to make `opening`, when that is what it is.
-pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
-    let ((_, c), (_, o)) = (shape(copper)?, shape(opening)?);
+fn grown_between(c: &Polygon, o: &Polygon) -> Option<f64> {
     let mut by: Option<f64> = None;
-    for (a, b) in edges(&o) {
+    for (a, b) in edges(o) {
         for q in [a, pt((a.x + b.x) / 2, (a.y + b.y) / 2)] {
-            let d = edges(&c).map(|(a, b)| distance_to_segment(q, a, b)).fold(f64::INFINITY, f64::min);
+            let d = edges(c).map(|(a, b)| distance_to_segment(q, a, b)).fold(f64::INFINITY, f64::min);
             if (d - *by.get_or_insert(d)).abs() > OFF {
                 return None;
             }
@@ -40,21 +41,59 @@ pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
     by.filter(|d| d.is_finite()).map(|d| if inside { -d } else { d })
 }
 
-/// The openings on `board` over the region or fill `copper` of it. One read from Altium goes with
+/// How far `copper` was grown (less than 0: shrunk) to make `opening`, when that is what it is.
+pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
+    let ((_, c), (_, o)) = (shape(copper)?, shape(opening)?);
+    grown_between(&c, &o)
+}
+
+/// The openings on `board` over the regions and fills in `copper`. One read from Altium goes with
 /// copper read from Altium, and one made here with copper made here. One that fits two pieces of
 /// copper goes with neither: its shape does not say which it is for.
-pub fn openings<'a>(board: &'a Board, copper: &'a Item) -> impl Iterator<Item = &'a Item> {
+pub fn openings_of<'a>(board: &'a Board, copper: &[&Item]) -> Vec<&'a Item> {
+    let wanted: HashSet<Id> = copper.iter().filter(|c| shape(&c.kind).is_some()).map(|c| c.id).collect();
+    if wanted.is_empty() {
+        return vec![];
+    }
     let last = board.stack.copper_count().max(2) as u8 - 1;
-    let on = match shape(&copper.kind) {
-        Some((Layer::Copper(0), _)) => Some([Layer::TopSolder, Layer::TopPaste]),
-        Some((Layer::Copper(l), _)) if l == last => Some([Layer::BottomSolder, Layer::BottomPaste]),
-        _ => None,
-    };
-    on.into_iter().flat_map(move |on| {
-        board.items.iter().map(|i| &**i).filter(move |i| {
-            let fits = |c: &Item| i.origin.is_some() == c.origin.is_some() && grown_by(&c.kind, &i.kind).is_some();
-            let twin = |c: &Item| c.id != copper.id && shape(&c.kind).map(|s| s.0) == shape(&copper.kind).map(|s| s.0) && fits(c);
-            matches!(&i.kind, Kind::Region { layer, .. } if on.contains(layer)) && fits(copper) && !board.items.iter().any(|c| twin(c))
-        })
-    })
+    let all: Vec<(&Item, Layer, Cow<Polygon>)> = board.items.iter().filter_map(|i| shape(&i.kind).map(|(l, p)| (&**i, l, p))).collect();
+    let mut over: HashMap<Id, Vec<&'a Item>> = HashMap::new();
+    for (side, masks) in [(Layer::Copper(0), [Layer::TopSolder, Layer::TopPaste]), (Layer::Copper(last), [Layer::BottomSolder, Layer::BottomPaste])] {
+        for (opening, _, o) in masks.iter().flat_map(|m| all.iter().filter(move |i| i.1 == *m && matches!(i.0.kind, Kind::Region { .. }))) {
+            let mut fits = |c: &&(&Item, Layer, Cow<Polygon>)| c.1 == side && c.0.origin.is_some() == opening.origin.is_some() && grown_between(&c.2, o).is_some();
+            // The copper asked for first: most openings are for some other piece.
+            let Some(own) = all.iter().filter(|c| wanted.contains(&c.0.id)).find(&mut fits) else { continue };
+            if !all.iter().filter(|c| c.0.id != own.0.id).any(|c| fits(&c)) {
+                over.entry(own.0.id).or_default().push(opening);
+            }
+        }
+    }
+    copper.iter().filter_map(|c| over.remove(&c.id)).flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Shared;
+
+    fn area(id: u64, layer: Layer, x: i64) -> Item {
+        Item {
+            id: Id(id), origin: None, net: None,
+            kind: Kind::Region { layer, polygon: Polygon::new(vec![pt(x, 0), pt(x + 1_000_000, 0), pt(x + 1_000_000, 1_000_000), pt(x, 1_000_000)]), kind: RegionKind::Copper },
+        }
+    }
+
+    #[test]
+    fn each_selected_piece_of_copper_finds_its_own_opening() {
+        let n = 12u64;
+        let mut b = Board::default();
+        for k in 0..n {
+            let x = k as i64 * 2_000_000;
+            b.items.push(Shared::from(area(k + 1, Layer::Copper(0), x)));
+            b.items.push(Shared::from(area(n + k + 1, Layer::TopSolder, x)));
+        }
+        let copper: Vec<&Item> = (0..n).map(|k| &*b.items[k as usize * 2]).collect();
+        let got = openings_of(&b, &copper);
+        assert_eq!(got.iter().map(|i| i.id.0).collect::<Vec<_>>(), (n + 1..=2 * n).collect::<Vec<_>>());
+    }
 }

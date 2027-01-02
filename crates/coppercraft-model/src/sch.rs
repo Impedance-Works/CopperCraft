@@ -259,7 +259,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
         .iter()
         .filter(|i| match &i.kind {
             Kind::Component(c) => {
-                let mut pts: Vec<Point> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
+                let mut pts: Vec<Point> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| c.placement.apply(p.hot())).collect();
                 pts.push(c.placement.at);
                 inside(&pts)
             }
@@ -282,6 +282,25 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
 mod tests {
     use super::*;
     use coppercraft_geom::pt;
+
+    #[test]
+    fn a_compile_mask_checks_only_the_pins_of_this_unit() {
+        let pin = |part, at| Pin { number: "1".into(), name: String::new(), at, length: 0, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
+        let component = |part| Component {
+            designator: "U1".into(), part, part_count: 2, placement: Default::default(),
+            symbol: Symbol { pins: vec![pin(1, pt(100, 100)), pin(2, pt(2000, 2000))], ..Default::default() },
+            lib_ref: "OPAMP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+        };
+        let sheet = |part| Sheet {
+            items: vec![
+                Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::Component(component(part)) }.into(),
+                Item { id: Id(2), origin: None, style: Default::default(), kind: Kind::CompileMask { a: pt(0, 0), b: pt(1000, 1000) } }.into(),
+            ],
+            ..Default::default()
+        };
+        assert!(masked(&sheet(1)).contains(&Id(1)), "this unit's pins and origin are inside the mask");
+        assert!(!masked(&sheet(2)).contains(&Id(1)), "the other unit's pin is outside the mask");
+    }
 
     #[test]
     fn port_shapes_follow_the_io_type_and_style() {

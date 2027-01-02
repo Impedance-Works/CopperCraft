@@ -547,7 +547,7 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). A `target` read from the MatchedLengths rules can be given with `target_from: \"rules\"`, so a net already on it within rounding is left alone; without it a `target` is a typed length and is always reached. `amplitude` is how far a bump stands out (default four track widths; a trombone has no limit), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (the track folded back and forth along its line: three, five or more long runs `spacing` apart, joined by U-turns at the two ends; as many runs as the target needs, and `amplitude` is how far the outer ones may stand out) or \"sawtooth\" (teeth). A trombone adds at least two of its shortest runs, so less than that is refused (use an accordion or a sawtooth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only); a trombone folds to both sides of the track, centred (`single_side` true puts it all on one side; default false). A MatchedLengths rule that could not be checked (a scope CopperCraft cannot evaluate, or a delay rule without a Dk) is named in `unchecked_lengths` with its reason and fix; without a target the refusal does too.", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `target_from` chooses where the target comes from: \"manual\" needs a `target` length, \"net\" needs `match_to` (that net's routed length; for a pair, a net of another pair), and \"rules\" takes the longest net of the MatchedLengths rule covering it (a `target` given with it is read as a rule target, so a net already on it within rounding is left alone). Without `target_from`, a `target` is a typed length and is always reached, and `match_to` is another net's length; a pair tunes both its nets together, keeping their gap. `amplitude` is how far a bump stands out (default four track widths; a trombone has no limit), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (the track folded back and forth along its line: three, five or more long runs `spacing` apart, joined by U-turns at the two ends; as many runs as the target needs, and `amplitude` is how far the outer ones may stand out) or \"sawtooth\" (teeth). A trombone adds at least two of its shortest runs, so less than that is refused (use an accordion or a sawtooth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only); a trombone folds to both sides of the track, centred (`single_side` true puts it all on one side; default false). A MatchedLengths rule that could not be checked (a scope CopperCraft cannot evaluate, or a delay rule without a Dk) is named in `unchecked_lengths` with its reason and fix; without a target the refusal does too.", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -571,9 +571,6 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let given_from = a.target_from.as_deref().map(|w| super::tuning::word::<TargetFrom>("target_from", w, "\"manual\", \"net\" or \"rules\"")).transpose()?;
         if a.target.is_some() && a.match_to.is_some() {
             return Err(Error::Refused("give either a `target` length or a net in `match_to`, not both".into()));
-        }
-        if a.pair.is_some() && a.match_to.is_some() {
-            return Err(Error::Refused("`pair` and `match_to` cannot be given together: give `match_to` for one net, or `pair` for both".into()));
         }
         if let Some(t) = a.target
             && t.0 < 0
@@ -621,12 +618,23 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             if n != pr.pos && n != pr.neg {
                 return Err(Error::Refused(format!("item {} is on {}, not a net of pair {}", a.item.unwrap_or_default(), b.net_name(n).unwrap_or("?"), pr.name)));
             }
-            let target = match a.target.as_ref() {
-                Some(t) => (t.0, given_from.unwrap_or(TargetFrom::Manual)),
-                None => {
+            let target = match (&a.target, &a.match_to) {
+                (Some(t), _) => (t.0, given_from.unwrap_or(TargetFrom::Manual)),
+                (None, Some(m)) => {
+                    let matched = id(m)?;
+                    if matched == pr.pos || matched == pr.neg {
+                        return Err(Error::Refused(format!("pair {} cannot match the net it is on ({m}): give a net of another pair in `match_to`", pr.name)));
+                    }
+                    (len(matched), TargetFrom::Net)
+                }
+                (None, None) => {
                     let notes = unchecked_length_notes(b, &[pr.pos, pr.neg]);
                     let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
-                    let target = group_target(pr.pos)?.or(group_target(pr.neg)?).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match){extra}", pr.name)))?;
+                    let target = match group_target(pr.pos)?.or(group_target(pr.neg)?) {
+                        Some(t) => t,
+                        None if given_from == Some(TargetFrom::Rules) => return Err(Error::Refused(format!("no MatchedLengths rule CopperCraft can check covers pair {}: give a `target` length or make one with rules.set{extra}", pr.name))),
+                        None => return Err(Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match){extra}", pr.name))),
+                    };
                     (target, TargetFrom::Rules)
                 }
             };
@@ -646,24 +654,46 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         match (&pair_arg, &net_arg) {
             (Some(q), _) => {
                 let pr = pick_pair(b, Some(q), None, &PairAt::Part(String::new()), &PairAt::Part(String::new()))?;
-                match a.target {
-                    Some(t) => {
+                match (&a.target, &a.match_to) {
+                    (Some(t), _) => {
                         let from = given_from.unwrap_or(TargetFrom::Manual);
                         jobs.extend([(pr.pos, t.0, from), (pr.neg, t.0, from)].into_iter().filter(|(n, t, from)| if *from == TargetFrom::Rules { needs_length(len(*n), *t, *from) } else { len(*n) < *t }));
                     }
-                    None => {
+                    (None, Some(m)) => {
+                        let matched = id(m)?;
+                        if matched == pr.pos || matched == pr.neg {
+                            return Err(Error::Refused(format!("pair {} cannot match the net it is on ({m}): give a net of another pair in `match_to`", pr.name)));
+                        }
+                        let target = len(matched);
+                        jobs.extend([pr.pos, pr.neg].into_iter().filter(|n| len(*n) < target).map(|n| (n, target, TargetFrom::Net)));
+                    }
+                    (None, None) => {
                         let (lp, ln) = (len(pr.pos), len(pr.neg));
                         if lp == 0 || ln == 0 {
                             return Err(Error::Refused(format!("route both nets of pair {} first (pcb.route.diff_pair)", pr.name)));
                         }
-                        // Up to the longer of the two, or to the longest net of a group rule over
-                        // several pairs (all USB ports matched) when that is longer still.
-                        let group = group_goal(&groups, &pr)?;
-                        for n in [pr.pos, pr.neg] {
-                            let timed = timed_goal(&groups, &pr, n)?;
-                            let goal = timed.unwrap_or(lp.max(ln)).max(group);
-                            let from = if timed.is_some() || group > lp.max(ln) { TargetFrom::Rules } else { TargetFrom::Net };
-                            jobs.extend(needs_length(len(n), goal, from).then_some((n, goal, from)));
+                        if given_from == Some(TargetFrom::Rules) {
+                            let goal = [group_target(pr.pos)?, group_target(pr.neg)?].into_iter().flatten().max().ok_or_else(|| {
+                                let notes = unchecked_length_notes(b, &[pr.pos, pr.neg]);
+                                let extra = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+                                Error::Refused(format!("no MatchedLengths rule CopperCraft can check covers pair {}: give a `target` length or make one with rules.set{extra}", pr.name))
+                            })?;
+                            // A delay rule gives each net a length of its own.
+                            let group = group_goal(&groups, &pr)?;
+                            for n in [pr.pos, pr.neg] {
+                                let goal = timed_goal(&groups, &pr, n)?.map_or(goal, |t| t.max(group));
+                                jobs.extend(needs_length(len(n), goal, TargetFrom::Rules).then_some((n, goal, TargetFrom::Rules)));
+                            }
+                        } else {
+                            // Up to the longer of the two, or to the longest net of a group rule over
+                            // several pairs (all USB ports matched) when that is longer still.
+                            let group = group_goal(&groups, &pr)?;
+                            for n in [pr.pos, pr.neg] {
+                                let timed = timed_goal(&groups, &pr, n)?;
+                                let goal = timed.unwrap_or(lp.max(ln)).max(group);
+                                let from = if timed.is_some() || group > lp.max(ln) { TargetFrom::Rules } else { TargetFrom::Net };
+                                jobs.extend(needs_length(len(n), goal, from).then_some((n, goal, from)));
+                            }
                         }
                     }
                 }

@@ -2,7 +2,7 @@
 //! Tuning: click a track, move the mouse along it and meanders grow from the click towards the
 //! cursor, on the side the cursor is; a second click commits them through `pcb.route.tune_length`.
 //! Length tuning brings one net to the longest net under its MatchedLengths rule (else its pair
-//! partner) unless a target is typed in Properties; diff pair tuning lengthens both nets of a pair
+//! partner) unless Properties chooses Manual, From net or From rules; diff pair tuning lengthens both nets of a pair
 //! together on the clicked track and its partner beside it, keeping the gap; skew tuning brings the
 //! shorter net of a pair up to its partner. A gauge by the cursor and in Properties shows length,
 //! target and difference, green within the tolerance. Keys 1/2 lower/raise the miter, 3/4 the
@@ -57,8 +57,12 @@ pub struct Tune {
     /// Keep the bumps on one side of the track; off alternates them where there is room.
     pub single_side: bool,
     pub start: Option<Start>,
-    /// Typed target length; empty takes it from the rules.
+    /// Typed target length, used when the source is Manual.
     pub target: String,
+    /// Where the target comes from; None takes the default for the net.
+    pub target_from: Option<TargetFrom>,
+    /// The net whose routed length is the target when the source is From net.
+    pub match_to: String,
     /// How far a bump stands out; empty is four track widths (a trombone has no limit).
     pub amplitude: String,
     /// Space between a bump's legs; empty is three track widths.
@@ -83,6 +87,8 @@ pub(super) struct PreviewKey {
     miter: f64,
     single_side: bool,
     target: String,
+    target_from: Option<TargetFrom>,
+    match_to: String,
     amplitude: String,
     gap: String,
 }
@@ -133,7 +139,7 @@ fn try_run(mut copy: Session, s: &Start, mode: Mode, params: serde_json::Value, 
 impl Default for Tune {
     fn default() -> Self {
         let form = coppercraft_route::PatternOptions::default();
-        Self { mode: Mode::default(), style: Default::default(), corners: form.corners, miter: form.miter, single_side: form.single_side, start: None, target: String::new(), amplitude: String::new(), gap: String::new(), edit: None, refused: None, preview: RefCell::new(None) }
+        Self { mode: Mode::default(), style: Default::default(), corners: form.corners, miter: form.miter, single_side: form.single_side, start: None, target: String::new(), target_from: None, match_to: String::new(), amplitude: String::new(), gap: String::new(), edit: None, refused: None, preview: RefCell::new(None) }
     }
 }
 
@@ -144,7 +150,9 @@ pub struct Edit {
     pub board: usize,
     pub id: u64,
     pub settings: TuningSettings,
-    target_changed: bool,
+    pub(super) target_changed: bool,
+    /// The net whose routed length is the target when the source is From net.
+    pub match_to: Option<String>,
     pub(super) preview: RefCell<Option<EditPreview>>,
     /// The run to draw it on, when a style it had gives it back its shape.
     pub(super) run: Option<(Point, Point)>,
@@ -152,7 +160,7 @@ pub struct Edit {
 
 impl Edit {
     pub(super) fn new(board: usize, id: u64, settings: TuningSettings) -> Self {
-        Self { board, id, settings, target_changed: false, preview: RefCell::default(), run: None }
+        Self { board, id, settings, target_changed: false, match_to: None, preview: RefCell::default(), run: None }
     }
 
     fn set_size(&mut self, size: TuningSize) {
@@ -169,6 +177,7 @@ impl Edit {
         self.settings.size = TuningSize::Manual;
     }
 
+    #[cfg(test)]
     fn set_target(&mut self, target: Coord) {
         self.settings.target = Some(target);
         self.settings.target_from = TargetFrom::Manual;
@@ -230,6 +239,8 @@ pub struct Start {
     pub source: String,
     /// Whether the target is typed, from a rule or another net.
     pub from: TargetFrom,
+    /// The net matched when the target is another net's routed length.
+    pub match_to: Option<String>,
     pub before: Coord,
     /// The pair (name, partner net) for pair and skew tuning.
     pub pair: Option<(String, NetId)>,
@@ -253,7 +264,7 @@ impl Tune {
     }
     /// The same settings with no track clicked (Esc or right-click mid-tune).
     pub fn dropped(&self) -> Self {
-        Self { mode: self.mode, style: self.style, corners: self.corners, miter: self.miter, single_side: self.single_side, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
+        Self { mode: self.mode, style: self.style, corners: self.corners, miter: self.miter, single_side: self.single_side, target: self.target.clone(), target_from: self.target_from, match_to: self.match_to.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
     }
     pub fn name(&self) -> &'static str {
         if self.edit.is_some() {
@@ -418,8 +429,22 @@ fn edit_params(e: &Edit) -> serde_json::Value {
         p["from"] = json!([from.x, from.y]);
         p["to"] = json!([to.x, to.y]);
     }
-    if e.target_changed && let Some(target) = s.target {
-        p["target"] = json!(target);
+    if e.target_changed && !e.waits_for_net() {
+        match s.target_from {
+            TargetFrom::Manual => {
+                if let Some(target) = s.target {
+                    p["target"] = json!(target);
+                }
+                p["target_from"] = json!("manual");
+            }
+            TargetFrom::Rules => p["target_from"] = json!("rules"),
+            TargetFrom::Net => {
+                p["target_from"] = json!("net");
+                if let Some(m) = &e.match_to {
+                    p["match_to"] = json!(m);
+                }
+            }
+        }
     }
     p
 }
@@ -489,57 +514,22 @@ fn difference_row(ui: &mut egui::Ui, diff: Coord, ok: bool, units_mm: bool) {
 
 /// What a net is tuned to.
 #[derive(Debug, PartialEq)]
-struct Target {
-    length: Coord,
-    tolerance: Option<Coord>,
-    source: String,
+pub(super) struct Target {
+    pub(super) length: Coord,
+    pub(super) tolerance: Option<Coord>,
+    pub(super) source: String,
     /// The pair (name, partner net), for pair and skew tuning.
-    pair: Option<(String, NetId)>,
-    from: TargetFrom,
+    pub(super) pair: Option<(String, NetId)>,
+    pub(super) from: TargetFrom,
+    /// The net matched when the target is another net's routed length.
+    pub(super) match_to: Option<String>,
 }
 
 /// The length a net is tuned to: typed, else the longest under its MatchedLengths rule, else its
 /// pair partner's (always the partner's for skew tuning). With its tolerance and where it came
 /// from.
 fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, String> {
-    let name = b.net_name(net).unwrap_or("?");
-    let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.pos == net || p.neg == net);
-    let partner = pair.as_ref().map(|p| (p.name.clone(), if p.pos == net { p.neg } else { p.pos }));
-    if mode != Mode::Single && pair.is_none() {
-        return Err(format!("{name} is not in a differential pair; Interactive Length Tuning (T,R) tunes a single net"));
-    }
-    let groups = coppercraft_drc::length_groups(b);
-    let group = groups.iter().find_map(|g| Some((g, g.net(net)?)));
-    let known = |g: &coppercraft_drc::LengthGroup, n: &coppercraft_drc::GroupNet| n.target.clone().map_err(|e| format!("MatchedLengths {} matches nets by delay, which is not known on this board: {e}; or type a Target in Properties (Tab)", g.rule));
-    let pair_tol = pair.as_ref().and_then(|p| coppercraft_route::pair_rules(b, p, None).tolerance);
-    let t = |length, tolerance, source: String, from: TargetFrom| Target { length, tolerance, source, pair: partner.clone(), from };
-    if mode == Mode::Skew
-        && let Some((_, other)) = partner.clone()
-    {
-        // A rule in delay units says how long this net must be to take as long as its partner.
-        let timed = groups.iter().filter(|g| g.by_delay && g.pair.is_some()).find_map(|g| Some((g, g.net(net)?)));
-        let (length, tol, from) = match timed {
-            Some((g, n)) => (known(g, n)?, n.tolerance, TargetFrom::Rules),
-            None => (coppercraft_drc::net_length(b, other), pair_tol, TargetFrom::Net),
-        };
-        return Ok(t(length, tol, format!("partner {}", b.net_name(other).unwrap_or("?")), from));
-    }
-    if !typed.trim().is_empty() {
-        let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
-        if t < 0 {
-            return Err(format!("target {typed} is negative: a length cannot be less than 0 (type 25mm or 1000mil)"));
-        }
-        let tol = group.and_then(|(_, n)| n.tolerance).or(pair_tol);
-        return Ok(Target { length: t, tolerance: tol, source: "typed".into(), pair: partner, from: TargetFrom::Manual });
-    }
-    if let Some((g, n)) = group {
-        return Ok(t(known(g, n)?, n.tolerance, format!("MatchedLengths {}", g.rule), TargetFrom::Rules));
-    }
-    match &partner {
-        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_drc::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")), TargetFrom::Net)),
-        Some(_) => Err(format!("no MatchedLengths rule covers {name}: type a Target in Properties (Tab) for the pair to reach")),
-        None => Err(format!("no MatchedLengths rule covers {name} and it has no pair partner: type a Target in Properties (Tab)")),
-    }
+    super::tune_target::resolve_target(b, net, mode, None, typed, "")
 }
 
 /// A track: its id, ends, width and net.
@@ -683,19 +673,24 @@ fn tune_params(b: &Board, t: &Tune, s: &Start, at: Point, side: Option<i8>) -> s
         "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name(),
         "corners": tuning_corners_name(t.corners), "miter": t.miter, "single_side": t.single_side,
     });
-    if s.from == TargetFrom::Rules {
-        params["target_from"] = json!("rules");
-    }
-    match (&s.pair, t.mode, s.from) {
-        (Some((pn, _)), Mode::Pair, _) => params["pair"] = json!(pn),
-        (Some((_, other)), Mode::Skew | Mode::Single, TargetFrom::Net) => {
-            params["match_to"] = json!(b.net_name(*other));
+    let matched = s.match_to.clone().or_else(|| {
+        if s.from != TargetFrom::Net || t.mode == Mode::Pair { return None; }
+        s.pair.as_ref().map(|(_, other)| b.net_name(*other).unwrap_or("?").to_string())
+    });
+    match (s.from, &matched) {
+        (TargetFrom::Manual, _) => params["target_from"] = json!("manual"),
+        (TargetFrom::Rules, _) => params["target_from"] = json!("rules"),
+        (TargetFrom::Net, Some(m)) => {
+            params["target_from"] = json!("net");
+            params["match_to"] = json!(m);
             if let Some(o) = params.as_object_mut() {
                 o.remove("target");
-                o.remove("target_from");
             }
         }
-        _ => {}
+        (TargetFrom::Net, None) => {}
+    }
+    if let (Some((pn, _)), Mode::Pair) = (&s.pair, t.mode) {
+        params["pair"] = json!(pn);
     }
     if let Some(side) = side {
         params["side"] = json!(if side > 0 { "left" } else { "right" });
@@ -751,6 +746,10 @@ impl Shell {
     /// Keep the picked pattern's changes as one `pcb.tuning.set` undo step.
     fn tune_confirm_edit(&mut self) -> bool {
         let Tool::Tune(t) = &mut self.tool else { return false };
+        if t.edit.as_ref().is_some_and(Edit::waits_for_net) {
+            self.messages.push("Length Tuning Pattern: choose the Target net in Properties (Tab) first".into());
+            return true;
+        }
         let Some(e) = t.edit.take() else { return false };
         *t.preview.borrow_mut() = None;
         self.tune_keep_edit(&e);
@@ -764,6 +763,9 @@ impl Shell {
         let board = e.board;
         self.tune.refused = None;
         let picked = self.tune_one().is_some_and(|(k, _, t)| k == board && t.id.0 == id);
+        if let Some(m) = super::tune_target::Matched::of(e) {
+            self.tune.matched = Some(m);
+        }
         self.engine_job("pcb.tuning.set", params, move |shell, r| {
             let Some(v) = r else {
                 // The panel says why; what only a script could change is left to Messages.
@@ -867,16 +869,16 @@ impl Shell {
                     let settings = pattern.settings.clone();
                     t.edit = Some(Edit::new(board, id, settings));
                     *t.preview.borrow_mut() = None;
-                    self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side on a Sawtooth; click or Enter to keep it, Esc to cancel", t.name()));
+                    self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side; click or Enter to keep it, Esc to cancel", t.name()));
                     self.tool = Tool::Tune(Box::new(t));
                     return true;
                 }
                 let Some((track, _, _, _, net)) = track_at(b, at, tol, &|l| self.can_pick(l)) else {
                     return self.tune_refused(t, "click a track of the net to tune".into());
                 };
-                match target_for(b, net, &t.target, t.mode) {
+                match super::tune_target::resolve_target(b, net, t.mode, super::tune_target::choice_for_tune(&t), &t.target, &t.match_to) {
                     Err(e) => return self.tune_refused(t, e),
-                    Ok(Target { length: target, tolerance, source, pair, from }) => {
+                    Ok(Target { length: target, tolerance, source, pair, from, match_to }) => {
                         let before = coppercraft_drc::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
                         if t.mode == Mode::Pair
@@ -892,7 +894,7 @@ impl Shell {
                             let why = format!("{name} is already {}, not shorter than its {} target ({source}); {fix}", length(before, units_mm), length(target, units_mm));
                             return self.tune_refused(t, why);
                         }
-                        t.start = Some(Start { board, track, net, at, target, tolerance, source, from, before, pair });
+                        t.start = Some(Start { board, track, net, at, target, tolerance, source, from, match_to, before, pair });
                         *t.preview.borrow_mut() = None;
                     }
                 }
@@ -982,6 +984,8 @@ impl Shell {
             miter: t.miter,
             single_side: t.single_side,
             target: t.target.clone(),
+            target_from: t.target_from,
+            match_to: t.match_to.clone(),
             amplitude: t.amplitude.clone(),
             gap: t.gap.clone(),
         };
@@ -1130,8 +1134,8 @@ impl Shell {
             if t.mode != Mode::Skew {
                 rows::section(ui, |ui| {
                     rows::heading(ui, "Length");
-                    tool_rows::length_focus(ui, "Target", "The length to reach", &mut t.target, "From rules", mm, focus);
-                    rows::note(ui, "Leave empty to match the longest net of the same rule.");
+                    let board = self.board_index().and_then(|i| self.session.project.boards.get(i)).map(|b| &**b);
+                    super::tune_target::placing_controls(ui, &mut t, board, focus, mm);
                 });
             }
             rows::section(ui, |ui| {
@@ -1178,15 +1182,26 @@ impl Shell {
             });
         });
         let Tool::Tune(cur) = &self.tool else { return true };
-        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners, cur.miter, cur.single_side) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners, t.miter, t.single_side) {
+        if (cur.target.as_str(), cur.target_from, cur.match_to.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners, cur.miter, cur.single_side) != (t.target.as_str(), t.target_from, t.match_to.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners, t.miter, t.single_side) {
             *t.preview.borrow_mut() = None;
-            if cur.target != t.target {
-                // A new typed target applies to the track already clicked.
-                if let Some(s) = t.start.as_mut()
-                    && let Some(b) = self.session.project.boards.get(s.board)
-                    && let Ok(x) = target_for(b, s.net, &t.target, t.mode)
-                {
-                    (s.target, s.tolerance, s.source, s.from) = (x.length, x.tolerance, x.source, x.from);
+            if cur.target != t.target || cur.target_from != t.target_from || cur.match_to != t.match_to {
+                // A new target or source applies to the track already clicked.
+                let chosen = super::tune_target::choice_for_tune(&t);
+                let (typed, matched, mode) = (t.target.clone(), t.match_to.clone(), t.mode);
+                let start = t.start.as_ref().map(|s| (s.board, s.net));
+                if let Some((board, net)) = start && let Some(b) = self.session.project.boards.get(board) {
+                    match super::tune_target::resolve_target(b, net, mode, chosen, &typed, &matched) {
+                        Ok(x) => {
+                            if let Some(s) = t.start.as_mut() {
+                                (s.target, s.tolerance, s.source, s.from, s.match_to) = (x.length, x.tolerance, x.source, x.from, x.match_to);
+                            }
+                            t.refused = None;
+                        }
+                        Err(e) => {
+                            t.start = None;
+                            t.refused = Some(e);
+                        }
+                    }
                 }
             }
         }
@@ -1220,13 +1235,10 @@ impl Shell {
                 }
                 length_rows(ui, &v.net, v.length, v.partner.as_ref().map(|(n, l)| (n.as_str(), *l)), units_mm);
                 rows::say(ui, "In Pattern", "The bumps alone", &length(v.pattern, units_mm), ink);
-                let target_now = if e.target_changed { e.settings.target } else { v.target.or(e.settings.target) };
-                let mut target = target_now.map(|x| format!("{}mm", mm(x))).unwrap_or_default();
-                if tool_rows::length(ui, "Target", "The length to reach. Changing it makes this length the target", &mut target, "From rules", units_mm)
-                    && let Some(x) = len(&target)
-                {
-                    e.set_target(x);
-                }
+                let target_now = if e.target_changed && e.settings.target_from == TargetFrom::Manual { e.settings.target } else { v.target.or(e.settings.target) };
+                let allow_source = !matches!(&self.tool, Tool::Tune(t) if t.mode == Mode::Skew);
+                let board = self.session.project.boards.get(e.board).map(|b| &**b);
+                super::tune_target::edit_controls(ui, e, target_now, board, allow_source, units_mm);
                 if let Some(target) = v.target {
                     let diff = v.difference.unwrap_or(v.length - target);
                     let ok = diff.abs() <= v.tolerance.max(1_000);
@@ -1986,7 +1998,7 @@ mod tests {
     fn pattern_keys_step_size_miter_corners_and_single_side() {
         let settings = TuningSettings { amplitude: nm(1.0), space: nm(0.5), corners: TuningCorners::MiteredLines, miter: 30.0, style: TuningStyle::Sawtooth, size: TuningSize::Manual, target_from: TargetFrom::Manual, ..Default::default() };
         let mut t = Tune::new(Mode::Single);
-        t.edit = Some(Edit { board: 0, id: 7, settings, target_changed: false, preview: RefCell::default(), run: None });
+        t.edit = Some(Edit { board: 0, id: 7, settings, target_changed: false, match_to: None, preview: RefCell::default(), run: None });
         assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Amplitude 1.200 mm"));
         assert_eq!(t.step("3", nm(0.2)).as_deref(), Some("Space 0.400 mm"));
         assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Miter 40%"));
