@@ -6,15 +6,12 @@ use coppercraft_altium::pcb::{Arc, Fill, OutlineVertex, PcbDoc, Primitive, PropR
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::render_new;
 use coppercraft_model::Project;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MIL: i32 = 10_000;
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-keepout-nets-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn read(dir: &Path, doc: &PcbDoc) -> Project {
@@ -179,11 +176,11 @@ fn net_specific_keepouts_keep_their_net_exceptions_and_other_nets() {
     };
     assert_eq!(records(&doc), expected, "the fixture");
 
-    let p = read(&folder("in"), &doc);
+    let p = read(folder("in").path(), &doc);
     let round_trip = |p: &Project, name: &str| {
         let (files, _) = render_new(p).unwrap();
         let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-        let back = read(&folder(name), &doc);
+        let back = read(folder(name).path(), &doc);
         (doc, back)
     };
     let (now, back) = round_trip(&p, "out");

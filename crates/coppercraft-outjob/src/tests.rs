@@ -1,13 +1,13 @@
 use super::*;
 use std::io::Read;
 
-fn led_project() -> coppercraft_model::Project {
+pub(super) fn led_project() -> coppercraft_model::Project {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-outjob-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
@@ -81,7 +81,7 @@ fn default_fab_runs_on_led_board() {
         assert_eq!(pages(&b), count, "{n}");
     }
     let fab = coppercraft_render::pdf::text(&pdf("Fab Drawing"));
-    for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Dk)", "(Fabrication drawing)", "(PTH)", "HASL"] {
+    for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Dk)", "(Fabrication drawing)", "(Round)", "HASL"] {
         assert!(fab.contains(t), "{t}");
     }
     let asm = coppercraft_render::pdf::text(&pdf("Assembly Drawing"));
@@ -126,6 +126,89 @@ fn default_fab_runs_on_led_board() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A board with round holes, plated and non-plated slots, and a mounting hole: the readme and the
+/// fabrication drawing show the same drill table rows and total.
+#[test]
+fn the_readme_and_fab_drawing_show_the_same_drill_table_with_slots() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Hole, Kind, Layer, Pad, PadShape};
+    let mut p = led_project();
+    let hole = |x, diameter: f64, slot: Option<f64>, plated| Kind::Pad(Pad {
+        name: "H".into(),
+        at: pt(mm(x), mm(3.0)),
+        angle: 0.0,
+        layer: Layer::MultiLayer,
+        shape: PadShape::Round,
+        size: pt(mm(diameter.max(slot.unwrap_or(0.0))), mm(diameter)),
+        bottom: None,
+        mid: None,
+        expansion: Default::default(),
+        hole: Some(Hole { diameter: mm(diameter), slot: slot.map(mm), plated }),
+        net: None,
+    });
+    let before = coppercraft_gerber::drills(&p.boards[0]).len();
+    for kind in [
+        hole(2.0, 1.11, None, true),
+        hole(3.0, 1.11, None, true),
+        hole(4.0, 2.22, None, false),
+        hole(5.0, 1.33, Some(3.33), true),
+        hole(6.0, 0.77, Some(2.77), false),
+    ] {
+        add(&mut p.boards[0].items, kind);
+    }
+    let b = &p.boards[0];
+    let drills = coppercraft_gerber::drills(b);
+    let rows = coppercraft_gerber::table::drill_rows(&drills);
+    let total: usize = rows.last().unwrap()[3].parse().unwrap();
+    assert_eq!((drills.len(), total), (before + 5, before + 5), "{rows:?}");
+    let row = |size: &str| rows.iter().find(|r| r[0] == size).unwrap_or_else(|| panic!("{size} in {rows:?}"));
+    let cells = |size: &str| row(size).iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(cells("1.33 x 3.33"), ["1.33 x 3.33", "Slot", "Yes", "1"]);
+    assert_eq!(cells("0.77 x 2.77"), ["0.77 x 2.77", "Slot", "No", "1"]);
+    assert_eq!(cells("2.22"), ["2.22", "Round", "No", "1"]);
+    assert_eq!(cells("1.11"), ["1.11", "Round", "Yes", "2"]);
+    let readme = crate::fabnotes::readme(b, &[]);
+    let table = readme.split_once("DRILL TABLE\n").unwrap().1.split_once("\nFILES").unwrap().0;
+    let readme_total: usize = table.lines().find(|l| l.starts_with("Total")).unwrap().split_whitespace().last().unwrap().parse().unwrap();
+    assert_eq!(readme_total, total, "{readme}");
+    for (size, shape, plated) in [("1.33 x 3.33", "Slot", "Yes"), ("0.77 x 2.77", "Slot", "No"), ("2.22", "Round", "No"), ("1.11", "Round", "Yes")] {
+        let line = table.lines().find(|l| l.starts_with(size)).unwrap_or_else(|| panic!("{size} in {table}"));
+        assert!(line.contains(shape) && line.contains(plated), "{line}");
+    }
+    let drawing = coppercraft_render::pdf::text(&crate::pdfs::fab_drawing(&p, 0, "2026-12-25").unwrap());
+    assert!(drawing.contains(&format!("({total}) Tj")), "total {total} in the fab drawing");
+    for cell in ["1.33 x 3.33", "Slot", "0.77 x 2.77", "2.22", "Round", "No", "Yes"] {
+        assert!(drawing.contains(&format!("({cell}) Tj")), "cell {cell} in the fab drawing");
+    }
+}
+
+/// The pick and place header has the local date and time, and the same revision text as the fab drawing.
+#[test]
+fn pick_and_place_and_fab_drawing_share_the_revision_and_local_time() {
+    use coppercraft_model::Param;
+    let mut p = led_project();
+    p.params.push(Param { name: "Revision".into(), value: "abc1234+".into() });
+    let mut warnings = vec![];
+    let before = coppercraft_model::date::today();
+    let pnp = crate::outputs::pnp(&p, &p.boards[0], None, &PnpSettings::default(), &mut warnings).unwrap();
+    let after = coppercraft_model::date::today();
+    // Fixed time: 2026-12-25 00:00 UTC is 09:00 on the 25th at UTC+9.
+    let (date, time) = crate::run::parts_at(1_798_156_800, 9 * 3600);
+    let header = crate::outputs::pnp_header(&p, &crate::run::revision(&p), None, &date, &time, Units::Mm);
+    assert!(header.contains("\"Date:       25/12/26\"") && header.contains("\"Time:       09:00\"") && header.contains("\"Revision:   abc1234+\""), "{header}");
+    assert!(pnp.contains("\"Revision:   abc1234+\""), "{pnp}");
+    let fab = coppercraft_render::pdf::text(&crate::pdfs::fab_drawing(&p, 0, "2026-12-25").unwrap());
+    assert!(fab.contains("(abc1234+)"), "{fab}");
+    let want = |d: &str| format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]);
+    assert!(pnp.contains(&format!("\"Date:       {}\"", want(&before))) || pnp.contains(&format!("\"Date:       {}\"", want(&after))), "{pnp}");
+    // Without a Revision parameter both show "-", never "Not in VersionControl".
+    p.params.retain(|q| !q.name.eq_ignore_ascii_case("Revision"));
+    let pnp = crate::outputs::pnp(&p, &p.boards[0], None, &PnpSettings::default(), &mut warnings).unwrap();
+    assert!(pnp.contains("\"Revision:   -\"") && !pnp.contains("Not in VersionControl"), "{pnp}");
+    let fab = coppercraft_render::pdf::text(&crate::pdfs::fab_drawing(&p, 0, "2026-12-25").unwrap());
+    assert!(fab.contains("(-) Tj"), "{fab}");
+}
+
 #[test]
 fn the_readme_lists_via_protection() {
     use coppercraft_geom::{mm, pt};
@@ -136,7 +219,7 @@ fn the_readme_lists_via_protection() {
     let notes = |protections: &[Option<ViaProtection>]| {
         let mut b = Board::default();
         b.items = protections.iter().enumerate().map(|(i, &p)| via(i as f64, p)).collect::<Vec<_>>().into_iter().map(Into::into).collect();
-        crate::fabnotes::readme(&b, &[], &[])
+        crate::fabnotes::readme(&b, &[])
     };
     let typed = notes(&[Some(ViaProtection::VII), Some(ViaProtection::VII), Some(ViaProtection::Ib)]);
     assert!(typed.contains("Via protection (IPC-4761)\n"), "{typed}");
@@ -194,7 +277,8 @@ fn gerber_layer_filter_and_mil_units() {
     let rep = run(&job, &p, 0, &root, None).unwrap();
     assert_eq!(rep.outputs[0].files.len(), 1);
     let pnp = std::fs::read_to_string(root.join("a/pnp.csv")).unwrap();
-    assert!(pnp.contains("1000.0000") || pnp.contains("157.4803"), "{pnp}");
+    assert!(pnp.contains("\"Units used: mil\"") && pnp.contains("\"Center-X(mil)\",\"Center-Y(mil)\""), "{pnp}");
+    assert!(pnp.contains("\"157.4803mil\""), "{pnp}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -221,14 +305,23 @@ fn an_output_builds_its_own_variant_over_the_jobs() {
 
 #[test]
 fn bom_warns_about_missing_mpn() {
-    let p = led_project();
+    let mut p = led_project();
     let root = scratch("mpn");
+    for c in &mut p.boards[0].components {
+        if c.designator == "C1" {
+            c.params.retain(|q| q.name != "MPN");
+        }
+    }
+    for i in &mut p.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind && c.designator == "C1" {
+            c.params.retain(|q| q.name != "MPN");
+        }
+    }
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
-    // Not asserting on the library's MPNs, only that warnings are well formed.
-    for w in rep.warnings() {
-        assert!(!w.is_empty());
-    }
+    let warnings: Vec<&str> = rep.warnings().collect();
+    assert!(warnings.iter().all(|w| !w.is_empty()), "{warnings:?}");
+    assert!(warnings.iter().any(|w| *w == "no MPN: C1"), "{warnings:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -975,14 +1068,10 @@ fn each_board_of_a_project_gets_its_own_output_folders() {
     second.name = "Second".into();
     p.boards.push(second.into());
     let (a, b) = (folder(&p, 0), folder(&p, 1));
-    assert_eq!(a, format!("{alone}-{}", clean_name(&p.boards[0].name)));
+    assert_eq!(a, format!("{alone}-LED_Board"));
     assert_eq!(b, format!("{alone}-Second"));
     p.boards[1].name = p.boards[0].name.clone();
     assert_ne!(folder(&p, 0), folder(&p, 1));
-}
-
-fn clean_name(s: &str) -> String {
-    s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
 }
 
 #[test]
@@ -1100,7 +1189,7 @@ fn the_job_file_and_readme_list_only_the_layers_written() {
                     assert_eq!(names, &written, "{name}");
                 }
                 let notes = text(report.outputs.last().unwrap());
-                assert!(notes.contains("PTH    T"), "{name}: the drill table is for the whole board\n{notes}");
+                assert!(notes.contains("DRILL TABLE\nSize (mm)  Shape  Plated  Count") && notes.contains("Round"), "{name}: the drill table is for the whole board\n{notes}");
             }
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -1142,11 +1231,12 @@ fn ipc2581_follows_the_mask_and_paste_of_the_jobs_gerbers() {
 #[test]
 fn an_unknown_gerber_layer_is_refused_with_the_names() {
     let g = |layers: &[&str], exclude: &[&str]| vec![vec![("G", Kind::Gerber(GerberSettings { layers: layers.iter().map(|l| l.to_string()).collect(), exclude: exclude.iter().map(|l| l.to_string()).collect(), ..Default::default() }))]];
+    let refused_root = scratch("unknown");
     for (layers, exclude, bad) in [(&["F_Cu", "Top Layer"][..], &[][..], "Top Layer"), (&[], &["F_Pastes"], "F_Pastes"), (&["In0_Cu"], &[], "In0_Cu"), (&["Mechanical_9"], &[], "Mechanical_9")] {
         let err = run_outputs("unknown", g(layers, exclude), None).unwrap_err().to_string();
         assert!(err.contains(bad) && err.contains("Edge_Cuts") && err.contains("V_Score"), "{err}");
+        assert!(!refused_root.join("a").exists(), "{bad}");
     }
-    assert!(!scratch("unknown").join("a").exists());
     let (root, report) = run_outputs("unknown", g(&["f_cu", "In1_Cu"], &["Mechanical_1"]), None).unwrap();
     let o = &report.outputs[0];
     assert!(o.files.len() == 1 && o.files[0].ends_with("-F_Cu.gbr"), "{:?}", o.files);

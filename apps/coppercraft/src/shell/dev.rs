@@ -15,7 +15,12 @@
 //! (mils, default the view centre) a little further each frame without dropping it; both also
 //! print the time of the click or drag step itself ("op ms"). A "fps stages ms" line gives each
 //! stage's mean ms a frame (see stages.rs and docs/performance.md). `tabs` switches to the next
-//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
+//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch. `zoom`
+//! turns the wheel over `COPPERCRAFT_FPS_AT`, from the view to a pad's size and back, and `move` moves
+//! the pointer round it (after `COPPERCRAFT_CLICKS="cmd:pcb.route.interactive;x,y"` that routes).
+//! Timing runs do not wait for the screen: fps_paint.rs draws and times their frames.
+//! The canvas frame timer is left out of these headless runs, unless `COPPERCRAFT_FRAME_TIMES=1`
+//! is set: it then shows the same made-up set of frames every time, for a repeatable picture.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
@@ -176,14 +181,16 @@ fn lint(c: &str) -> Result<(), String> {
 /// A COPPERCRAFT_FPS run: frames left, and per frame the time since the last frame and the time
 /// spent drawing the canvas.
 pub struct Fps {
-    left: u32,
-    total: u32,
+    pub(super) left: u32,
+    pub(super) total: u32,
     last: Option<std::time::Instant>,
-    base: Option<(egui::Pos2, f32)>,
+    pub(super) base: Option<(egui::Pos2, f32)>,
     frames: Vec<f32>,
     pub canvas: Vec<f32>,
-    /// `pan`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
-    mode: String,
+    /// `pan`, `zoom`, `move`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
+    pub(super) mode: String,
+    /// The passes egui had run when the count began.
+    pub(super) passes: u64,
     /// The time of each frame's click or drag step.
     op: Vec<f32>,
 }
@@ -199,8 +206,9 @@ fn stats(v: &mut [f32]) -> String {
         return "none".into();
     }
     v.sort_by(f32::total_cmp);
-    let at = |q: f32| v[((v.len() - 1) as f32 * q) as usize];
-    format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
+    let at = |q: f64| v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1];
+    let (mean, _, max) = super::frame_times::mean_min_max(v.iter().copied()).unwrap_or((0.0, 0.0, 0.0));
+    format!("mean {mean:.2} p50 {:.2} p95 {:.2} max {max:.2}", at(0.5), at(0.95))
 }
 
 impl Dev {
@@ -214,7 +222,7 @@ impl Dev {
 
 /// A run that times `total` frames of `mode`.
 fn timing(total: u32, mode: String) -> Fps {
-    Fps { left: total, total, last: None, base: None, frames: vec![], canvas: vec![], mode, op: vec![] }
+    Fps { left: total, total, last: None, base: None, frames: vec![], canvas: vec![], mode, passes: 0, op: vec![] }
 }
 
 impl Shell {
@@ -247,8 +255,6 @@ impl Shell {
     }
 
     fn dev_clicks(&mut self, ctx: &egui::Context) {
-        let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
             return self.dev_refuse(why);
         }
@@ -257,6 +263,10 @@ impl Shell {
             if slow_frame_ms().is_some() {
                 eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
             }
+            // Read for each step: a `view:` before it changes how far a click reaches.
+            let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
+            let nm = crate::view::NM_PER_MIL;
+            let tol = (8.0 / zoom * nm).clamp(1.0, FAR as f32 * nm) as coppercraft_model::geom::Coord;
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -288,6 +298,8 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
+            // Taken in by the tool as it draws.
+            (matches!(self.tool, super::tools::Tool::Tune(_)) && (self.tune.preview_try.borrow().busy() || self.tune.edit_try.borrow().busy()), "a tuning preview"),
             (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
@@ -339,7 +351,6 @@ impl Shell {
     /// One `COPPERCRAFT_CLICKS` step. A step it cannot read is refused with the fix, so a typo
     /// never passes silently as a step that did nothing.
     fn dev_step(&mut self, c: &str, steps: &mut std::vec::IntoIter<String>, tol: coppercraft_model::geom::Coord) -> Result<(), String> {
-        lint(c)?;
         let bad = |fix: &str| -> Result<(), String> { Err(format!("`{c}` is not a step: {fix}")) };
         let c = c.to_string();
         if c.is_empty() {
@@ -352,15 +363,8 @@ impl Shell {
             self.dev.clicks = steps.collect();
             return Ok(());
         }
-        if c.starts_with("ui:") || c.starts_with("dbl:") || c.starts_with("rui:") {
-            return bad("give the window point in logical pixels, as ui:120,40");
-        }
         if let Some((key, v)) = c.split_once(':').filter(|(k, _)| *k == "shift" || *k == "ctrl") {
-            let on = match v.trim() {
-                "on" => true,
-                "off" => false,
-                _ => return bad(&format!("use {key}:on or {key}:off")),
-            };
+            let on = v.trim() == "on";
             if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
@@ -509,6 +513,7 @@ impl Shell {
         f.left -= 1;
         if k == 0 {
             super::stages::start();
+            f.passes = ctx.cumulative_pass_nr();
         }
         let tol = (8.0 / z * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         let at = |q: egui::Pos2| Point { x: mil(q.x as f64), y: mil(q.y as f64) };
@@ -529,11 +534,7 @@ impl Shell {
             }
             // Press on the object, then move it a further 50 mil each frame, back and forth.
             "drag" => {
-                let from = std::env::var("COPPERCRAFT_FPS_AT").ok().and_then(|v| {
-                    let (x, y) = v.split_once(',')?;
-                    Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
-                });
-                let from = from.unwrap_or(c);
+                let from = super::fps_modes::fps_at().unwrap_or(c);
                 if k == 0 {
                     self.drag_begin(at(from), tol);
                     if self.drag.is_none() {
@@ -544,6 +545,9 @@ impl Shell {
                 let to = from + egui::vec2(50.0 * if step < 20.0 { step } else { 40.0 - step }, 0.0);
                 timed(self, &|s| s.drag_preview(at(to)));
             }
+            // The wheel turns in `fps_raw`, as real input.
+            "zoom" => {}
+            "move" => self.dev.cursor = Some(at(super::fps_modes::path(k, c, z))),
             _ => {
                 let Some(doc) = self.docs.get_mut(self.active) else { return };
                 // Pan a circle of 300 px about the fitted view while zooming between 1x and 8x of it.
@@ -567,12 +571,13 @@ impl Shell {
             let canvas = stats(&mut f.canvas);
             eprintln!("fps stages ms {}", super::stages::take(f.frames.len()));
             eprintln!(
-                "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {}",
+                "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {} passes {:.2}",
                 f.mode,
                 f.frames.len(),
                 stats(&mut f.frames),
                 if canvas == "none" { why } else { "" },
-                stats(&mut f.op)
+                stats(&mut f.op),
+                (ctx.cumulative_pass_nr() - f.passes) as f32 / f.total.max(2).saturating_sub(1) as f32
             );
             // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
             match self.dev.shot.take() {
@@ -678,6 +683,7 @@ impl Shell {
     /// Play a `ui:`, `type:` or `press:` step as raw input: move, press and release over three
     /// frames for a click, one frame for text or a key, then a frame for the UI to answer.
     pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
+        self.fps_raw(raw);
         let Some((step, n)) = self.dev.raw.as_mut() else { return };
         let click = matches!(step, Raw::Click(..) | Raw::RightClick(..));
         if click && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
@@ -759,6 +765,28 @@ mod tests {
     }
 
     #[test]
+    fn a_click_after_a_view_step_reaches_as_far_as_that_zoom_shows() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).unwrap();
+        s.docs[s.active].zoom = 0.05;
+        // 40 mil from the pad is 120 pixels at 3 pixels per mil: the track starts where clicked.
+        run(&mut s, "view:2000,2000,3;cmd:pcb.route.interactive;2040,2000");
+        let pad = coppercraft_model::geom::pt(50_800_000, 50_800_000);
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if points.first().is_some_and(|p| *p != pad)), "the start jumped to the pad");
+    }
+
+    #[test]
+    fn a_click_after_a_tiny_view_zoom_still_reaches_the_pad() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).expect("place the pad");
+        run(&mut s, "view:2000,2000,1e-30;2040,2000");
+        assert!(s.dev.refused.is_none(), "{:?}", s.dev.refused);
+        assert!(!s.session.selection.is_empty(), "the click picked nothing");
+    }
+
+    #[test]
     fn a_step_it_cannot_read_is_refused_with_the_fix_and_the_rest_are_dropped() {
         let mut s = Shell::new(&egui::Context::default(), None);
         run(&mut s, "ctrl:on;shift:on;@10,20;view:0,0,0.5");
@@ -780,6 +808,12 @@ mod tests {
             run(&mut s, &format!("ctrl:on;{step}"));
             assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
         }
+    }
+
+    #[test]
+    fn a_small_run_reports_its_highest_frame_as_p95() {
+        assert_eq!(super::stats(&mut [1.0, 100.0]), "mean 50.50 p50 1.00 p95 100.00 max 100.00");
+        assert_eq!(super::stats(&mut [1.0, 2.0, 3.0]), "mean 2.00 p50 2.00 p95 3.00 max 3.00");
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct RulesEditor {
     folds: BTreeSet<String>,
     /// The net eyedropper was waiting for a click last frame, so an Esc is its own.
     picking: bool,
+    /// Values the form does not show that edits replaced, to tell about once applied.
+    replaced: Vec<String>,
     status: Option<(bool, String)>,
 }
 
@@ -59,11 +61,6 @@ enum Action {
     Export,
 }
 
-/// A length in the dialog's units, trimmed.
-fn show_len(nm: i64, mm: bool) -> String {
-    super::panels::len_number(nm, mm)
-}
-
 /// What was typed into a length field: a bare number is in the dialog's units.
 fn read_len(text: &str, mm: bool) -> Option<i64> {
     let t = text.trim();
@@ -71,16 +68,27 @@ fn read_len(text: &str, mm: bool) -> Option<i64> {
         return parse_length(t);
     }
     let v: f64 = t.parse().ok()?;
-    Some((if mm { v * 1e6 } else { v * 25_400.0 }).round() as i64)
+    let nm = if mm { v * 1e6 } else { v * 25_400.0 };
+    if !nm.is_finite() {
+        return None;
+    }
+    i64::try_from(nm.round() as i128).ok()
 }
 
-/// Set `key` and keep Altium's twin keys in step (the generic clearance, per-layer widths).
-fn set_value(r: &mut Rule, key: &str, value: String) {
+/// Set `key`, keeping Altium's twin keys in step, and say which hidden values it replaced.
+fn set_value(r: &mut Rule, key: &str, value: String) -> Vec<(String, String)> {
     if r.kind() == RuleKind::Clearance && key == "GAP" {
         r.set_gap(&value);
+        vec![]
     } else {
-        r.set_everywhere(key, &value);
+        r.set_everywhere(key, &value)
     }
+}
+
+/// Whether a rule's scopes cover every object, so it is board-wide.
+fn covers_everything(r: &Rule) -> bool {
+    let all = |q: &str| q.trim().is_empty() || q.trim().eq_ignore_ascii_case("all");
+    all(r.scope1()) && (!r.kind().is_binary() || all(r.scope2()))
 }
 
 /// `Name` unused in `rules`: `Clearance`, `Clearance_1`, ...
@@ -95,6 +103,20 @@ fn free_name(rules: &[Rule], base: &str) -> String {
 impl RulesEditor {
     fn dirty(&self) -> bool {
         self.draft != self.base
+    }
+
+    /// Set a value of rule `i`, noting any values its form does not show that it replaced.
+    fn replace_value(&mut self, i: usize, key: &str, value: String) {
+        let lost = set_value(&mut self.draft[i], key, value);
+        if lost.is_empty() {
+            return;
+        }
+        let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
+        let shown: Vec<String> = lost.into_iter().take(3).map(|(k, v)| format!("{k} {v}")).collect();
+        let note = format!("rule `{}` had other values of its own ({}{more}). {key} now applies everywhere: Undo brings them back", self.draft[i].name(), shown.join(", "));
+        if !self.replaced.contains(&note) {
+            self.replaced.push(note);
+        }
     }
 
     /// Show `s`, with the tree open down to it.
@@ -133,9 +155,11 @@ impl RulesEditor {
     /// Put rule `i` at place `at` (0 wins) among its kind, numbering them 1, 2, ...
     fn move_to(&mut self, i: usize, at: usize) {
         let mut order = self.ranked(&self.draft[i].kind());
-        let Some(from) = order.iter().position(|&j| j == i).filter(|from| *from != at) else { return };
-        order.remove(from);
-        order.insert(at.min(order.len()), i);
+        let Some(from) = order.iter().position(|&j| j == i) else { return };
+        if from != at {
+            order.remove(from);
+            order.insert(at.min(order.len()), i);
+        }
         for (p, j) in order.into_iter().enumerate() {
             self.draft[j].set_priority(p as i64 + 1);
         }
@@ -146,10 +170,11 @@ impl RulesEditor {
             self.status = Some((false, "Pick a kind of rule in the tree first".into()));
             return;
         };
+        let order = self.ranked(&kind);
         // Start from the lowest-priority rule of the kind, or the starter rule, as Altium copies defaults.
-        let template = self.ranked(&kind).last().map(|&i| self.draft[i].clone()).or_else(|| RuleSet::starter().rules.into_iter().find(|r| r.kind() == kind));
+        let template = order.last().map(|&i| self.draft[i].clone()).or_else(|| RuleSet::starter().rules.into_iter().find(|r| r.kind() == kind));
         let name = free_name(&self.draft, kind.name());
-        let priority = self.ranked(&kind).len() as i64 + 1;
+        let priority = order.len() as i64 + 1;
         let mut r = Rule::new(kind.clone(), &name, priority);
         if let Some(t) = template {
             let common = coppercraft_model::rules::rule::COMMON_KEYS;
@@ -158,7 +183,10 @@ impl RulesEditor {
             }
         }
         self.draft.push(r);
-        self.select(Sel::Rule(self.draft.len() - 1));
+        let i = self.draft.len() - 1;
+        let trailing = order.iter().rev().take_while(|&&j| covers_everything(&self.draft[j])).count();
+        self.move_to(i, order.len() - trailing);
+        self.select(Sel::Rule(i));
     }
 
     /// Delete rule `i` and show what is left of its kind.
@@ -289,15 +317,31 @@ impl Shell {
         let rules: Vec<serde_json::Value> = ed.draft.iter().map(|r| serde_json::to_value(r).unwrap_or_default()).collect();
         match self.session.run("rules.replace", json!({"board": ed.board, "rules": rules})) {
             Ok(_) => {
-                self.messages.push(format!("Rules: applied {} rules to board {}", self.rules_ed.draft.len(), self.rules_ed.board));
+                let (len, board) = (self.rules_ed.draft.len(), self.rules_ed.board);
+                let notes = std::mem::take(&mut self.rules_ed.replaced);
+                self.messages.push(format!("Rules: applied {len} rules to board {board}"));
+                for note in &notes {
+                    self.messages.push(format!("Rules: warning: {note}"));
+                }
                 self.rules_ed.base = self.rules_ed.draft.clone();
-                self.rules_ed.status = Some((true, "Applied".into()));
+                self.rules_ed.status = Some((true, if notes.is_empty() { "Applied".into() } else { "Applied with warnings: see Log".into() }));
                 true
             }
             Err(e) => {
                 self.rules_ed.status = Some((false, e.to_string()));
                 false
             }
+        }
+    }
+
+    /// Apply the editor's changes, then read rules from `path` into board `board`.
+    fn rules_import(&mut self, board: usize, path: &std::path::Path) {
+        if !self.rules_apply() {
+            return;
+        }
+        if self.engine("rules.import", json!({"board": board, "path": path})).is_some() {
+            self.open_rules_editor(board);
+            self.rules_ed.status = Some((true, format!("Imported {}", path.display())));
         }
     }
 
@@ -349,13 +393,7 @@ impl Shell {
             Some(Action::Cancel) => self.rules_ed.open = false,
             Some(Action::Import) => {
                 let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Rules", &["RUL", "rul", "ccrules"]).pick_file() else { return };
-                if !self.rules_apply() {
-                    return;
-                }
-                if self.engine("rules.import", json!({"board": board, "path": path})).is_some() {
-                    self.open_rules_editor(board);
-                    self.rules_ed.status = Some((true, format!("Imported {}", path.display())));
-                }
+                self.rules_import(board, &path);
             }
             Some(Action::Export) => {
                 let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium rules", &["RUL"]).add_filter("CopperCraft rules", &["ccrules"]).set_file_name("rules.RUL").save_file() else { return };

@@ -213,15 +213,18 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("name", Kind::Text, true, "Parameter name, such as \"ClassName\" or \"Net Class\"."),
             p("value", Kind::Any, false, "Parameter value, such as \"Power\"; empty removes the parameter."),
             p("type", Kind::Any, false, "Type: String, Boolean, Integer or Float; default String for a new parameter, otherwise unchanged."),
+            p("directive", Kind::Any, false, "\"new\" to put the net in one more class with a directive of its own, or the id of the one directive on `sheet` to change; default the net's first."),
+            p("old_value", Kind::Text, false, "Value to change, when `directive` has the parameter more than once."),
         ] }),
         "sch.place.port" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),
-            p("at", Kind::Point, true, "Connection point [x, y]."),
+            p("at", Kind::Point, true, "Point [x, y] the held end sits on; see `hold`."),
             p("name", Kind::Text, true, "Port name."),
             p("io", Kind::Choice(&["unspecified", "output", "input", "bidirectional", "off_sheet"]), false, "Port direction; default \"unspecified\"."),
             p("width", Kind::Length, false, "Port width; default fits the name, at least 400mil, in 100mil steps."),
             p("height", Kind::Length, false, "Port height; default 100mil."),
             p("vertical", Kind::Yes, false, "Stand the port up; default false."),
+            p("hold", Kind::Choice(&["left", "right"]), false, "End of the port that sits on `at`: \"left\" (the usual) or \"right\" (its far end); left out, a wire or pin end running right of `at` holds the right end."),
         ] }),
         "sch.place.sheet_symbol" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),
@@ -276,10 +279,10 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "sch.place.harness_connector" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),
             p("at", Kind::Point, true, "Top left corner [x, y]."),
-            p("type", Kind::Text, true, "Harness type name, such as \"SPI\"."),
+            p("type", Kind::Text, true, "Harness type name, such as \"SPI\" or \"HDMI\"; a built-in type is added to the project when missing."),
             p("side", Kind::Choice(&["left", "right", "top", "bottom"]), false, "Side the signal harness leaves from; default \"right\"."),
             p("size", Kind::Point, false, "Connector size [width, height]; default fits the entries."),
-            p("entries", Kind::Any, false, "List of signal names; default the type's signals (an unknown type needs them)."),
+            p("entries", Kind::Any, false, "List of signal names, or part of the type's signals; default the type's signals (an unknown type needs them)."),
         ] }),
         "sch.place.harness_entry" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),

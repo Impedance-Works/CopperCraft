@@ -11,6 +11,7 @@
 
 use super::nettools::board_ref;
 use super::tuning_drc::{faults, kind_name, new_faults};
+use super::tuning::with_unchecked;
 use super::tuning_inter_apply;
 use super::Len;
 use crate::{Command, Error, Result, Session, params};
@@ -332,13 +333,35 @@ fn overshoots_target(after: Coord, target: Coord, tolerance: Coord) -> bool {
     after > target.saturating_add(tolerance)
 }
 
-fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion) -> Result<Value> {
+/// Where Fix All has come to: the words for this round, rounds done and the most there can be.
+pub(super) type At<'a> = (&'a str, usize, usize);
+
+/// [`progress::go_on`], as this command's refusal.
+pub(super) fn go_on((step, done, total): At) -> Result<()> {
+    progress::go_on(step, done, total).map_err(Error::Refused)
+}
+
+/// Whether `e` is the refusal of a cancelled command.
+pub(super) fn cancelled(e: &Error) -> bool {
+    matches!(e, Error::Refused(msg) if msg == "cancelled")
+}
+
+/// `check`, a rule check of `net`, said before and after it: a check takes long and cannot stop
+/// half way, so a Cancel pressed during it is heeded as soon as it ends.
+pub(super) fn checked<T>((step, done, total): At, when: &str, net: &str, check: impl FnOnce() -> T) -> Result<T> {
+    go_on((&format!("{step}: checking design rules {when} tuning {net}"), done, total))?;
+    let out = check();
+    go_on((&format!("{step}: checked design rules {when} tuning {net}"), done, total))?;
+    Ok(out)
+}
+
+fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion, at: At) -> Result<Value> {
     let track = fresh.track.ok_or_else(|| Error::Refused(format!("no track to lengthen for the suggestion on net {}: {}", fresh.net.0, fresh.reason.clone().unwrap_or_default())))?;
     let range = fresh.range.ok_or_else(|| Error::Refused(format!("the suggestion on track {} has no run range to tune", track.0)))?;
     let b = board_ref(s, board)?;
     let net_name = b.net_name(fresh.net).ok_or_else(|| Error::Refused(format!("no net {} on board {board}", fresh.net.0)))?.to_string();
     let before_len = coppercraft_drc::net_length(b, fresh.net);
-    let before_faults = faults(b);
+    let before_faults = checked(at, "before", &net_name, || faults(b))?;
     let target = fresh.target;
     let tolerance = own_tolerance(b, fresh.net);
     let params = json!({
@@ -394,7 +417,7 @@ fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion) -> Result<V
             return Err(Error::Refused(format!("tuning pattern {pid} is not on {net_name}; nothing was changed")));
         }
     }
-    let after_faults = faults(b);
+    let after_faults = checked(at, "after", &net_name, || faults(b))?;
     let added = new_faults(&before_faults, &after_faults);
     if !added.is_empty() {
         let why: Vec<String> = added.iter().take(3).map(|v| format!("{}: {}", kind_name(v.kind), v.message)).collect();
@@ -439,11 +462,9 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
             )));
         }
         let step = format!("Fixing pair {} (round {} of {MAX_FIX_ALL_STEPS})", pair.name, out.len() + 1);
-        if !progress::report(&step, out.len(), MAX_FIX_ALL_STEPS) {
-            return Err(Error::Refused("cancelled".into()));
-        }
+        go_on((&step, out.len(), MAX_FIX_ALL_STEPS))?;
         let pick = fresh.iter().find(|s| actionable(s)).cloned().ok_or_else(|| no_room(pair, &fresh))?;
-        out.push(apply_one(s, board, &pick)?);
+        out.push(apply_one(s, board, &pick, (&step, out.len(), MAX_FIX_ALL_STEPS))?);
     }
     let b = board_ref(s, board)?;
     let limits = group_limits(b);
@@ -457,7 +478,7 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a length tuning suggestion as an editable length tuning pattern, in one undo step. `mode` is \"intra\" (the default: within-pair skew) or \"inter\" (inter-pair and single-net growth for a MatchedLengths group rule). In intra mode `pair` is the differential pair (or one of its nets); give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest in intra mode as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All) in intra mode suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. In inter mode give the full pair or single-net suggestion from pcb.tuning.suggest (as it came, or in `suggestion`); it is revalidated against fresh inter suggestions for its rule (kind, pair, nets, track, target, range and amount must still match) and refused as stale with no change when the board or rules changed, or refused with no room, a split pair or a pair over its own limit. With `all: true` in inter mode give the MatchedLengths group with `group` or `rule` instead of a suggestion: fresh viable suggestions for that group are applied one by one, recomputing the report after every edit, and the whole Fix All is refused with nothing changed if the suggestion report is malformed, any suggestion has a blocking reason, a step fails, or more than 64 edits are needed (exactly 64 is allowed when the group then matches); the result has `all: true`, `rule`/`group`, `applied` and `patterns`. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net or pair and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error; inter pair tuning must grow both lanes equally and keep skew and gap. Nothing is changed when a step is refused, each single apply is one undo step, and Fix All is one undo step. In intra mode `applied` lists each pattern, net, length and target; with `all: true` in either mode `applied` lists every suggestion's result and `patterns` holds all the new ids; a single inter apply returns the suggestion's `rule`/`group`, `kind`, `pair`, `net`, `before`, `after`, `target` and `tuned`.", edits: true,
+cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a length tuning suggestion as an editable length tuning pattern, in one undo step. `mode` is \"intra\" (the default: within-pair skew) or \"inter\" (inter-pair and single-net growth for a MatchedLengths group rule). In intra mode `pair` is the differential pair (or one of its nets); give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest in intra mode as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All) in intra mode suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. In inter mode give the full pair or single-net suggestion from pcb.tuning.suggest (as it came, or in `suggestion`); it is revalidated against fresh inter suggestions for its rule (kind, pair, nets, track, target, range and amount must still match) and refused as stale with no change when the board or rules changed, or refused with no room, a split pair or a pair over its own limit. With `all: true` in inter mode give the MatchedLengths group with `group` or `rule` instead of a suggestion: fresh viable suggestions for that group are applied one by one, recomputing the report after every edit, and the whole Fix All is refused with nothing changed if the suggestion report is malformed, any suggestion has a blocking reason, a step fails, or more than 64 edits are needed (exactly 64 is allowed when the group then matches); the result has `all: true`, `rule`/`group`, `applied` and `patterns`. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net or pair and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error; inter pair tuning must grow both lanes equally and keep skew and gap. Nothing is changed when a step is refused, each single apply is one undo step, and Fix All is one undo step. A MatchedLengths rule that could not be checked is named in `unchecked_lengths` with its reason and fix. In intra mode `applied` lists each pattern, net, length and target; with `all: true` in either mode `applied` lists every suggestion's result and `patterns` holds all the new ids; a single inter apply returns the suggestion's `rule`/`group`, `kind`, `pair`, `net`, `before`, `after`, `target` and `tuned`.", edits: true,
     example: json!({"board": 0, "mode": "intra", "pair": "D", "all": true}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.apply", v)?;
@@ -477,7 +498,9 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
                 return tuning_inter_apply::fix_all(s, a.board, &group);
             }
             let suggestion = a.inter_suggestion();
-            return tuning_inter_apply::apply(s, a.board, &suggestion);
+            let at = ("Applying the inter-pair tuning suggestion (round 1 of 1)", 0, 1);
+            go_on(at)?;
+            return tuning_inter_apply::apply(s, a.board, &suggestion, at);
         }
         let id = a.identity()?;
         if id.is_some() && a.all {
@@ -489,11 +512,11 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
         if a.all {
             let applied = fix_all(s, board, &pair)?;
             let patterns: Vec<u64> = applied.iter().flat_map(|x| x["patterns"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>()).unwrap_or_default()).collect();
-            return Ok(json!({"board": board, "mode": "intra", "pair": name, "all": true, "applied": applied, "patterns": patterns}));
+            let b = board_ref(s, board)?;
+            return Ok(with_unchecked(json!({"board": board, "mode": "intra", "pair": name, "all": true, "applied": applied, "patterns": patterns}), b, &[pair.pos, pair.neg]));
         }
-        if !progress::report(&format!("Applying the suggestion for pair {} (round 1 of 1)", pair.name), 0, 1) {
-            return Err(Error::Refused("cancelled".into()));
-        }
+        let step = format!("Applying the suggestion for pair {} (round 1 of 1)", pair.name);
+        go_on((&step, 0, 1))?;
         let fresh = suggestions(s, board, &pair)?;
         let pick = match id {
             Some(want) => fresh.iter().find(|s| matches_identity(s, &want)).cloned().ok_or_else(|| stale(&pair, &want, &fresh))?,
@@ -504,9 +527,10 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
                 fresh.iter().find(|s| actionable(s)).cloned().ok_or_else(|| no_room(&pair, &fresh))?
             }
         };
-        let done = apply_one(s, board, &pick)?;
+        let done = apply_one(s, board, &pick, (&step, 0, 1))?;
         let patterns: Vec<u64> = done["patterns"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-        Ok(json!({"board": board, "mode": "intra", "pair": name, "all": false, "applied": [done], "patterns": patterns}))
+        let b = board_ref(s, board)?;
+        Ok(with_unchecked(json!({"board": board, "mode": "intra", "pair": name, "all": false, "applied": [done], "patterns": patterns}), b, &[pair.pos, pair.neg]))
     });
 
 #[cfg(test)]

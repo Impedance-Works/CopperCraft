@@ -15,11 +15,12 @@ const SPACE: &str = "\u{ff}";
 /// Around the text, within the box Altium gives it.
 const MARGIN: i64 = 6 * 25_400;
 
-/// Move the dimensions of `b` into `doc`, each as Altium's own or as plain shapes left in `b`.
-pub(super) fn write(b: &mut Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+/// Take the dimensions out of `b`: the records of those written as Altium's own are returned, for
+/// [`add`], and the rest are left in `b` as plain shapes.
+pub(super) fn take(b: &mut Board, doc: &PcbDoc, file: &str, report: &mut Report) -> Vec<RuleRecord> {
     let is = |k: &Kind| matches!(k, Kind::Dimension(_));
     if !b.items.iter().any(|i| is(&i.kind)) && !b.components.iter().any(|c| c.footprint.items.iter().any(|i| is(&i.kind))) {
-        return;
+        return vec![];
     }
     let (mut records, mut drawn, mut shapes) = (vec![], 0, vec![]);
     let cv = Conv { cx: Ctx::new(file, doc, &[]), nets: 0 };
@@ -41,15 +42,22 @@ pub(super) fn write(b: &mut Board, doc: &mut PcbDoc, file: &str, report: &mut Re
         rest.extend(dims.iter().filter_map(|i| if let Kind::Dimension(d) = &i.kind { Some(plain(d)) } else { None }).flatten());
         c.footprint.items = rest;
     }
-    if !records.is_empty() {
-        *report.added.entry("Dimensions6".into()).or_default() += records.len();
-        if let Some(Data::Rules(all)) = doc.streams.get_mut("Dimensions6") {
-            all.items.extend(records);
-        }
-    }
     if drawn > 0 {
         let what = if drawn == 1 { "1 dimension is" } else { &format!("{drawn} dimensions are") };
         report.warnings.push(format!("{file}: {what} written as plain lines and text, which do not follow the board when it changes: check them after an edit in Altium, or place them again there with Place > Dimension"));
+    }
+    records
+}
+
+/// Put `records` in `doc`. Only after the rest of the board is written: it is compared with what
+/// `doc` holds, where they would count as dimensions deleted here.
+pub(super) fn add(records: Vec<RuleRecord>, doc: &mut PcbDoc, report: &mut Report) {
+    if records.is_empty() {
+        return;
+    }
+    *report.added.entry("Dimensions6".into()).or_default() += records.len();
+    if let Some(Data::Rules(all)) = doc.streams.get_mut("Dimensions6") {
+        all.items.extend(records);
     }
 }
 
@@ -66,8 +74,8 @@ fn record(d: &Dimension, cv: &Conv, n: usize) -> Option<RuleRecord> {
     }
     let layer = footprint_layer(cv, None, d.layer)?.1;
     let own = if d.kind == DimKind::Leader { leader(d)? } else { straight(d)? };
+    let refs: &[Point] = if d.kind == DimKind::Leader { &d.points } else { d.points.get(..2)? };
     let mil = |v: i64| fmt_mil(nm_to_units(v));
-    let (from, to) = (d.points[0], d.points[1]);
     let bounds = d.bbox();
     let stroke = (d.text_height / 8).max(100_000.min(d.line_width));
     let mut kv: Vec<(String, String)> = vec![];
@@ -76,12 +84,12 @@ fn record(d: &Dimension, cv: &Conv, n: usize) -> Option<RuleRecord> {
     put(&[("SELECTION", same("FALSE")), ("LAYER", layer.clone()), ("LOCKED", same("FALSE")), ("POLYGONOUTLINE", same("FALSE")), ("USERROUTED", same("TRUE")), ("KEEPOUT", same("FALSE")), ("UNIONINDEX", same("0")), ("PRIMITIVELOCK", same("TRUE"))]);
     put(&[("DIMENSIONLAYER", layer), ("DIMENSIONLOCKED", same("FALSE")), ("OBJECTID", same("13")), ("DIMENSIONKIND", own.code.to_string()), ("DRCERROR", same("FALSE")), ("VINDEXFORSAVE", n.to_string())]);
     put(&[("LX", mil(bounds.min.x)), ("LY", mil(bounds.min.y)), ("HX", mil(bounds.max.x)), ("HY", mil(bounds.max.y))]);
-    put(&[("X1", mil(own.line.0.x)), ("Y1", mil(own.line.0.y)), ("X2", mil(own.line.1.x)), ("Y2", mil(own.line.1.y)), ("TEXTX", mil(own.line.1.x)), ("TEXTY", mil(own.line.1.y)), ("HEIGHT", same(own.height)), ("LINEWIDTH", same("10mil"))]);
+    put(&[("X1", mil(own.line.0.x)), ("Y1", mil(own.line.0.y)), ("X2", mil(own.line.1.x)), ("Y2", mil(own.line.1.y)), ("TEXTX", mil(own.line.1.x)), ("TEXTY", mil(own.line.1.y)), ("HEIGHT", same(own.height)), ("LINEWIDTH", mil(d.line_width))]);
     put(&[("TEXTHEIGHT", mil(d.text_height)), ("TEXTWIDTH", mil(stroke)), ("FONT", same("DEFAULT")), ("STYLE", same("None")), ("TEXTLINEWIDTH", mil(stroke)), ("TEXTPOSITION", same(own.position)), ("TEXTGAP", same("10mil"))]);
     put(&[("TEXTFORMAT", own.format), ("TEXTDIMENSIONUNIT", same(own.unit)), ("TEXTPRECISION", d.precision.to_string()), ("TEXTPREFIX", own.prefix), ("TEXTSUFFIX", own.suffix)]);
     put(&[("ARROWSIZE", mil(d.text_height.min(1_000_000))), ("ARROWLINEWIDTH", mil(d.line_width)), ("ARROWLENGTH", same("100mil")), ("ARROWPOSITION", same("Inside"))]);
-    put(&[("EXTENSIONOFFSET", same("10mil")), ("EXTENSIONLINEWIDTH", mil(d.line_width)), ("EXTENSIONPICKGAP", same("10mil")), ("REFERENCES_COUNT", same("2"))]);
-    for (k, p) in [from, to].iter().enumerate() {
+    put(&[("EXTENSIONOFFSET", same("10mil")), ("EXTENSIONLINEWIDTH", mil(d.line_width)), ("EXTENSIONPICKGAP", same("10mil")), ("REFERENCES_COUNT", refs.len().to_string())]);
+    for (k, p) in refs.iter().enumerate() {
         // On no object: the point is all that is known.
         for (key, v) in [("PRIM", same("-1")), ("OBJECTID", same("-1")), ("OBJECTSTRING", same("NoObject")), ("POINTX", mil(p.x)), ("POINTY", mil(p.y)), ("ANCHOR", same("-1"))] {
             put(&[(&format!("REFERENCE{k}{key}"), v)]);
@@ -127,6 +135,7 @@ fn straight(d: &Dimension) -> Option<Own> {
     let unit = match d.unit {
         DimUnit::Mm => "Millimeters",
         DimUnit::Mil => "Mils",
+        DimUnit::Cm => "Centimeters",
         DimUnit::In => return None,
     };
     let around = format!("{}{}", d.prefix, d.suffix);
@@ -156,15 +165,16 @@ fn straight(d: &Dimension) -> Option<Own> {
     Some(Own { code: 1, line: (start, end), height: "10mil", position: "Auto", format: "10".into(), unit, prefix: spaced(&d.prefix), suffix: spaced(&format!("{shown}{}", d.suffix)), text })
 }
 
-/// With two points and a note of one word: how Altium keeps a space there is not known.
+/// With at least two points and a note of one word: how Altium keeps a space there is not known.
 fn leader(d: &Dimension) -> Option<Own> {
-    let [tip, end] = d.points[..] else { return None };
-    if !d.text.chars().all(|c| c.is_ascii_graphic() && c != '|') {
+    let (tip, end) = (*d.points.first()?, *d.points.last()?);
+    if d.points.len() < 2 || !d.text.chars().all(|c| c.is_ascii_graphic() && c != '|') {
         return None;
     }
     let wide = d.text.chars().count() as i64 * d.text_height + 2 * MARGIN;
-    // Past the end, away from the tip.
-    let x = if end.x < tip.x { end.x - wide } else { end.x + MARGIN };
+    // Past the end, away from the last bend: the same side the drawing puts the shelf on.
+    let prev = d.points[d.points.len() - 2];
+    let x = if end.x < prev.x { end.x - wide } else { end.x + MARGIN };
     let text = (pt(x, end.y - d.text_height * 2 / 3 + MARGIN), 0.0);
     Some(Own { code: 4, line: (tip, end), height: "500mil", position: "UniDirectional", format: d.text.clone(), unit: "Mils", prefix: String::new(), suffix: String::new(), text })
 }

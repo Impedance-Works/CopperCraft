@@ -147,14 +147,6 @@ fn pair_text(p: &pcb::DiffPair) -> String {
     format!("{} / {}", p.positive, p.negative)
 }
 
-/// The first few, and how many more.
-fn few(all: &[String]) -> String {
-    const SHOWN: usize = 6;
-    let more = all.len().saturating_sub(SHOWN);
-    let list = all[..all.len() - more].join(", ");
-    if more > 0 { format!("{list} and {more} more") } else { list }
-}
-
 /// Every change from `old` to `b`, with what each needs.
 fn list(old: &Board, b: &Board, followed: &Followed, names: &HashMap<Id, String>) -> Vec<Change> {
     let some = |t: &str| Some(t.to_string());
@@ -202,7 +194,7 @@ fn list(old: &Board, b: &Board, followed: &Followed, names: &HashMap<Id, String>
     }
     let had: HashSet<&str> = old.nets.iter().map(|n| n.name.as_str()).collect();
     for n in b.nets.iter().filter(|n| !had.contains(n.name.as_str())) {
-        out.push(Change::new(Kind::AddNet, &n.name, None, on_net.get(n.name.as_str()).map(|p| few(p))));
+        out.push(Change::new(Kind::AddNet, &n.name, None, on_net.get(n.name.as_str()).map(|p| crate::commands::footprint::few(p))));
     }
     out.extend(old.nets.iter().filter(|n| b.net(&n.name).is_none()).map(|n| Change::new(Kind::RemoveNet, &n.name, None, some("not in the schematic and not used on the board"))));
     constraints(old, b, &mut out);
@@ -225,7 +217,7 @@ fn constraints(old: &Board, b: &Board, out: &mut Vec<Change>) {
     for c in &b.classes {
         let was = old.classes.iter().find(|o| o.name == c.name);
         if was.is_none() {
-            out.push(Change::new(Kind::AddNetClass, &c.name, None, Some(few(&c.nets))));
+            out.push(Change::new(Kind::AddNetClass, &c.name, None, Some(crate::commands::footprint::few(&c.nets))));
         }
         let had: &[String] = was.map_or(&[], |o| &o.nets);
         out.extend(had.iter().filter(|n| !c.nets.contains(n)).map(|n| member(Kind::RemoveNetClassMember, &c.name, n)));

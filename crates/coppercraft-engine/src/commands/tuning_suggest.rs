@@ -4,6 +4,7 @@
 //! pair's skew and gap, and symmetric growth cannot be proved from a one-member group target.
 
 use super::nettools::{board_ref, layer_label};
+use super::tuning::with_unchecked;
 use crate::{Command, Error, params};
 use coppercraft_drc::GroupNet;
 use coppercraft_model::pcb::{Board, NetId};
@@ -260,7 +261,7 @@ fn intra_pair_error(b: &Board, board: usize, pair: &PairLimits, reason: String) 
     })
 }
 
-cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where to add length without changing the board. `mode` is \"inter\" (the default: inter-pair and single-net growth for resolved MatchedLengths group rules) or \"intra\" (within-pair skew on the board's authoritative differential pairs). In inter mode each suggestion gives its `rule`, `pair` and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from one read-only selector. A run with no room, a rule target that cannot be resolved, a pair over its own limit, or a single net whose pair partner is outside the rule's group comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). Give `group` or `rule` to report one group rule. In intra mode each suggestion for a pair over its own limit gives the lane's `net`/`net_id` and `partner`, the deterministic skew site `position`, its `layer`, the `track`, `range` (two points), `target`, `amount`, `room` and `distance` of the legal run after it, or `reason` when there is no room; give `pair` to report one authoritative pair, otherwise every pair is reported. A pair that cannot be resolved, or has no non-cancelling skew site, refuses with the fix. Only `board` picks the board; nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target.", edits: false, effect: Reads,
+cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where to add length without changing the board. `mode` is \"inter\" (the default: inter-pair and single-net growth for resolved MatchedLengths group rules) or \"intra\" (within-pair skew on the board's authoritative differential pairs). In inter mode each suggestion gives its `rule`, `pair` and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from one read-only selector. A run with no room, a rule target that cannot be resolved, a pair over its own limit, or a single net whose pair partner is outside the rule's group comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). Give `group` or `rule` to report one group rule. In intra mode each suggestion for a pair over its own limit gives the lane's `net`/`net_id` and `partner`, the deterministic skew site `position`, its `layer`, the `track`, `range` (two points), `target`, `amount`, `room` and `distance` of the legal run after it, or `reason` when there is no room; give `pair` to report one authoritative pair, otherwise every pair is reported. A pair that cannot be resolved, or has no non-cancelling skew site, refuses with the fix. Only `board` picks the board; nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` names it with the reason and fix; asking for a rule by name that could not be checked refuses with the same words.", edits: false, effect: Reads,
     example: json!({"board": 0, "mode": "inter"}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.suggest", v)?;
@@ -288,7 +289,11 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 None => limits.pairs.iter().collect(),
             };
             let mut suggestions = vec![];
+            let nets: Vec<NetId> = pairs.iter().flat_map(|p| [p.pair.pos, p.pair.neg]).collect();
             let total = pairs.len();
+            if total == 0 && !progress::report("Suggesting skew tuning (0 of 0 pairs done)", 0, 0) {
+                return Err(Error::Refused("cancelled".into()));
+            }
             for (i, pair) in pairs.into_iter().enumerate() {
                 let step = format!("Suggesting skew tuning for pair {} ({} of {} pairs done)", pair.pair.name, i, total);
                 if !progress::report(&step, i, total) {
@@ -300,7 +305,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                     Err(reason) => suggestions.push(intra_pair_error(b, a.board, pair, reason)),
                 }
             }
-            return Ok(json!({"board": a.board, "mode": "intra", "suggestions": suggestions}));
+            return Ok(with_unchecked(json!({"board": a.board, "mode": "intra", "suggestions": suggestions}), b, &nets));
         }
         let filter = match (a.group.as_deref(), a.rule.as_deref()) {
             (Some(g), Some(r)) if g != r => return Err(Error::Refused(format!("give `group` or `rule`, not two different names (\"{g}\" and \"{r}\")"))),
@@ -321,6 +326,9 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 }
             }
             if !known.contains(&want) {
+                if let Some(u) = coppercraft_drc::unchecked_lengths(b).into_iter().find(|u| u.rule == want) {
+                    return Err(Error::Refused(format!("{} (nothing can be suggested for it until it is checked)", u.not_checked())));
+                }
                 let has = if known.is_empty() { "no MatchedLengths group rule covers routed nets".into() } else { format!("the MatchedLengths group rules are {}", known.join(", ")) };
                 return Err(Error::Refused(format!("no MatchedLengths group rule {want} on board {}: {has}", a.board)));
             }
@@ -336,11 +344,16 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 group.nets.len().saturating_sub(pairs_here)
             })
             .sum();
+        if total == 0 && !progress::report("Suggesting length tuning (0 of 0 nets done)", 0, 0) {
+            return Err(Error::Refused("cancelled".into()));
+        }
         let mut done = 0usize;
+        let mut nets = vec![];
         for group in &limits.inter {
             if let Some(want) = filter && group.rule != want {
                 continue;
             }
+            nets.extend(group.nets.iter().map(|n| n.net));
             let pairs_here: Vec<&PairLimits> = limits.pairs.iter().filter(|p| group.net(p.pair.pos).is_some() && group.net(p.pair.neg).is_some()).collect();
             for pair in &pairs_here {
                 let step = format!("Suggesting length tuning for pair {} ({} of {} nets done)", pair.pair.name, done, total);
@@ -368,5 +381,5 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 }
             }
         }
-        Ok(json!({"board": a.board, "mode": "inter", "suggestions": suggestions}))
+        Ok(with_unchecked(json!({"board": a.board, "mode": "inter", "suggestions": suggestions}), b, &nets))
     });

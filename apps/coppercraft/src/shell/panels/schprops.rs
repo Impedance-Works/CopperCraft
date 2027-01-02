@@ -104,6 +104,15 @@ pub(in crate::shell) fn shown(c: &sch::Component, name: &str) -> Option<bool> {
     }
 }
 
+/// The text that draws a part's value on the sheet: its Comment while that only repeats the value.
+pub(in crate::shell) fn value_text(c: &sch::Component) -> &'static str {
+    let repeats = match coppercraft_model::param(&c.params, "Comment") {
+        Some(v) => coppercraft_model::params::reference_name(v).is_some_and(|n| n.eq_ignore_ascii_case("Value")),
+        None => true,
+    };
+    if repeats && shown(c, "Value").is_none() { "Comment" } else { "Value" }
+}
+
 const EVERY_VIOLATION: &str = "Every violation here";
 
 /// What a No ERC marker can be set to waive: everything, or one kind.
@@ -124,7 +133,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         sch::Kind::Component(c) => {
             let eyed = |name| if one { Ed::Eyed(shown(c, name).is_some()) } else { Ed::Text };
             f(g, "Designator", "designator", eyed("Designator"), c.designator.clone());
-            f(g, "Value", "value", eyed("Value"), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string());
+            f(g, "Value", "value", eyed(value_text(c)), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string());
             f(g, "Description", "description", Ed::Text, c.description.clone());
             f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
             f("Library", "Footprint", "footprint", if one { Ed::Opener } else { Ed::Text }, c.footprints.first().cloned().unwrap_or_default());
@@ -241,8 +250,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             let (width, filled) = match sh {
                 sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Bezier { width, .. } => (Some(*width), None),
                 sch::Shape::Polygon { width, filled, .. } | sch::Shape::Rect { width, filled, .. } | sch::Shape::RoundRect { width, filled, .. } | sch::Shape::Ellipse { width, filled, .. } => (Some(*width), Some(*filled)),
-                #[allow(unreachable_patterns)]
-                _ => (None, None),
+                sch::Shape::Text(_) => (None, None),
             };
             if let Some(w) = width {
                 f(g, "Line Width", "width", Ed::Len, len(w));

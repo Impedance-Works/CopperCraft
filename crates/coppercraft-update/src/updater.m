@@ -11,6 +11,7 @@
 
 @protocol CopperCraftUpdateItem
 - (NSString *)displayVersionString;
+- (NSString *)title;
 - (NSURL *)fileURL;
 - (BOOL)isInformationOnlyUpdate;
 @end
@@ -136,7 +137,9 @@ static NSString *reason(NSError *error) {
 }
 
 - (void)showUpdateFoundWithAppcastItem:(id<CopperCraftUpdateItem>)item state:(id<CopperCraftUpdateStage>)state reply:(void (^)(NSInteger))reply {
-    self.found = item.displayVersionString;
+    // "version+build": two betas can have one version, and the title ends in the build.
+    NSString *build = [item.title componentsSeparatedByString:@" "].lastObject;
+    self.found = build.length ? [NSString stringWithFormat:@"%@+%@", item.displayVersionString, build] : item.displayVersionString;
     if (item.isInformationOnlyUpdate) {
         reply(Dismiss);
     } else if (state.stage == Installing) {

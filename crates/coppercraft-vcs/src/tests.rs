@@ -427,6 +427,37 @@ mod merging {
         b.items.iter().map(|i| (i.id.0, b.net_name(i.net.unwrap()).unwrap().to_string())).collect()
     }
 
+    /// Layers can have one name, as ground planes do, and their order is what the board is made of.
+    #[test]
+    fn layers_of_one_name_stay_in_their_order() {
+        use coppercraft_model::pcb::{StackKind, StackLayer};
+        let layer = |(name, id): (&str, u8)| StackLayer { layer: None, name: name.into(), kind: StackKind::Plane, thickness: 18_000, material: String::new(), dielectric_constant: None, ply: None, altium: Some(id) };
+        let of = |stack: &[(&str, u8)], tracks: &[(u64, &str)]| {
+            let mut b = board(&["GND"], tracks);
+            b.stack.layers = stack.iter().copied().map(layer).collect();
+            b
+        };
+        let was = [("G", 39), ("L1", 2), ("G", 41), ("L2", 3), ("G", 44)];
+        let (moved, fewer) = ([("L1", 2), ("G", 39), ("G", 41), ("L2", 3), ("G", 44)], [("L1", 2), ("G", 41), ("L2", 3), ("G", 44)]);
+        let base = text(&of(&was, &[(2, "GND")]));
+        for new in [&was[..], &moved, &fewer] {
+            let (stack, track) = (text(&of(new, &[(2, "GND")])), text(&of(&was, &[(2, "GND"), (3, "GND")])));
+            for m in [merge(&base, &stack, &track), merge(&base, &track, &stack)] {
+                assert_eq!(m.conflicts, [""; 0]);
+                assert!(read_board(&m.text).unwrap() == of(new, &[(2, "GND"), (3, "GND")]), "{}", m.text);
+            }
+        }
+        // Another layer of that name changed on each side.
+        let one = |k: usize| {
+            let mut b = of(&was, &[(2, "GND")]);
+            b.stack.layers[k].thickness = 35_000;
+            text(&b)
+        };
+        let m = merge(&base, &one(0), &one(4));
+        let thick: Vec<i64> = read_board(&m.text).unwrap().stack.layers.iter().map(|l| l.thickness).collect();
+        assert_eq!((m.conflicts, thick), (vec![], vec![35_000, 18_000, 18_000, 18_000, 35_000]));
+    }
+
     fn net_names(b: &Board) -> Vec<&str> {
         b.nets.iter().map(|n| n.name.as_str()).collect()
     }
@@ -757,6 +788,70 @@ fn a_merge_driver_that_moved_is_found_again_and_another_is_left_alone() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The program named by a merge driver command is read whole, quoted or not, with spaces.
+#[test]
+fn a_driver_command_line_is_read_with_quotes_and_spaces() {
+    assert_eq!(program_in("'/path with spaces/coppercraft-cli' merge-driver %O %A %B"), Some("/path with spaces/coppercraft-cli"));
+    assert_eq!(program_in("\"C:/Program Files/CopperCraft/coppercraft-cli.exe\" merge-driver %O %A %B"), Some("C:/Program Files/CopperCraft/coppercraft-cli.exe"));
+    assert_eq!(program_in("coppercraft-cli merge-driver %O %A %B"), Some("coppercraft-cli"));
+    assert_eq!(config_value("\tdriver = \"'C:/Program Files/x/coppercraft-cli.exe' merge-driver %O %A %B\"").as_deref(), Some("'C:/Program Files/x/coppercraft-cli.exe' merge-driver %O %A %B"));
+    assert_eq!(config_value("\tdriver = \\\"C:\\\\Program Files\\\\x\\\\coppercraft-cli.exe\\\" merge-driver %O %A %B").as_deref(), Some("\"C:\\Program Files\\x\\coppercraft-cli.exe\" merge-driver %O %A %B"));
+}
+
+#[test]
+fn a_missing_merge_driver_is_written_and_one_that_is_there_is_left_byte_for_byte() {
+    let (d, r) = repo_without_driver("driver-once");
+    let config = d.join(".git/config");
+    assert!(r.install_merge_driver().unwrap(), "missing driver is written");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("merge-driver %O %A %B"), "{text}");
+    assert_eq!(git_cli(&d, &["config", "merge.coppercraft.driver"]), driver_command());
+    let mtime = std::fs::metadata(&config).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(!r.install_merge_driver().unwrap(), "a driver whose program is there is left alone");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    assert_eq!(std::fs::metadata(&config).unwrap().modified().unwrap(), mtime, ".git/config was written again");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_driver_section_without_a_driver_gets_one() {
+    let (d, r) = repo_without_driver("driver-key-missing");
+    let config = d.join(".git/config");
+    let base = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{base}[merge \"coppercraft\"]\n\tname = Mine\n")).unwrap();
+    assert!(r.install_merge_driver().unwrap());
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("\tname = Mine\n") && text.contains("merge-driver %O %A %B"), "{text}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_merge_driver_command_with_a_path_that_has_spaces_is_left_alone_until_its_program_is_gone() {
+    let (d, r) = repo_without_driver("driver-spaces");
+    let config = d.join(".git/config");
+    let bin = d.join("bin dir/coppercraft-cli");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    let set = |cmd: &str| git_cli(&d, &["config", "merge.coppercraft.driver", cmd]);
+    let get = || git_cli(&d, &["config", "merge.coppercraft.driver"]);
+    for quote in ['\'', '"'] {
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        let own = format!("{quote}{}{quote} merge-driver %O %A %B", bin.display());
+        set(&own);
+        let text = std::fs::read_to_string(&config).unwrap();
+        let mtime = std::fs::metadata(&config).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!r.install_merge_driver().unwrap(), "program there ({quote})");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        assert_eq!(std::fs::metadata(&config).unwrap().modified().unwrap(), mtime, "config written again ({quote})");
+        assert_eq!(get(), own, "another program left alone ({quote})");
+        std::fs::remove_file(&bin).unwrap();
+        assert!(r.install_merge_driver().unwrap(), "program gone ({quote})");
+        assert_eq!(get(), driver_command(), "program gone ({quote})");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A release commits its ignored outputs folder; later revisions keep those files, other
 /// outputs stay ignored, and the release tags are listed newest first.
 #[test]
@@ -1026,6 +1121,24 @@ fn what_a_line_says_of_an_object_stays_with_it() {
             assert_eq!(lines.iter().filter(|l| !l[kind].is_null()).map(|l| l[kind]["id"].clone()).collect::<Vec<_>>(), [kept]);
         }
     }
+}
+
+/// A part's keepout has its footprint's id, which the board's and another part's may have too:
+/// each line stays its owner's, and follows a part that gets a new id.
+#[test]
+fn a_parts_keepout_line_stays_with_the_part() {
+    let file = |lines: &str| format!("{{\"format\":\"ccprj 1\",\"name\":\"P\"}}\n{{\"item\":{{\"id\":1,\"text\":\"a\"}}}}\n{lines}");
+    let part = |name: &str| format!("{{\"component\":{{\"id\":2,\"text\":\"{name}\"}}}}\n{{\"keepout_kinds\":{{\"id\":1,\"kinds\":[\"via\"],\"owner\":{{\"component\":2}}}}}}\n");
+    let board = "{\"keepout_kinds\":{\"id\":1,\"kinds\":[\"track\"],\"owner\":\"board\"}}\n";
+    let m = crate::merge::merge(&file(board), &file(&(part("ours") + board)), &file(&(part("theirs") + board)));
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let mut parts: Vec<_> = lines.iter().filter(|l| !l["component"].is_null()).map(|l| l["component"]["id"].as_u64()).collect();
+    let mut owners: Vec<_> = lines.iter().filter_map(|l| l["keepout_kinds"]["owner"]["component"].as_u64()).map(Some).collect();
+    parts.sort();
+    owners.sort();
+    assert_eq!((parts.len(), &owners), (2, &parts), "{}", m.text);
+    assert_eq!(lines.iter().filter(|l| l["keepout_kinds"]["owner"] == "board").count(), 1);
 }
 
 /// What a save or an export that was stopped left behind is not recorded, and a user's file of

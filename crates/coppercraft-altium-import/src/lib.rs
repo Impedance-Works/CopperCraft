@@ -7,11 +7,13 @@ pub(crate) use coppercraft_model::altium_link::{base_name, document};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod erc_levels;
 pub mod impedance;
+pub mod kept;
 mod keepout;
 pub mod library;
 mod mask;
@@ -26,14 +28,30 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
 pub use tuning::TUNING_REV;
-pub use sch::sheet;
+pub use sch::{SPECIAL_REV, sheet, sheet_specials};
+
+/// `data` made smaller, for [`unpack`].
+pub fn pack(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast());
+    // Neither fails, as they write to memory.
+    _ = z.write_all(data);
+    z.finish().unwrap_or_default()
+}
+
+/// What [`pack`] made smaller, or None when it is not whole.
+pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
+    coppercraft_altium::read_unpacked(flate2::read::ZlibDecoder::new(data), "", 4 << 30).ok()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{path}: {msg}")]
     Read { path: String, msg: String },
+    #[error("{} is a folder the Altium originals are in (nothing was written); choose another folder", .0.display())]
+    Kept(PathBuf),
     #[error("{0} is not an Altium design (give a .PrjPcb, .SchDoc or .PcbDoc)")]
     NotAltium(String),
     #[error("{0} is not an Altium library or design (give a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)")]
@@ -56,6 +74,8 @@ pub enum Error {
     LayerCount { board: String, now: usize, file: String, was: usize },
     #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: run export.altium with \"new_files\": true")]
     PlaneMadeSignal { board: String, layer: String, file: String },
+    #[error("{0} would not be in the Altium files, though the design here has it and it was not deleted (nothing was written). This is a fault in CopperCraft and not in your design: save the project and report it. To get Altium files until it is fixed, write new ones: run export.altium with \"new_files\": true")]
+    Missing(String),
 }
 
 /// An imported project, and what could not be brought across.
@@ -65,16 +85,42 @@ pub struct Imported {
     pub warnings: Vec<String>,
     /// Things worth knowing about the import that need no action.
     pub info: Vec<String>,
-    /// Boards an older import read otherwise in a way the project does not show: the file, and why.
-    misplaced: Vec<(String, String)>,
+    /// Boards an older import read otherwise in a way the project does not show: the file, the
+    /// revision from which it is read as here, and why.
+    misplaced: Vec<(String, u32, String)>,
+    /// The graphics of each sheet's template: the file, and which of its objects they are.
+    templates: Vec<(String, BTreeSet<u32>)>,
+    /// Sheets no object of which an export can delete.
+    fixed: Vec<String>,
+    /// The regions of each board that an export cannot delete, as their other copy is not found.
+    alone: Vec<(String, BTreeSet<usize>)>,
 }
 
 impl Imported {
     /// Why this import, made now, cannot be compared with `ours`, an older one of the same files,
     /// as far as only the files tell. [`board_read_otherwise`] has the rest.
     pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
-        let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
-        self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+        let older = |file: &str, rev: u32| ours.boards.iter().any(|b| b.imported < rev && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
+        self.misplaced.iter().find(|(file, rev, _)| older(file, *rev)).map(|(.., why)| why.clone())
+    }
+
+    /// Whether an export over these files leaves the object at `o` there, with a warning, when it is
+    /// deleted here, for what its record is and not for its kind.
+    pub fn stays(&self, o: &Origin) -> bool {
+        o.stream == "FileHeader" && self.fixed.contains(&o.file) || o.stream == "Regions6" && self.alone.iter().any(|(f, r)| *f == o.file && r.contains(&(o.index as usize)))
+    }
+
+    /// `ours`, an older import of the same files, with the sheets' templates where this one has
+    /// them: what is only read otherwise is no change made there.
+    pub fn as_read_now<'a>(&self, ours: &'a Project) -> Cow<'a, Project> {
+        let mut ours = Cow::Borrowed(ours);
+        for k in 0..ours.sheets.len() {
+            let s = &ours.sheets[k];
+            if (1..sch::TEMPLATE_REV).contains(&s.imported) && let Some((_, t)) = self.templates.iter().find(|(f, _)| *f == s.file) {
+                sch::template_under(&mut ours.to_mut().sheets[k], t);
+            }
+        }
+        ours
     }
 }
 
@@ -109,6 +155,10 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         sch::NAMES_REV => shared_name(fresh),
         sch::PAPER_REV => paper(fresh),
         sch::POINTS_REV => unread_points(fresh),
+        // See [`Imported::as_read_now`].
+        sch::TEMPLATE_REV => None,
+        // A comparison gives an older sheet its special strings again; 7 is another branch.
+        7 | sch::SPECIAL_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -120,9 +170,12 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
-        // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns.
+        // A comparison gives the pours, tracks and teardrops of an older import what was not read,
+        // and it the tuning patterns, dimensions, part parameters and shape based copper. 19 to 21
+        // and 24 are other branches. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as
+        // only an import can tell.
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -238,15 +291,16 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let (mut file, mut unique_ids) = (None, std::collections::BTreeMap::new());
-    // The file with the symbols of the alternate parts goes with the project file.
-    let mut symbols = None;
+    // The file with the symbols of the alternate parts goes with the project file, and those with the
+    // signals of the harnesses with their sheets. One outside the project's folder has no copy.
+    let mut beside = vec![];
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
             unique_ids = prj.unique_ids();
-            symbols = writeback::alternates_beside(path, &text);
+            beside.extend(writeback::alternates_beside(path, &text));
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             out.warnings.extend(prj.misplaced_warning());
@@ -257,6 +311,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
+                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => beside.push(p),
                     _ => {}
                 }
             }
@@ -270,7 +325,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         _ => return Err(Error::NotAltium(file_name(path))),
     };
     let mut linked = docs.clone();
-    linked.extend(symbols);
+    linked.extend(beside);
     out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &linked));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
@@ -290,6 +345,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
             special.extend(sch::special_types(&doc, &s));
             symbols.extend(sch::symbol_ids(&doc, &s));
+            out.fixed.extend(writeback::owned_elsewhere(&doc).then(|| name.clone()));
+            out.templates.push((name.clone(), sch::of_template(doc.objects())));
             out.project.sheets.push(s.into());
             spent[1] += m.elapsed();
         } else {
@@ -303,7 +360,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
-            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
+            out.alone.push((name.clone(), writeback::without_copy(&doc, &b)));
+            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), pcb::PADS_REV, why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
@@ -319,15 +377,27 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     file.iter().for_each(|prj| prj.settle_scope(&mut out.project));
-    let sheets = out.project.clone();
+    let mut sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
     // Each board part says which schematic part it is, as Update PCB would have it.
-    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
+    for b in &mut out.project.boards {
+        coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b);
+        if coppercraft_connect::channels::name_board(&design, b) {
+            let why = format!("this design was imported by an older CopperCraft, which gave parts of repeated sheets on {} the name they have on the sheet, not their channel's; import it again", b.name);
+            out.misplaced.push((b.file.clone(), pcb::CHANNEL_REV, why));
+        }
+    }
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
+    sheets.boards.clone_from(&out.project.boards);
+    let design = coppercraft_connect::channels::expand(&sheets);
+    let report = coppercraft_connect::board_names::report(&design, &out.project.boards);
+    out.project.net_names = report.names;
+    out.warnings.extend(report.warnings);
+    out.info.extend(report.info);
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
@@ -355,11 +425,12 @@ fn other_channel_names(design: &coppercraft_connect::channels::Design, boards: &
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
-/// schematic. Each board part gets those it lacks from its schematic part, as Update PCB would
-/// give them: the one its unique id links to (every channel of a repeated sheet links to the same
-/// one), else the one with its designator; the units of a multi-unit part count as one. Where
-/// several schematic parts could be its own, it gets what they agree on, and is returned with the
-/// names of the parameters they do not.
+/// schematic. Each board part gets those from its schematic part, as Update PCB would give them,
+/// replacing the value of a parameter the file has under the same name (such a value may be older
+/// than the sheet's): the one its unique id links to (every channel of a repeated sheet links to
+/// the same one), else the one with its designator; the units of a multi-unit part count as one.
+/// Where several schematic parts could be its own, it gets what they agree on, and is returned with
+/// the names of the parameters they do not.
 pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) -> Vec<String> {
     let mut by_uid: HashMap<&str, Vec<_>> = HashMap::new();
     let mut by_designator: HashMap<&str, Vec<_>> = HashMap::new();
@@ -400,8 +471,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             c.params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
         let mut differ = vec![];
+        // These the PcbDoc's own record and texts hold, not PrimitiveParameters: the file's stay.
+        let record = |name: &str| ["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND, coppercraft_model::pcb::COMPONENT_HEIGHT].iter().any(|n| name.eq_ignore_ascii_case(n));
         for name in names {
-            if coppercraft_model::param(&c.params, name).is_some() {
+            let have = coppercraft_model::param(&c.params, name).is_some();
+            if have && record(name) {
                 continue;
             }
             let each: Vec<Option<&Param>> = found.iter().map(|f| f.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))).collect();
@@ -411,8 +485,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             let Some(first) = first else { continue };
             let agree = said.all(|p| p.value == first.value) && (one_part || each.iter().all(|p| p.is_some_and(|p| p.value == first.value)));
             if agree {
-                c.params.push((*first).clone());
-            } else {
+                match c.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
+                    Some(q) => q.value.clone_from(&first.value),
+                    None => c.params.push((*first).clone()),
+                }
+            } else if !have {
                 differ.push(name);
             }
         }
@@ -562,12 +639,12 @@ mod channel_params_tests {
 
     #[test]
     fn documents_are_found_whatever_the_case_of_their_name() {
-        let dir = std::env::temp_dir().join(format!("cc-doc-case-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("Sheets")).unwrap();
         std::fs::write(dir.join("Sheets/Power_Management.SchDoc"), b"x").unwrap();
         assert!(document(&dir, "sheets\\POWER_Management.schdoc").is_file());
         assert!(!document(&dir, "sheets\\Other.SchDoc").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Differential Pairs Editor.
 
 use super::board::{LayerArg, layer, net_id};
+use super::selmore::item_layer;
 use super::{Len, P, board_mut};
 use crate::reshape::{Change, reshape};
 use crate::{Command, Error, Result, Sel, params};
@@ -24,17 +25,6 @@ fn item_net(i: &pcb::Item) -> Option<pcb::NetId> {
     match &i.kind {
         pcb::Kind::Pad(p) => i.net.or(p.net),
         _ => i.net,
-    }
-}
-
-fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
-    match k {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(*layer),
-        pcb::Kind::Pad(p) => Some(p.layer),
-        pcb::Kind::Text(t) => Some(t.layer),
-        pcb::Kind::Pour(p) => Some(p.layer),
-        pcb::Kind::Dimension(d) => Some(d.layer),
-        pcb::Kind::Via(_) => None,
     }
 }
 
@@ -160,7 +150,7 @@ fn connection(b: &pcb::Board, start: Id) -> Vec<Id> {
     done
 }
 
-cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Pads, pours and fills stay.", edits: true,
+cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Teardrops go with their tracks; pads, pours and fills stay.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -193,6 +183,8 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
         } else {
             b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
         };
+        let mut gone = gone;
+        gone.extend(coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect()));
         let b = board_mut(s, a.board)?;
         b.items.retain(|i| !gone.contains(&i.id));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));
@@ -220,7 +212,7 @@ impl Shape {
     }
 }
 
-cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` above zero it goes through every layer (`hole` 0 or left out is a surface pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
     example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -231,14 +223,21 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
             return Err(Error::Refused("a pad needs a size above zero, e.g. \"size\": [\"1.5mm\", \"1.5mm\"]".into()));
         }
         if let Some(h) = a.hole
+            && h.0 < 0
+        {
+            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative (must be above zero): give a hole of 0 or more, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
+        }
+        let hole = a.hole.filter(|h| h.0 > 0);
+        if let Some(h) = hole
             && h.0 >= size.x.min(size.y)
         {
             return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the pad ({:.3} mm): make `size` bigger or `hole` smaller", h.0 as f64 / 1e6, size.x.min(size.y) as f64 / 1e6)));
         }
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let l = match (&a.hole, &a.layer) {
-            (Some(_), _) => pcb::Layer::MultiLayer,
+        let l = match (&hole, &a.layer) {
+            (Some(_), Some(l)) => { layer(b, l)?; pcb::Layer::MultiLayer }
+            (Some(_), None) => pcb::Layer::MultiLayer,
             (None, Some(l)) => layer(b, l)?,
             (None, None) => pcb::Layer::Copper(0),
         };
@@ -248,12 +247,12 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let net = net_id(b, a.net);
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
-        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });
 
-cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radius`, and `start` to `end` in degrees counter-clockwise (0 is +x; equal angles give a full circle). On copper it can carry a `net`; on silk or mechanical layers it is drawing.", edits: true,
+cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radius`, and `start` to `end` in degrees counter-clockwise (0 is +x; equal angles give a full circle). On a copper signal layer it can carry a `net`; on silk or mechanical layers it is drawing. Internal planes take no arcs.", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 180, "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -262,24 +261,9 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
         if a.radius.0 <= 0 {
             return Err(Error::Refused("an arc needs a radius above zero, e.g. \"radius\": \"2mm\"".into()));
         }
-        let width = a.width.map_or(250_000, |w| w.0);
-        if width <= 0 {
-            return Err(Error::Refused("an arc needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
-        }
-        let id = s.project.new_id();
-        let b = board_mut(s, a.board)?;
-        let l = match &a.layer {
-            Some(l) => layer(b, l)?,
-            None => pcb::Layer::Copper(0),
-        };
-        if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
-            return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
-        }
-        let net = if l.is_copper() { net_id(b, a.net) } else { None };
         let arc = Arc::from_angles(a.centre.pt(), a.radius.0, a.start.rem_euclid(360.0), a.end.rem_euclid(360.0));
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
-        let (p, q) = (arc.start_point(), arc.end_point());
-        Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y]}))
+        let out = super::place_more::put_arc(s, a.board, a.layer, arc, a.width, a.net)?;
+        Ok(json!({"id": out["id"].clone(), "from": out["from"].clone(), "to": out["to"].clone()}))
     });
 
 fn options_json(b: &pcb::Board, o: &pcb::BoardOptions) -> Value {
@@ -291,7 +275,7 @@ fn options_json(b: &pcb::Board, o: &pcb::BoardOptions) -> Value {
     json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font, "max_violations": o.max_violations.unwrap_or(pcb::DEFAULT_MAX_VIOLATIONS), "hidden_layers": o.hidden_layers.iter().map(|l| super::pour_manage::layer_arg(b, *l)).collect::<Vec<_>>()})
 }
 
-cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). `hidden_layers` lists the layers the board opens without, such as `[\"mechanical13\"]` (`[]` shows them all). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). `hidden_layers` lists the layers the board opens without, such as `[\"mechanical13\"]` (`[]` shows them all). Showing or hiding layers is a view setting: it is saved with the board, but undo leaves it as it is. Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
     example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
     run: |s, v| {
         let reset = v.get("origin").is_some_and(Value::is_null);
@@ -347,7 +331,7 @@ fn corners(b: &pcb::Board) -> Vec<Option<Point>> {
     }).collect()
 }
 
-cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. With nothing to do it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
+cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. Give `index` or `at` to edit; with neither it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
     example: json!({"board": 0, "index": 1, "to": ["52mm", "2mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -366,6 +350,7 @@ cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner 
                 let p = p.pt();
                 corners(b).iter().enumerate().filter_map(|(i, c)| c.map(|c| (i, c.distance(p)))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0).ok_or_else(|| Error::Refused("the outline is all arcs; redraw it with Design > Board Shape".into()))?
             }
+            (None, None) if a.to.is_some() || a.delete || a.split => return Err(Error::Refused("say which corner: give its `index`, or `at` a point near it (pcb.outline.vertex with only `board` lists the corners)".into())),
             (None, None) => return Ok(json!({"corners": list(b)})),
         };
         let line = |i: usize| matches!(b.outline[i], pcb::Edge::Line { .. });
@@ -504,6 +489,69 @@ mod tests {
     }
 
     #[test]
+    fn outline_vertex_needs_a_corner_to_change() {
+        let mut s = board();
+        let listed = s.run("pcb.outline.vertex", json!({"board": 0})).unwrap();
+        assert_eq!(listed["corners"].as_array().unwrap().len(), 4);
+        for bad in [json!({"board": 0, "delete": true}), json!({"board": 0, "split": true, "to": ["1mm", "1mm"]}), json!({"board": 0, "to": ["1mm", "1mm"]})] {
+            let e = s.run("pcb.outline.vertex", bad).unwrap_err().to_string();
+            assert!(e.contains("say which corner"), "{e}");
+            assert_eq!(s.project.boards[0].outline.len(), 4);
+        }
+    }
+
+    fn hidden(s: &Session) -> Vec<pcb::Layer> {
+        s.project.boards[0].options.as_ref().map_or_else(Vec::new, |o| o.hidden_layers.clone())
+    }
+
+    fn show(s: &mut Session, hidden: serde_json::Value) {
+        s.run("pcb.board.options", json!({"board": 0, "hidden_layers": hidden})).unwrap();
+    }
+
+    #[test]
+    fn showing_a_layer_is_no_undo_step_and_undo_leaves_it() {
+        use pcb::Layer::{MultiLayer, TopPaste};
+        let mut s = board();
+        show(&mut s, json!(["multi_layer"]));
+        s.run("pcb.board.add", json!({"name": "C"})).unwrap();
+        let (title, steps) = (s.can_undo().map(String::from), s.edits);
+        s.dirty = false;
+        show(&mut s, json!(["top_paste"]));
+        assert_eq!((hidden(&s), s.can_undo().map(String::from)), (vec![TopPaste], title), "a view change is no step");
+        assert!(s.dirty && s.edits > steps, "but it is saved and seen");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((s.project.boards.len(), hidden(&s)), (1, vec![TopPaste]));
+        show(&mut s, json!(["multi_layer"]));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!((s.project.boards.len(), hidden(&s)), (2, vec![MultiLayer]), "nor does it end what can be redone");
+    }
+
+    #[test]
+    fn undo_of_a_step_that_also_set_layers_keeps_the_layers() {
+        let mut s = board();
+        s.run("pcb.board.options", json!({"board": 0, "grid": "5mil", "hidden_layers": ["top_paste"]})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.run("pcb.board.options", json!({"board": 0})).unwrap()["grid"], board().run("pcb.board.options", json!({"board": 0})).unwrap()["grid"]);
+        assert_eq!(hidden(&s), [pcb::Layer::TopPaste]);
+    }
+
+    #[test]
+    fn hidden_layers_follow_the_stack_through_undo_and_redo() {
+        use pcb::Layer::Copper;
+        let mut s = board();
+        show(&mut s, json!(["bottom"]));
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        assert_eq!(hidden(&s), [Copper(3)]);
+        // An inner layer, which only the 4-layer board has.
+        show(&mut s, json!([2, "bottom"]));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(hidden(&s), [Copper(1)], "the bottom stays hidden as the bottom");
+        show(&mut s, json!([]));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!(hidden(&s), [Copper(2)], "a layer redo adds back is as it was then, and the rest as now");
+    }
+
+    #[test]
     fn arcs_options_shape_and_pairs() {
         let mut s = board();
         let r = s.run("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm"})).unwrap();
@@ -540,5 +588,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.run("pcb.diff_pair.delete", json!({"board": 0, "name": "clk"})).unwrap();
         assert_eq!(s.project.boards[0].pairs.len(), 1);
+    }
+
+    #[test]
+    fn a_zero_hole_is_surface_mount_and_a_negative_hole_is_refused() {
+        let mut s = board();
+        let pad = |s: &Session, id: u64| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            pcb::Kind::Pad(p) => p.clone(),
+            _ => panic!("not a pad"),
+        };
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": 0, "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::Copper(0));
+        assert!(p.hole.is_none());
+        let before = s.project.boards[0].items.len();
+        let e = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "-0.25mm", "layer": "top"})).unwrap_err().to_string();
+        assert!(e.contains("hole") && e.contains("above zero"), "{e}");
+        assert_eq!(s.project.boards[0].items.len(), before);
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "0.5mm", "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::MultiLayer);
+        assert_eq!(p.hole.as_ref().map(|h| h.diameter), Some(500_000));
     }
 }

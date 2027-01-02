@@ -243,19 +243,20 @@ pub(crate) fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
 /// other way); KiCad centres text unless told otherwise. Where it would read upside down the
 /// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
 /// anchor moves to the opposite corner. Returns the point, the angle and the effects to write.
-fn text_effects(at: Point, height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
+fn text_effects(at: Point, height: Coord, width: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
     let reads = norm_angle(if mirror { -angle } else { angle }).round();
     let turned = reads > 90.0 && reads <= 270.0;
     let h = if height > 0 { height } else { 1_000_000 };
+    let w = if width > 0 { width } else { h };
     let t = if stroke_w > 0 { stroke_w } else { h * 3 / 20 };
-    let e = node("effects").child(node("font").child(node("size").num(mm(h)).num(mm(h))).child(node("thickness").num(mm(t))));
+    let e = node("effects").child(node("font").child(node("size").num(mm(h)).num(mm(w))).child(node("thickness").num(mm(t))));
     let (x, y) = if turned { ("right", "top") } else { ("left", "bottom") };
     let mut justify = node("justify").atom(x).atom(y);
     if mirror {
         justify = justify.atom("mirror");
     }
     // KiCad's letters start a little way from the point.
-    let off = crate::project::text::inset(h, t, if turned { -1 } else { 1 });
+    let off = crate::project::text::inset(h, w, t, if turned { -1 } else { 1 });
     let off = Point { x: if mirror { -off.x } else { off.x }, y: off.y.abs() };
     (at - off.rotated(angle), norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
@@ -303,9 +304,11 @@ fn removed_pads(lm: &LayerMap, removed: &[Layer]) -> Vec<Node> {
 }
 
 /// Footprint graphics and pads, in `frame`; `removed` gives the layers a pad has no shape on.
+/// `part` is the placed part's id, or 0 for a library's footprint.
 pub fn footprint_items(
     lm: &LayerMap,
     frame: &Frame,
+    part: Id,
     nets: Option<&Nets>,
     items: &[Item],
     seed: &str,
@@ -356,7 +359,7 @@ pub fn footprint_items(
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
                     let o: Vec<Point> = bridged(polygon).iter().map(|&p| frame.place.apply(p)).collect();
-                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), None, &s));
+                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(Some(part), it.id, *kind), None, &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {
                     let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
@@ -369,7 +372,7 @@ pub fn footprint_items(
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
                 let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
-                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.stroke, angle, mirror);
+                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.wide(), t.stroke, angle, mirror);
                 let (x, y) = frame.pt(frame.place.unapply(at));
                 out.push(
                     node("fp_text")
@@ -444,7 +447,7 @@ pub(crate) fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str
 /// warns of a part on the board whose pads have the setting where the library's do not.
 pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written, removed: &dyn Fn(&Pad) -> PadLayers) -> Node {
     let frame = Frame::library();
-    let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), removed);
+    let (items, has_hole) = footprint_items(lm, &frame, Id(0), None, &fp.items, &format!("fp/{name}"), removed);
     node("footprint")
         .str(name)
         .child(node("version").int(20_260_206))
@@ -500,7 +503,7 @@ pub(crate) fn component_node(
     models: &Written,
 ) -> Node {
     let frame = Frame::placed(c.placement.xf());
-    let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed, &|p| removed(c.id, p.at, Some(&p.name)));
+    let (items, has_hole) = footprint_items(lm, &frame, c.id, Some(nets), &c.footprint.items, seed, &|p| removed(c.id, p.at, Some(&p.name)));
     let bottom = c.placement.mirror;
     let side = if c.placement.mirror { "B.Cu" } else { "F.Cu" };
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
@@ -770,7 +773,13 @@ pub struct FpNames<'a> {
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, String>) -> Node {
     let wide = wide_expansions(b);
-    let b = &with_scoped_expansions(b, wide);
+    let mut b = with_scoped_expansions(b, wide);
+    // The library keeps a part's notch, so its name there comes from the whole footprint.
+    let lib_names: Vec<String> = b.components.iter().map(|c| (fpn.lib_name)(c)).collect();
+    let mut perimeter = b.outline.clone();
+    let shape = coppercraft_model::planning::shape(&b);
+    crate::slots::splice_regions(&mut perimeter, &shape, &mut b);
+    let b = &b;
     let lm = LayerMap::new(b);
     let nets = Nets { board: b, names };
     let removed = |id: Id, at: Point, pad: Option<&str>| no_pad(b, fpn.rings, id, at, pad);
@@ -807,17 +816,14 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
-        let name = (fpn.lib_name)(c);
         let seed = format!("pcb/{bi}/c/{ci}");
-        let mut footprint = component_node(&lm, &nets, c, &name, fpn.nick, path, &seed, &removed, fpn.models);
+        let mut footprint = component_node(&lm, &nets, c, &lib_names[ci], fpn.nick, path, &seed, &removed, fpn.models);
         if let Some(symbol) = path.and_then(|p| fpn.fields.get(p)) {
             let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
             crate::fields::on_footprint(&mut footprint, symbol, |i, name, value| field(name, value, fab, true, &format!("{seed}/field/{i}"), c.placement.mirror));
         }
         n = n.child(footprint);
     }
-    let mut perimeter = b.outline.clone();
-    let shape = std::cell::LazyCell::new(|| coppercraft_model::planning::shape(b));
     let holes: Vec<_> = b.cutouts.iter().enumerate()
         .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))
         .collect();

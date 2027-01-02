@@ -154,10 +154,10 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
 fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
     let (r, (a, b)) = (h.diameter as f64 / 2.0, coppercraft_shapes::hole_ends(at, angle, h));
     if a == b {
-        return geo::circle((at.x as f64, at.y as f64), r);
+        return geo::hole_circle((at.x as f64, at.y as f64), r);
     }
     let mut out = vec![];
-    geo::capsule(a, b, r, &mut out);
+    geo::hole_capsule(a, b, r, &mut out);
     out.pop().unwrap_or_default()
 }
 
@@ -218,16 +218,19 @@ impl Raw {
                     }
                 }
                 Kind::Via(v) => {
-                    holes.push((geo::circle((v.at.x as f64, v.at.y as f64), v.hole as f64 / 2.0), true));
-                    let mut ends = [false; 2];
-                    for l in [v.from, v.to] {
-                        if let Some(s) = side_of(l) {
-                            ends[s] = true;
+                    holes.push((geo::hole_circle((v.at.x as f64, v.at.y as f64), v.hole as f64 / 2.0), true));
+                    let ends = match stack.via(v, Place::FREE) {
+                        Some((a, b)) => {
+                            let mut ends = [false; 2];
+                            for p in [a, b] {
+                                if let Some(s) = stack.side(p) {
+                                    ends[s] = true;
+                                }
+                            }
+                            ends
                         }
-                    }
-                    if v.from == Layer::MultiLayer || v.to == Layer::MultiLayer || ends == [false; 2] {
-                        ends = [true; 2];
-                    }
+                        None => [true; 2],
+                    };
                     let grow = v.mask.expansion.unwrap_or(MASK_GROWTH);
                     for (s, on) in ends.into_iter().enumerate() {
                         if on {
@@ -333,31 +336,51 @@ fn plating(holes: &[(Contour, bool)], t: f64) -> Builder {
             }
             let n = c.len() as f64;
             let (cx, cy) = (c.iter().map(|p| p.x as f64).sum::<f64>() / n, c.iter().map(|p| p.y as f64).sum::<f64>() / n);
-            let inset: Contour = c.iter().map(|p| {
+            let mut inset: Contour = c.iter().map(|p| {
                 let (dx, dy) = (p.x as f64 - cx, p.y as f64 - cy);
                 let k = (1.0 - 5_000.0 / dx.hypot(dy).max(10_000.0)).max(0.5);
                 geo::Ip::new((cx + dx * k).round() as i64, (cy + dy * k).round() as i64)
             }).collect();
-            plating.ring_wall(&ring_ccw(inset, false), -COPPER, t + COPPER);
+            geo::rewind(&mut inset, false);
+            plating.ring_wall(&inset, -COPPER, t + COPPER);
         }
     }
     plating
-}
-
-/// A contour turned to wind counter-clockwise or not.
-fn ring_ccw(mut c: Contour, ccw: bool) -> Contour {
-    let a: f64 = (0..c.len()).map(|i| {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64
-    }).sum();
-    if (a > 0.0) != ccw {
-        c.reverse();
-    }
-    c
 }
 
 /// The board thickness in mm (1.6 mm when the stack says nothing).
 pub fn thickness(b: &pcb::Board) -> f64 {
     let t = mm(b.thickness());
     if t > 0.05 { t } else { 1.6 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{self, Item, Kind, Layer, LayerStack, Sides, StackKind, StackLayer, Via, ViaMask};
+
+    fn four_layer_board() -> pcb::Board {
+        let layers = (0..4).map(|i| StackLayer {
+            layer: Some(Layer::Copper(i)),
+            name: format!("L{}", i + 1),
+            kind: StackKind::Signal,
+            thickness: 35_000,
+            material: String::new(),
+            dielectric_constant: None,
+            ply: None,
+            altium: None,
+        }).collect();
+        pcb::Board { stack: LayerStack { layers }, ..Default::default() }
+    }
+
+    #[test]
+    fn a_buried_via_has_no_copper_on_the_outer_faces() {
+        let mut b = four_layer_board();
+        let via = Via { at: pt(mm(2.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(1), to: Layer::Copper(2), mask: ViaMask { open: Sides { top: true, bottom: true }, expansion: None, protection: None } };
+        b.items.push(Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: Kind::Via(via) }.into());
+        let flat = Flat::of(&b);
+        assert!(flat.copper.iter().all(|c| c.is_empty()), "buried via copper on an outer face");
+        assert!(flat.openings.iter().all(|o| o.is_empty()), "buried via mask opening on an outer face");
+    }
 }

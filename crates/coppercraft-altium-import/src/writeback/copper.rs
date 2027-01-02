@@ -7,8 +7,8 @@ use crate::keepout;
 use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Point, Polygon};
-use coppercraft_model::pcb::{Board, Edge, Item, Kind, Layer, RegionKind};
-use std::collections::{BTreeMap, BTreeSet};
+use coppercraft_model::pcb::{Board, Edge, Item, KeepOutKinds, Kind, Layer, RegionKind};
+use std::collections::BTreeSet;
 
 /// What the writer has to know of a board's objects from before they were made new.
 #[derive(Default)]
@@ -17,8 +17,8 @@ pub(super) struct Known {
     pub keepouts: BTreeSet<Id>,
     /// Pours whose copper no longer suits the board.
     pub stale: BTreeSet<Id>,
-    /// Altium's bits for the keepouts that keep out only some kinds of object.
-    pub only: BTreeMap<Id, u8>,
+    /// The keepouts that keep out only some kinds of object.
+    pub only: Vec<KeepOutKinds>,
     /// Texts Altium had. A special string among them was not its part's own designator there.
     pub texts: BTreeSet<Id>,
     /// Whether what is on an internal plane is there to cut it, as [`super::planes::prepare`] has it.
@@ -29,20 +29,20 @@ impl Known {
     /// Of a board written over its original, where only what has no origin is new.
     pub fn of(board: &Board) -> Known {
         let new = board.items.iter().any(|i| i.origin.is_none() && matches!(i.kind, Kind::Pour(_)));
-        Known { stale: if new { coppercraft_pour::stale(board).into_iter().collect() } else { BTreeSet::new() }, only: only(board), ..Known::default() }
+        Known { stale: if new { coppercraft_pour::stale(board).into_iter().collect() } else { BTreeSet::new() }, only: board.keepout_kinds.clone(), ..Known::default() }
     }
 
-    /// What keepout `id` keeps out, as Altium's bits.
-    pub fn kinds(&self, id: Id) -> u8 {
-        self.only.get(&id).copied().unwrap_or(keepout::ALL as u8)
+    /// What keepout `id` of part `part`, or free on the board, keeps out, as Altium's bits.
+    pub fn kinds(&self, part: Option<Id>, id: Id) -> u8 {
+        KeepOutKinds::find(&self.only, part, id).map_or(keepout::ALL as u8, keepout::bits)
     }
 
     /// Give the region just written for `it`, in both streams, what it keeps out.
-    pub fn keep_out(&self, doc: &mut PcbDoc, it: &Item) {
+    pub fn keep_out(&self, doc: &mut PcbDoc, part: Option<Id>, it: &Item) {
         if !matches!(it.kind, Kind::Region { kind: RegionKind::KeepOut, .. }) {
             return;
         }
-        let kinds = self.kinds(it.id).to_string();
+        let kinds = self.kinds(part, it.id).to_string();
         let set = |r: &mut ap::Region| {
             let mut props = r.props();
             props.set(keepout::RESTRICTIONS, &kinds);
@@ -59,6 +59,7 @@ impl Known {
     /// Of a board written from scratch: everything becomes new.
     pub fn forget(board: &mut Board) -> Known {
         let (mut keepouts, mut texts) = (BTreeSet::new(), BTreeSet::new());
+        let band = board.imported >= crate::pcb::KEEPOUT_ARC_REV;
         let free = board.items.iter_mut().chain(&mut board.shelved).map(|i| &mut **i);
         for it in board.components.iter_mut().flat_map(|c| &mut c.footprint.items).chain(free) {
             let Some(from) = it.origin.take() else { continue };
@@ -66,19 +67,15 @@ impl Known {
                 texts.insert(it.id);
             }
             if let Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &it.kind
-                && let Some(kind) = keepout::drawn(&from.stream, *layer, polygon)
+                && let Some(kind) = keepout::drawn(&from.stream, *layer, polygon, band)
             {
                 it.kind = kind;
                 keepouts.insert(it.id);
             }
         }
         board.components.iter_mut().for_each(|c| c.origin = None);
-        Known { keepouts, texts, only: only(board), ..Known::default() }
+        Known { keepouts, texts, only: board.keepout_kinds.clone(), ..Known::default() }
     }
-}
-
-fn only(b: &Board) -> BTreeMap<Id, u8> {
-    b.keepout_kinds.iter().map(|k| (k.id, keepout::bits(&k.kinds))).collect()
 }
 
 /// Write a filled shape, pour cutout or keepout of a new component, or free on the board.
@@ -102,6 +99,7 @@ pub(super) fn add_region(doc: &mut PcbDoc, cv: &Conv, owner: Option<Owner>, laye
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
         region.set_component(owner.map(|o| o.index));
         region.set_keepout(kind == RegionKind::KeepOut);
+        region.set_teardrop(kind == RegionKind::Teardrop);
         if let Some(v) = net {
             set_net(region, v);
         }

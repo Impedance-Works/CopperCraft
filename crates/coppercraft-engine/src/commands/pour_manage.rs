@@ -20,6 +20,7 @@ pub(super) fn layer_arg(b: &pcb::Board, l: pcb::Layer) -> Value {
         pcb::Layer::Copper(n) if n == last => json!("bottom"),
         pcb::Layer::Copper(n) => json!(n),
         pcb::Layer::Mechanical(n) => json!(format!("mechanical{n}")),
+        pcb::Layer::Plane(n) => b.stack.layers.iter().find(|x| x.layer == Some(pcb::Layer::Plane(n))).map_or_else(|| json!(format!("Plane({n})")), |x| json!(x.name)),
         l => json!(format!("{l:?}")),
     }
 }
@@ -162,12 +163,14 @@ pub fn labels(b: &pcb::Board, by: &[Id]) -> String {
 /// pour's first corner.
 pub(super) fn blocked_violations(b: &pcb::Board) -> Vec<Value> {
     coppercraft_pour::blocked(b).into_iter().filter_map(|x| {
-        let pcb::Kind::Pour(p) = &b.items.iter().find(|i| i.id == x.id)?.kind else { return None };
+        let it = b.items.iter().find(|i| i.id == x.id)?;
+        let pcb::Kind::Pour(p) = &it.kind else { return None };
         let items: Vec<Id> = std::iter::once(x.id).chain(x.by.iter().copied()).collect();
+        let extra = coppercraft_pour::same_name_extra(b, it, p);
         Some(json!({
             "kind": "pour_blocked",
             "severity": "warning",
-            "message": format!("pour {} will never pour: {} above it in the pour order covers all of it (pcb.pour.unblock moves it up)", p.name, labels(b, &x.by)),
+            "message": format!("pour {}{extra} will never pour: {} above it in the pour order covers all of it (pcb.pour.unblock moves it up)", p.name, labels(b, &x.by)),
             "at": p.outline.first().copied().unwrap_or_default(),
             "items": items.iter().map(|i| json!({"item": i.0})).collect::<Vec<_>>(),
             "objects": items.iter().map(|i| coppercraft_drc::names::describe(b, &coppercraft_drc::ItemRef::Item(*i))).collect::<Vec<_>>(),
@@ -526,5 +529,26 @@ mod tests {
         let r = s.run("pcb.pour.repour", json!({"board": 0, "ids": [g, v]})).unwrap();
         // In pour order, whatever order they were given in.
         assert_eq!(r["pours"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect::<Vec<_>>(), [v, g]);
+    }
+
+    #[test]
+    fn a_pour_on_an_internal_plane_is_listed_and_set_by_its_stack_name() {
+        use coppercraft_model::pcb::{Layer, StackKind};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]})).unwrap();
+        for (name, n) in [("GND", 0u8), ("PWR", 1u8)] {
+            for row in s.project.boards[0].stack.layers.iter_mut().filter(|x| x.kind == StackKind::Plane && x.name == name) {
+                row.layer = Some(Layer::Plane(n));
+                row.altium = Some(39 + n);
+            }
+        }
+        let id = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "GND", "points": [["2mm", "2mm"], ["18mm", "2mm"], ["18mm", "12mm"], ["2mm", "12mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+        let listed = s.run("pcb.pour.list", json!({"board": 0})).unwrap();
+        assert_eq!(listed["pours"][0]["layer"], json!("GND"), "{listed}");
+        let layer = listed["pours"][0]["layer"].clone();
+        let r = s.run("pcb.pour.set", json!({"board": 0, "id": id, "layer": layer})).unwrap();
+        assert_eq!(r["id"], json!(id), "{r}");
     }
 }

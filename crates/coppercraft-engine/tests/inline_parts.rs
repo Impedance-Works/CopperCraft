@@ -384,7 +384,7 @@ fn two_wires_that_meet_between_the_pins_stay_and_the_result_says_shorted() {
 fn a_harness_line_under_a_part_is_not_cut() {
     let mut s = sheet();
     let line = [coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), coppercraft_model::geom::pt(3000 * MIL, 1000 * MIL)];
-    let kind = sch::Kind::SignalHarness { points: line.to_vec(), name: "H".into() };
+    let kind = sch::Kind::SignalHarness { points: line.to_vec(), name: "H".into(), width: None };
     s.project.sheets[0].items.push(sch::Item { id: coppercraft_model::Id(900_000), origin: None, style: Default::default(), kind: kind.clone() }.into());
     let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
     assert!(out.get("wires_split").is_none() && out.get("shorted").is_none(), "{out}");
@@ -601,4 +601,23 @@ fn random_sheets_lose_no_other_connection_to_a_cut() {
         assert_eq!(s.project.sheets, start, "{what}");
     }
     assert!(cuts > 60 && beside_masks > 30, "{cuts} cuts, {beside_masks} on sheets with masks, {still} still joined");
+}
+
+/// A hidden pin named only digits joins no net on a sheet made here, so it is not a terminal there
+/// either: a part whose other pin is shown is not in line with a wire through both. An imported
+/// sheet keeps Altium's rule and still cuts.
+#[test]
+fn a_hidden_pin_named_only_digits_is_no_terminal_on_a_sheet_made_here() {
+    for imported in [false, true] {
+        let mut s = sheet();
+        s.project.sheets[0].imported = u32::from(imported);
+        ends(&mut s, [(1000, 1000), (3000, 1000)]);
+        wire(&mut s, &[(1000, 1000), (3000, 1000)]);
+        let id = resistor(&mut s, "R1", (2000, 4000), 0, false)["id"].clone();
+        s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "2", "hidden": true})).unwrap();
+        assert_eq!(net(&s, "R1.2").is_some(), imported, "imported {imported}");
+        let out = s.run("edit.move", moved(&id, 0, -3000)).unwrap();
+        assert_eq!(out.get("wires_split").is_some(), imported, "imported {imported}: {out}");
+        assert_eq!(wires(&s).len(), if imported { 2 } else { 1 }, "imported {imported}");
+    }
 }

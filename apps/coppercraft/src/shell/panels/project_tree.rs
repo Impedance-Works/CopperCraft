@@ -72,6 +72,7 @@ pub struct Panel {
     anchor: String,
     /// Scroll to the first selected row on the next frame.
     reveal: bool,
+    front: Option<(DocKind, Page)>,
 }
 
 /// What a line of a library is selected by.
@@ -224,6 +225,11 @@ impl Shell {
         if self.nothing_open() {
             return self.pn_no_project(ui);
         }
+        let front = if self.home.active { None } else { self.docs.get(self.active).map(|d| (d.kind, d.page)) };
+        if self.pn.tree.front.is_some_and(|old| Some(old) != front) {
+            self.pn.tree.selected.clear();
+        }
+        self.pn.tree.front = front;
         let saves = self.session.document_change_revision().1;
         self.pn.marks.poll_git(ui.ctx(), saves);
         let libs = self.pn_libs();
@@ -254,8 +260,14 @@ impl Shell {
 
     fn pt_do(&mut self, what: Do) {
         match what {
-            Do::Open(kind, i) => self.pn_open_doc(kind, i),
-            Do::Stack(i) => self.st_open(i),
+            Do::Open(kind, i) => {
+                self.pn.tree.selected.clear();
+                self.pn_open_doc(kind, i);
+            }
+            Do::Stack(i) => {
+                self.pn.tree.selected.clear();
+                self.st_open(i);
+            }
             Do::Rename(DocKind::Schematic, i, name) => drop(self.engine("sch.sheet.set", json!({"sheet": i, "name": name}))),
             Do::Rename(DocKind::Pcb, i, name) => drop(self.engine("pcb.board.set", json!({"board": i, "name": name}))),
             Do::Close(kind, i) => {
@@ -433,12 +445,12 @@ impl List<'_> {
         let (mut open, mut selected) = (true, false);
         if let What::Doc(kind, i) = n.what {
             if self.renaming.as_ref().is_some_and(|r| r.0 == kind && r.1 == i) {
-                return rename_row(ui, n.depth, &self.name(kind, i), self.renaming, self.todo);
+                return rename_row(ui, n.depth, &self.shell.name_of(kind, i), self.renaming, self.todo);
             }
             open = self.shell.pn_doc_id(kind, i).is_some_and(|id| !self.shell.pn.closed.contains(&id));
-            selected = open && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
+            selected = open && self.shell.pn.tree.selected.is_empty() && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
         } else if let What::Stack(i) = n.what {
-            selected = self.front().is_some_and(|d| self.shell.st_board_of(d.page) == Some(i));
+            selected = self.shell.pn.tree.selected.is_empty() && self.front().is_some_and(|d| self.shell.st_board_of(d.page) == Some(i));
         }
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
@@ -476,10 +488,6 @@ impl List<'_> {
         let _ = resp.on_hover_text(format!("{} is missing: put it back beside the project file and open the project again", n.file));
     }
 
-    fn name(&self, kind: DocKind, i: usize) -> String {
-        self.shell.name_of(kind, i)
-    }
-
     fn tip(&self, n: &Node, open: bool) -> String {
         let unsaved = if n.dirty { " (not saved)" } else { "" };
         match &n.what {
@@ -494,7 +502,7 @@ impl List<'_> {
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
             What::Outputs => "The project's Export Sets, which write the Gerber, drill and assembly files".into(),
-            What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
+            What::Job(_) => format!("{}\nClick to open it, where Generate All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
             What::Dir(_) => n.file.clone(),
             What::File(_) => format!("{}\nClick to open it. A file this app cannot open is shown in its folder", n.file),
@@ -556,7 +564,7 @@ impl List<'_> {
 
     fn doc_menu(&mut self, ui: &mut Ui, kind: DocKind, i: usize, open: bool) {
         if ui.button("Rename").clicked() {
-            *self.renaming = Some((kind, i, self.name(kind, i)));
+            *self.renaming = Some((kind, i, self.shell.name_of(kind, i)));
             ui.close();
         }
         if ui.add_enabled(open, egui::Button::new("Close")).clicked() {
@@ -615,7 +623,8 @@ impl List<'_> {
         let linked = if part.symbol_only { "No footprint" } else { &part.footprint };
         // Open, its footprint is on a row of its own.
         let note = if line.fold == Fold::Open { "" } else { linked };
-        let row = Row { depth: line.depth, fold: line.fold, selected: picked || self.in_front(&part.id), dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
+        let selected = if self.shell.pn.tree.selected.is_empty() { self.in_front(&part.id) } else { picked };
+        let row = Row { depth: line.depth, fold: line.fold, selected, dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
         let tip = || format!("{}{}{}\nDouble-click to open its symbol; right-click for the rest", part.id, if linked.is_empty() { String::new() } else { format!(": {linked}") }, if part.dirty { " (not saved)" } else { "" });
         let r = row.show(ui, row_id(ui, &key), tip);
         self.pick(ui, &r, &key, picked);
@@ -645,7 +654,8 @@ impl List<'_> {
         let f = &l.footprints[i];
         let key = l.row_key(Group::Footprints, &f.name);
         let picked = self.shell.pn.tree.selected.contains(&key);
-        let row = Row { depth, selected: picked || self.in_front(&footprint::id_of(&f.name)), dirty: f.dirty, note: &project_libs::used(f), ..Row::new(Glyph::Footprint, &f.name) };
+        let selected = if self.shell.pn.tree.selected.is_empty() { self.in_front(&footprint::id_of(&f.name)) } else { picked };
+        let row = Row { depth, selected, dirty: f.dirty, note: &project_libs::used(f), ..Row::new(Glyph::Footprint, &f.name) };
         let r = row.show(ui, row_id(ui, (&key, i)), || match f.parts.is_empty() {
             true => format!("{}: no part links to it\nDouble-click to open it", f.name),
             false => format!("{} to {}\nDouble-click to open it", parts_text(&f.parts, "links", "link"), f.name),
