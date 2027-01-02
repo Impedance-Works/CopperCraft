@@ -250,12 +250,9 @@ impl Shell {
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
                 let key = board_key(self.flats.mark(self.session.edits), bi, board, None, show);
-                let off: Vec<_> = match layers.is_empty() {
-                    true => self.layer_views.hidden(board),
-                    false => layers.iter().filter(|l| !l.visible).map(|l| l.id).collect(),
-                };
-                let off = super::pickable::undrawn_at_open(board, &off, layers.get(*layer).map(|l| l.id), show);
-                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown, &off) else {
+                let current = (!layers.is_empty()).then_some(&layers[..]);
+                let off = super::pickable::undrawn_at_open(&self.layer_views, current, board, layers.get(*layer), show);
+                let Some(rebuilt) = open.ready(cache, show.rats.then_some((&mut *rats, &off[..])), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
                 let first = layers.is_empty();

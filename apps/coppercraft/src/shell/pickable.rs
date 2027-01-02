@@ -24,11 +24,13 @@ pub(super) fn undrawn(layers: &[super::Layer], active: usize, s: &Show) -> Vec<L
     layers.iter().filter(|x| matches!(x.id, Layer::Copper(_)) && (!x.visible || (alone && other(x)))).map(|x| x.id).collect()
 }
 
-/// [`undrawn`] for a board that is not open yet, which hides `hidden` and has `active` current.
-pub(super) fn undrawn_at_open(board: &coppercraft_model::pcb::Board, hidden: &[Layer], active: Option<Layer>, s: &Show) -> Vec<Layer> {
+/// [`undrawn`] for a board that may not be open yet. `current` are its layers when a canvas has them
+/// already, else it opens as `views` left it; `active` is the current one of the canvas's layers.
+pub(super) fn undrawn_at_open(views: &super::LayerViews, current: Option<&[super::Layer]>, board: &coppercraft_model::pcb::Board, active: Option<&super::Layer>, s: &Show) -> Vec<Layer> {
+    let hidden = current.map_or_else(|| views.hidden(board), |l| l.iter().filter(|l| !l.visible).map(|l| l.id).collect());
     let alone = s.single && s.single_style == SingleStyle::Hide;
     let copper = (0..=u8::MAX).map(Layer::Copper).take(board.stack.copper_count());
-    copper.filter(|l| hidden.contains(l) || (alone && active != Some(*l))).collect()
+    copper.filter(|l| hidden.contains(l) || (alone && active.is_some_and(|a| a.id != *l))).collect()
 }
 
 impl Shell {
