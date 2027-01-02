@@ -275,7 +275,11 @@ pub struct Waiting {
 /// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
 /// `%APPDATA%\Coppercraft` on Windows, `$XDG_DATA_HOME/coppercraft` (or `~/.local/share`) elsewhere.
 pub fn app_data() -> std::path::PathBuf {
-    let env = |k| std::env::var_os(k).map(std::path::PathBuf::from);
+    data_folder(|k| std::env::var_os(k))
+}
+
+fn data_folder(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    let env = |k| var(k).map(std::path::PathBuf::from);
     let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Coppercraft")
@@ -299,13 +303,16 @@ fn session_key() -> String {
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
-/// `~/Library/Application Support/Coppercraft/libraries` (macOS) or `~/.local/share/Coppercraft/libraries`.
+/// `libraries` in [`app_data`].
 pub fn library_cache() -> std::path::PathBuf {
-    if let Some(d) = std::env::var_os("COPPERCRAFT_LIBRARIES") {
+    library_cache_in(|k| std::env::var_os(k))
+}
+
+fn library_cache_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    if let Some(d) = var("COPPERCRAFT_LIBRARIES") {
         return d.into();
     }
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    if cfg!(target_os = "macos") { home.join("Library/Application Support/Coppercraft/libraries") } else { home.join(".local/share/Coppercraft/libraries") }
+    data_folder(var).join("libraries")
 }
 
 /// The project's own library as a save writes it.
@@ -1081,6 +1088,23 @@ mod tests {
         std::os::unix::fs::symlink(&lib, lib.join("passives/round")).unwrap();
         std::os::unix::fs::symlink(&other, lib.join("out")).unwrap();
         assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
+    }
+
+    #[test]
+    fn library_cache_is_per_user_without_home() {
+        let none = |_: &str| -> Option<std::ffi::OsString> { None };
+        assert_eq!(super::library_cache_in(none), super::data_folder(none).join("libraries"));
+        assert!(super::library_cache_in(none).is_absolute());
+        let user = |k: &str| (k == "USERPROFILE").then(|| std::ffi::OsString::from("/tmp/home"));
+        let path = super::library_cache_in(user);
+        assert!(path.is_absolute() && path.starts_with("/tmp/home"), "{path:?}");
+        if !cfg!(target_os = "macos") {
+            let xdg = |k: &str| (k == "XDG_DATA_HOME").then(|| std::ffi::OsString::from("/tmp/xdg"));
+            let path = super::library_cache_in(xdg);
+            assert!(path.starts_with("/tmp/xdg/coppercraft"), "{path:?}");
+        }
+        let fixed = |k: &str| (k == "COPPERCRAFT_LIBRARIES").then(|| std::ffi::OsString::from("/tmp/lib"));
+        assert_eq!(super::library_cache_in(fixed), std::path::PathBuf::from("/tmp/lib"));
     }
 }
 
