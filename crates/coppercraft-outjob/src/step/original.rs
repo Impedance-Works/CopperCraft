@@ -44,11 +44,14 @@ fn around(m: &Mesh) -> (V, V) {
 }
 
 /// Whether the model's solids stand where its mesh is and are as big: a file read with the
-/// wrong unit or a part left out would not.
-fn fits((lo, hi): (V, V), mesh: &Mesh) -> bool {
+/// wrong unit or a part left out would not. `exact` bounds are checked both ways.
+fn fits((lo, hi): (V, V), mesh: &Mesh, exact: bool) -> bool {
     let (a, b) = around(mesh);
     let size = (0..3).map(|k| b[k] - a[k]).fold(0.0, f64::max);
     let slack = (size * 0.01).max(0.05);
+    if exact {
+        return (0..3).all(|k| (lo[k] - a[k]).abs() <= slack && (hi[k] - b[k]).abs() <= slack);
+    }
     (0..3).all(|k| lo[k] >= a[k] - slack && hi[k] <= b[k] + slack) && (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max) >= size * 0.3
 }
 
@@ -89,7 +92,7 @@ impl<'p> Originals<'p> {
                         m
                     }
                 }?;
-                if !fits(out.models[model].bounds, &p.mesh) {
+                if !fits(out.models[model].bounds, &p.mesh, out.models[model].exact) {
                     return Err("its solids do not match what its mesh shows");
                 }
                 Ok(Use { part, model, colour: (p.colour.0, p.colour.1, p.colour.2), xf: p.xf })
@@ -186,4 +189,29 @@ fn context(d: &mut Data<'_>, have: &mut Vec<((u64, u64), usize)>, s: &OriginalSo
     let id = d.add(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len},#{angle},#{solid}))REPRESENTATION_CONTEXT('','3D'))"));
     have.push((key, id));
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_mesh(lo: V, hi: V) -> Mesh {
+        let mut m = Mesh::default();
+        for i in 0..8 {
+            m.positions.push(Vec3::new(
+                if i & 1 == 0 { lo[0] } else { hi[0] },
+                if i & 2 == 0 { lo[1] } else { hi[1] },
+                if i & 4 == 0 { lo[2] } else { hi[2] },
+            ));
+        }
+        m
+    }
+
+    #[test]
+    fn a_mesh_of_another_size_is_not_the_models_own() {
+        let (lo, hi) = ([0.0, 0.0, 0.0], [10.0, 4.0, 2.0]);
+        assert!(fits((lo, hi), &box_mesh(lo, hi), true));
+        assert!(!fits((lo, hi), &box_mesh([0.0, 0.0, 0.0], [20.0, 8.0, 4.0]), true));
+        assert!(!fits((lo, hi), &box_mesh([0.0, 0.0, 0.0], [20.0, 4.0, 2.0]), true));
+    }
 }

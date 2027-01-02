@@ -32,6 +32,8 @@ pub struct Original<'a> {
     pub solids: Vec<OriginalSolid>,
     /// The box around the vertices of every solid where the model puts it, millimetres.
     pub bounds: ([f64; 3], [f64; 3]),
+    /// Whether `bounds` are exact: every solid is made of planes and lines, so its vertices are its extremes.
+    pub exact: bool,
 }
 
 /// A solid written into another file: its entity, and the entities that have their own colour.
@@ -59,9 +61,18 @@ impl<'a> Original<'a> {
         let file = text::File::new(&text).ok_or("text that is not STEP")?;
         let tree = Tree::new(&file);
         let found = tree.found()?;
-        let (mut solids, mut lo, mut hi) = (vec![], [f64::MAX; 3], [f64::MIN; 3]);
+        let (mut solids, mut lo, mut hi, mut exact) = (vec![], [f64::MAX; 3], [f64::MIN; 3], true);
         for (item, Units { length, angle }, places) in found {
             let entities = closure(&file, item)?;
+            exact &= entities.iter().all(|id| {
+                matches!(
+                    file.name(*id),
+                    "CARTESIAN_POINT" | "VERTEX_POINT" | "DIRECTION" | "VECTOR" | "LINE" | "EDGE_CURVE" | "ORIENTED_EDGE" | "EDGE_LOOP"
+                        | "FACE_BOUND" | "FACE_OUTER_BOUND" | "ADVANCED_FACE" | "FACE_SURFACE" | "PLANE" | "AXIS1_PLACEMENT" | "AXIS2_PLACEMENT_3D"
+                        | "CLOSED_SHELL" | "OPEN_SHELL" | "ORIENTED_CLOSED_SHELL" | "POLY_LOOP" | "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+                        | "SHELL_BASED_SURFACE_MODEL"
+                )
+            });
             let places: Vec<[V; 4]> = places.iter().map(|f| [f.x, f.y, f.z, f.o]).collect();
             for id in &entities {
                 let Some(p) = file.plain(*id, "VERTEX_POINT").and_then(|a| a.get(1)?.id()).and_then(|p| file.plain(p, "CARTESIAN_POINT")?.get(1)?.nums()) else { continue };
@@ -82,7 +93,7 @@ impl<'a> Original<'a> {
         if solids.is_empty() || lo[0] > hi[0] {
             return Err("no solid with corners");
         }
-        Ok(Original { text, solids, bounds: (lo, hi) })
+        Ok(Original { text, solids, bounds: (lo, hi), exact })
     }
 
     /// Writes every solid's entities to `put`, one to a line, numbered after `last`; `last` is
