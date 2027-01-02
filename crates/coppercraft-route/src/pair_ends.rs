@@ -27,6 +27,14 @@ pub(crate) struct OwnEnd {
     pub part: Option<String>,
     /// 0 pad, 1 via, 2 unfinished track.
     pub kind: u8,
+    /// A pad at an angle off the 45s.
+    pub turned: bool,
+}
+
+/// A pad that stands at `angle` shows an angle off the 45s, which a round one never does.
+fn turned(p: &pcb::Pad, angle: f64) -> bool {
+    let off = angle.rem_euclid(45.0);
+    off.min(45.0 - off) > 0.5 && !(p.shape == pcb::PadShape::Round && p.size.x == p.size.y)
 }
 
 pub(crate) fn mid(e: [Point; 2]) -> Point {
@@ -88,7 +96,7 @@ fn ends_of(board: &Board, layers: &[Layer], pairs: &[&Pair]) -> Vec<Vec<OwnEnd>>
             let pcb::Kind::Pad(p) = &it.kind else { continue };
             let Some((i, side)) = side(p.net.or(it.net)) else { continue };
             let layer = layer_pos(c.board_layer(p.layer, layers.len())).filter(|_| p.hole.is_none());
-            found[i].0.push(OwnEnd { side, at: c.placement.apply(p.at), layer, reach: p.size.x.max(p.size.y) as f64 / 2.0, part: Some(format!("{}.{}", c.designator, p.name)), kind: 0 });
+            found[i].0.push(OwnEnd { side, at: c.placement.apply(p.at), layer, reach: p.size.x.max(p.size.y) as f64 / 2.0, part: Some(format!("{}.{}", c.designator, p.name)), kind: 0, turned: turned(p, if c.placement.mirror { -p.angle } else { p.angle } + c.placement.rotation) });
         }
     }
     for it in &board.items {
@@ -96,18 +104,18 @@ fn ends_of(board: &Board, layers: &[Layer], pairs: &[&Pair]) -> Vec<Vec<OwnEnd>>
         let (out, tips) = &mut found[i];
         let (layer, ends, width) = match &it.kind {
             pcb::Kind::Via(v) => {
-                out.push(OwnEnd { side, at: v.at, layer: None, reach: v.diameter as f64 / 2.0, part: None, kind: 1 });
+                out.push(OwnEnd { side, at: v.at, layer: None, reach: v.diameter as f64 / 2.0, part: None, kind: 1, turned: false });
                 continue;
             }
             pcb::Kind::Pad(p) => {
-                out.push(OwnEnd { side, at: p.at, layer: layer_pos(p.layer).filter(|_| p.hole.is_none()), reach: p.size.x.max(p.size.y) as f64 / 2.0, part: None, kind: 0 });
+                out.push(OwnEnd { side, at: p.at, layer: layer_pos(p.layer).filter(|_| p.hole.is_none()), reach: p.size.x.max(p.size.y) as f64 / 2.0, part: None, kind: 0, turned: turned(p, p.angle) });
                 continue;
             }
             pcb::Kind::Track { layer, a, b, width } => (*layer, [*a, *b], *width),
             pcb::Kind::Arc { layer, arc, width } => (*layer, [arc.start_point(), arc.end_point()], *width),
             _ => continue,
         };
-        tips.extend(ends.map(|at| OwnEnd { side, at, layer: layer_pos(layer), reach: width as f64 * 1.5, part: None, kind: 2 }));
+        tips.extend(ends.map(|at| OwnEnd { side, at, layer: layer_pos(layer), reach: width as f64 * 1.5, part: None, kind: 2, turned: false }));
     }
     // A track end is open when nothing else of its net is there.
     let open_too = |(mut out, tips): (Vec<OwnEnd>, Vec<OwnEnd>)| {
