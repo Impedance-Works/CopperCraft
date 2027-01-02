@@ -20,6 +20,9 @@ pub struct PortXref {
 /// `[Sheet 2B, ...]` for every other place a port named `name` on sheet `i` reaches: ports of that
 /// name on other sheets, and entries of that name on the symbols that stand for sheet `i`.
 pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
+    if i >= project.sheets.len() || name.is_empty() {
+        return None;
+    }
     let mut refs = vec![];
     for (k, sh) in project.sheets.iter().enumerate() {
         for it in &sh.items {
@@ -129,5 +132,20 @@ mod tests {
         let want = (pt(mil(950.0), mil(1000.0)), Justify::MiddleRight);
         assert_eq!(build(false), want, "a wire near the far end");
         assert_eq!(build(true), want, "a bus ending at the far end");
+    }
+
+    #[test]
+    fn a_cross_reference_needs_a_sheet_and_a_port_name() {
+        let mut a = sheet("A");
+        add(&mut a, Kind::Port(Port { name: "SIG".into(), ..Default::default() }));
+        add(&mut a, Kind::Port(Port::default()));
+        let mut b = sheet("B");
+        add(&mut b, Kind::Port(Port { name: "SIG".into(), ..Default::default() }));
+        add(&mut b, Kind::Port(Port::default()));
+        let mut p = Project::new("t");
+        p.sheets = vec![a.into(), b.into()];
+        assert_eq!(label(&p, 0, ""), None);
+        assert_eq!(label(&p, 5, "SIG"), None);
+        assert!(label(&p, 0, "SIG").is_some());
     }
 }
