@@ -364,7 +364,7 @@ impl Shell {
         };
         // What a footprint draws is not the text's own to change either.
         let now = if now == MIXED && (read_only || r.ed == Ed::Info) { "Mixed".into() } else { now };
-        Field { section: r.section, label: r.label.into(), prop: r.prop.into(), ed: if read_only { Ed::Info } else { r.ed }, now }
+        Field { section: r.section, label: r.label.into(), prop: r.prop.into(), ed: if read_only { Ed::Info } else { r.ed }, now, choices: vec![] }
     }
 
     /// The view of a selection on a board.
@@ -538,7 +538,7 @@ fn corners_row(v: &mut View, k: &Kind) {
     let Some((ring, _)) = corners_of(k) else { return };
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
-    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
+    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string(), choices: vec![] });
     v.corner_help = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
@@ -548,7 +548,7 @@ fn order_row(v: &mut View, ids: &[Id], id: Id) {
     let Some(now) = ids.iter().position(|i| *i == id).map(place) else { return };
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.prop == "name").map_or(rows.len(), |n| n + 1);
-    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now });
+    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now, choices: vec![] });
     v.lists.order = (0..ids.len()).map(|n| (place(n), json!(n))).collect();
 }
 

@@ -50,7 +50,7 @@ pub(in crate::shell) fn part_ranges(p: &Project, board: usize) -> Vec<(Range<usi
 /// The rows of an array whose board is called `child` and whose copies together measure `size`.
 pub(in crate::shell) fn fields(a: &pcb::EmbeddedBoard, child: String, size: String, mm: bool) -> Vec<Field> {
     let mut out = vec![];
-    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
+    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now, choices: vec![] });
     let g = "General";
     f(g, "Board", "child", Ed::From(Of::Boards), child);
     f(g, "Rows", "rows", Ed::Count, a.rows.to_string());
