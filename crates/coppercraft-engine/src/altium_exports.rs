@@ -98,6 +98,9 @@ pub struct Export {
     /// It has only what [`Self::shared_with`] left.
     #[serde(skip)]
     partly: bool,
+    /// Documents here that are beside another one in Altium's files: not what is there of this export.
+    #[serde(skip)]
+    aside: Vec<Id>,
 }
 
 /// What a comparison with Altium's files starts from. See [`start_from`].
@@ -432,7 +435,7 @@ pub fn remember(p: &Project, who: &Holder, saved: Option<&Project>, link: &Altiu
     let mut there = import(main).map_err(|e| e.to_string())?.project;
     let sent = p;
     let mut p = p.clone();
-    as_exported(&mut p, &there, None)?;
+    as_exported(&mut p, &there, None, false)?;
     let p = &p;
     let mut next = p.next_id.max(1);
     each_id(&mut p.clone(), &mut |i| next = next.max(i.0 + 1));
@@ -632,6 +635,17 @@ impl Export {
         out
     }
 
+    /// This without the documents in `aside`.
+    pub(crate) fn without(self, aside: &[Id]) -> Export {
+        Export { aside: aside.to_vec(), ..self }
+    }
+
+    fn others(&self, mut p: Project) -> Project {
+        p.sheets.retain(|s| !self.aside.contains(&s.id));
+        p.boards.retain(|b| !self.aside.contains(&b.id));
+        p
+    }
+
     /// All it wrote, as a design with our ids. None when an older CopperCraft remembered it.
     fn whole(&self, ours: &Project, next: &mut u64) -> Option<Project> {
         let mut p = altium_whole::read(&self.dir, &self.files, next)?;
@@ -639,7 +653,7 @@ impl Export {
         items_of_parts(&mut p, ours, next);
         coppercraft_connect::variants::load(&mut p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
-        Some(p)
+        Some(self.others(p))
     }
 
     /// What was new, as a design with the ids of `ours`. Its other ids are new ones from `next`.
@@ -654,7 +668,7 @@ impl Export {
         *next = self.ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
         renumber(&mut p, &mut self.ours.iter().map(|i| (*i, *i)).collect(), next);
         items_of_parts(&mut p, ours, next);
-        Some(p)
+        Some(self.others(p))
     }
 }
 

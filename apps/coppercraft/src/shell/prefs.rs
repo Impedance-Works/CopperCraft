@@ -40,6 +40,8 @@ pub struct Prefs {
     pub sheet_grid_visible: bool,
     /// The layer tabs under a board say `TL`, not `Top Layer`.
     pub short_layer_names: bool,
+    /// The frame timer over the canvas (View > Frame Times), in development and beta builds only.
+    pub frame_times: bool,
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
@@ -104,6 +106,7 @@ impl Default for Prefs {
             board_grid: 100_000,
             sheet_grid_visible: false,
             short_layer_names: false,
+            frame_times: true,
             elec_grid: true,
             elec_range: 40 * 25_400,
             hot_spot: true,
@@ -321,6 +324,33 @@ pub fn set_short_layer_names(on: bool) -> Result<(), String> {
     store(&p)
 }
 
+/// Switch lengths between millimetres and mils, and remember it.
+pub fn set_units(mm: bool) -> Result<(), String> {
+    let mut p = get();
+    p.units_mm = mm;
+    store(&p)
+}
+
+/// Whether the frame timer is turned on. When it is off nothing is timed or drawn.
+pub fn frame_times() -> bool {
+    #[cfg(test)]
+    {
+        test_prefs().frame_times
+    }
+    #[cfg(not(test))]
+    {
+        let cached = PREFS.read().ok().and_then(|p| p.as_ref().map(|p| p.frame_times));
+        cached.unwrap_or_else(|| get().frame_times)
+    }
+}
+
+/// Turn the frame timer off or on, and remember it.
+pub fn set_frame_times(on: bool) -> Result<(), String> {
+    let mut p = get();
+    p.frame_times = on;
+    store(&p)
+}
+
 pub fn board_grid() -> Coord {
     super::board_edit::grid().unwrap_or_else(|| get().board_grid)
 }
@@ -434,6 +464,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         short_layer_names: flag("short_layer_names", d.short_layer_names),
+        frame_times: flag("frame_times", d.frame_times),
         elec_grid: flag("electrical_grid", d.elec_grid),
         elec_range: step("electrical_grid_range_nm", d.elec_range),
         hot_spot: flag("electrical_hot_spot", d.hot_spot),
@@ -483,6 +514,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
         "short_layer_names": p.short_layer_names,
+        "frame_times": p.frame_times,
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
         "electrical_hot_spot": p.hot_spot,
@@ -1182,6 +1214,33 @@ mod tests {
     }
 
     #[test]
+    fn changing_units_is_remembered_for_the_next_start() {
+        let before = get().units_mm;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.dispatch("view.toggle_units");
+        assert_eq!(shell.units_mm, !before);
+        assert_eq!(get().units_mm, !before, "the unit is a preference and is saved the moment it changes");
+        assert_eq!(Shell::new(&ctx, None).units_mm, !before, "a new window starts in the unit last chosen");
+        set_units(before).unwrap();
+    }
+
+    #[test]
+    fn units_survive_a_save_and_load_back() {
+        let dir = std::env::temp_dir().join(format!("cc-prefs-units-{}", std::process::id()));
+        let f = dir.join("prefs.json");
+        let mut p = Prefs::default();
+        p.units_mm = true;
+        save_to(&f, &p).unwrap();
+        assert!(load_from(&f).units_mm);
+        let _ = std::fs::remove_dir_all(&dir);
+        p.units_mm = false;
+        save_to(&f, &p).unwrap();
+        assert!(!load_from(&f).units_mm);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn prefs_save_and_load_back() {
         let dir = std::env::temp_dir().join(format!("cc-prefs-{}", std::process::id()));
         let f = dir.join("prefs.json");
@@ -1199,6 +1258,7 @@ mod tests {
             board_grid: 127_000,
             sheet_grid_visible: true,
             short_layer_names: true,
+            frame_times: false,
             elec_grid: false,
             elec_range: 1_524_000,
             hot_spot: false,

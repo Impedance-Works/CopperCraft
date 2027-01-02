@@ -20,12 +20,13 @@ pub use runs::{NoRoom, RouteDirection, Run, RunSelector, select_run, select_run_
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};
-use clear::{Planned, apart, bumps_of, clear};
+use clear::{ALLOWED, Planned, apart, bumps_of, clear};
 use coppercraft_drc::net_length;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::rules::ObjectKind;
 use coppercraft_model::tuning::TuningCorners;
 use serde::Serialize;
 use shape::{Bend, Bumps, CHORD, Frame, Pattern, Place, corner_ways, length, solve};
@@ -505,7 +506,7 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
     let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al)?;
+        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al).map_err(|why| crowded(board, ix, net, std::slice::from_ref(s)).unwrap_or(why))?;
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -544,6 +545,14 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
             }
         }
     }
+    // Where every stretch that could take a bump is too close to the pair partner, that is why.
+    let takes = |s: &&Seg| {
+        let p = Pattern { both: form.both(opts.style), ..Pattern::new(opts, s.width as f64, 0.0) };
+        s.a.distance(s.b) - 2.0 * (p.u.max(p.amp) + s.width as f64) >= p.u
+    };
+    if let Some(why) = crowded(board, ix, net, parts.iter().filter(takes)) {
+        return Err(Short { why, have: Some(most) });
+    }
     if room {
         return Err(Short { why: format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"), have: Some(0.0) });
     }
@@ -555,6 +564,28 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
         joint.unwrap_or_default()
     );
     Err(Short { why, have: Some(most) })
+}
+
+/// That every one of `stretches` of `net` runs closer to its differential pair partner than the
+/// clearance rule allows, with both distances of the first.
+fn crowded<'a>(board: &Board, ix: &Index, net: NetId, stretches: impl IntoIterator<Item = &'a Seg>) -> Option<String> {
+    let pair = coppercraft_drc::diff_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let mate = if pair.pos == net { pair.neg } else { pair.pos };
+    let info = |n, l| ix.world.info(board, ObjectKind::Track, Some(n), Some(l), None);
+    let capsule = |s: &Seg| Shape::capsule(s.a, s.b, s.width);
+    let theirs = segs(board, ix, mate);
+    let mut first = None;
+    for a in stretches {
+        let near = theirs.iter().filter(|b| b.layer == a.layer).find_map(|b| {
+            let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
+            (have + (ALLOWED as f64) < want).then_some((have, want))
+        })?;
+        first.get_or_insert(near);
+    }
+    let (have, want) = first?;
+    let name = |n| board.net_name(n).unwrap_or("?");
+    let mm = |v: f64| format!("{:.4}mm", v / 1e6);
+    Some(format!("{} runs {} from {}, its pair partner, and the clearance rule asks for {}: move the two further apart first", name(net), mm(have), name(mate), mm(want)))
 }
 
 /// Bumps on one stretch of track.

@@ -5,7 +5,7 @@ use super::*;
 use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
-pub use crate::geom::{Geo as Shape, distance, distance_within};
+pub use crate::geom::{Geo as Shape, distance, distance_within, nearer};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::{DiffPairsRouting, LayerWidths};
 pub use shapes::Info;
@@ -21,6 +21,11 @@ pub struct Copper {
     /// Index into [`World::infos`]; shared by the copies of one primitive on several layers.
     pub info: usize,
     pub shape: Shape,
+}
+
+/// [`World::layers`] of a board alone, for what asks nothing else of it.
+pub fn copper_layers(board: &Board) -> Vec<Layer> {
+    shapes::Copper::of(board).0
 }
 
 /// Every copper primitive of a board, flattened to world coordinates.

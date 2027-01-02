@@ -13,20 +13,24 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_DRAWING_LINE, &PCB_PLACE_RECTANGLE, &PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
 }
 
-/// The closed ring through `points`, refused when it has no area or its sides cross.
-pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
-    let mut ring: Vec<Point> = points.iter().map(|p| p.pt()).collect();
+/// The closed ring, without repeated neighbouring corners or a repeated last corner, refused when it has no area or its sides cross.
+pub(crate) fn clean_ring(mut ring: Vec<Point>, what: &str, hint: &str) -> Result<Vec<Point>> {
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
     }
     if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-        return Err(Error::Refused(format!("a {what} needs an area: give three or more `points` that are not in a line")));
+        return Err(Error::Refused(format!("a {what} needs an area: {hint}")));
     }
     if self_intersection(&ring).is_some() {
         return Err(Error::Refused(format!("the {what}'s sides cross: reorder the points")));
     }
     Ok(ring)
+}
+
+/// The closed ring through `points`, refused when it has no area or its sides cross.
+pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
+    clean_ring(points.iter().map(|p| p.pt()).collect(), what, "give three or more `points` that are not in a line")
 }
 
 /// Whether `p` is inside (or on) the board outline. A board without an outline holds everything.

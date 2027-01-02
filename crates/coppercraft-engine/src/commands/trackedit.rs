@@ -88,7 +88,7 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         Ok(json!({"items": [a.item, new.0], "corner": [corner.x, corner.y]}))
     });
 
-cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined. Give `layer` to pick the layer when tracks on several layers share the point (Edit > Move > Drag Track End).", edits: true,
+cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined. A track squeezed to no length goes, unless it was a dot before the drag. Give `layer` to pick the layer when tracks on several layers share the point (Edit > Move > Drag Track End).", edits: true,
     example: json!({"board": 0, "at": ["10mm", "5mm"], "to": ["12mm", "5mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -101,6 +101,8 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         let (q, to, tol) = (a.at.pt(), a.to.pt(), tol as f64);
         let b = board_mut(s, a.board)?;
         let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
+        // A dot of copper that was there before is not this drag's to remove.
+        let dots = super::drag::dots(b);
         let end = b
             .items
             .iter()
@@ -132,7 +134,7 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
             }
         }
         // A track squeezed to nothing goes.
-        b.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { a, b, .. } if a == b));
+        b.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { a, b, .. } if a == b) || dots.contains(&i.id));
         moved.retain(|id| b.items.iter().any(|i| i.id.0 == *id));
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
@@ -222,6 +224,19 @@ mod tests {
         assert!(t.contains(&(0, 0, mm(4.0), mm(3.0))) && t.contains(&(mm(4.0), mm(3.0), mm(10.0), 0)), "{t:?}");
         // At an end there is nothing to break.
         assert!(s.run("edit.move.break_track", json!({"board": 0, "item": id, "at": [0, 0]})).is_err());
+    }
+
+    #[test]
+    fn dragging_a_track_end_keeps_a_dot_it_did_not_move() {
+        let mut s = board();
+        let dot = s.run("pcb.place.line", json!({"board": 0, "points": [[20, 0], [21, 0]], "width": "0.25mm", "layer": 0})).unwrap()["ids"][0].as_u64().unwrap();
+        for i in &mut s.project.boards[0].items {
+            if i.id.0 == dot && let pcb::Kind::Track { a, b, .. } = &mut i.kind {
+                *b = *a;
+            }
+        }
+        s.run("edit.move.drag_track_end", json!({"board": 0, "at": ["10mm", 0], "to": ["12mm", "1mm"]})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == dot), "a dot elsewhere is not this drag's to remove");
     }
 
     #[test]

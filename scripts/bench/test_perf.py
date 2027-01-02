@@ -115,5 +115,24 @@ class DragTarget(unittest.TestCase):
             self.assertEqual(perf.component_near_middle(Path(d, "a.ccprj")), "520,480")
 
 
+class Frames(unittest.TestCase):
+    def env(self, action, **more):
+        a = SimpleNamespace(**{"action": action, "doc": None, "at": None, "window": "800x600", "zoom": None, "steps": None, **more})
+        made = perf.Action(a, None, None)
+        return made.mode(), made.env()
+
+    def test_zoom_aims_at_the_pad(self):
+        self.assertEqual(self.env("zoom", at="10,20"), ("zoom", {"FPS_AT": "10,20", "WINDOW": "800x600"}))
+
+    def test_a_route_looks_close_then_takes_the_tool_then_clicks_the_pad(self):
+        mode, env = self.env("route", at="10,20", zoom=1.5)
+        self.assertEqual((mode, env["CLICKS"]), ("move", "view:10,20,1.5;cmd:pcb.route.interactive;10,20"))
+        self.assertIn("cmd:pcb.route.differential_pair;10,20", self.env("pair", at="10,20")[1]["CLICKS"])
+
+    def test_hover_holds_no_tool(self):
+        mode, env = self.env("hover")
+        self.assertEqual((mode, "CLICKS" in env), ("move", False))
+
+
 if __name__ == "__main__":
     unittest.main()

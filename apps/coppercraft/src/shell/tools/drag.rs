@@ -131,7 +131,7 @@ impl Shell {
             match raw {
                 Some(end) => self.drag_end(end),
                 None => {
-                    (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None);
+                    (self.drag, self.drag_view, self.opts.boxsel, self.st.entry_drag) = (None, None, None, None);
                     (self.opts.drag_text, self.opts.drag_refused) = (None, None);
                     self.clear_drag_feedback();
                     self.pn.pe.drop_drag();
@@ -192,7 +192,7 @@ impl Shell {
             return vec![];
         }
         match (self.sheet_index(), self.board_index()) {
-            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter(), &self.sheet_cache)).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
             (_, Some(board)) => {
                 // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
                 let mut patterns = vec![];
@@ -246,7 +246,7 @@ impl Shell {
         let Sel::Board { board, id } = sel else { return None };
         match &self.board_item(board, id)?.kind {
             pcb::Kind::Pour(p) => Some(p.layer),
-            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, .. } => Some(*layer),
             _ => None,
         }
     }
@@ -262,6 +262,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(in crate::shell) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        self.st.entry_drag = None;
         if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() || self.poly_begin(start, tol) || self.tune_begin(start, tol) {
             return;
         }
@@ -283,6 +284,7 @@ impl Shell {
             return;
         }
         if self.select_sheet_entry(start, tol) {
+            self.start_entry_drag(start);
             return;
         }
         let hit = self.press_hit(start, tol);
@@ -292,6 +294,10 @@ impl Shell {
         }
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
+            // A line picked by the press now has the point and segment grip it would have had if selected first.
+            if hit.is_some_and(|h| self.is_line_sel(h)) {
+                self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
+            }
         }
         self.grab_parts();
         self.drag = (!self.session.selection.is_empty()).then_some(start);
@@ -340,6 +346,9 @@ impl Shell {
     /// [`Shell::drag_delta`], with what the drag lined up with.
     pub(super) fn drag_line(&self, start: Point, now: Point) -> super::super::lining::Lined {
         use coppercraft_engine::pcb_snap::{drag_offset, hot_spot};
+        if self.st.entry_drag.is_some() {
+            return (Point::ZERO, vec![]);
+        }
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| self.session.project.boards.get(i)) {
             Some(b) => {
                 let ids = self.board_ids();
@@ -371,6 +380,10 @@ impl Shell {
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(in crate::shell) fn drag_end(&mut self, end: Point) {
         if self.pe_drag_end(end) || self.two_end(end) || self.poly_end(end) || self.tune_end(end) {
+            return;
+        }
+        if self.st.entry_drag.is_some() {
+            self.finish_entry_drag(end);
             return;
         }
         let view = self.drag_view.take();

@@ -61,6 +61,16 @@ fn dual(n: usize, pitch: f64, row_x: f64, w: f64, h: f64) -> Vec<DsPad> {
     v
 }
 
+/// SOT-23 with 3 pins: 1 and 2 on the left, 3 on the right, 0.95 mm pitch.
+fn sot23(row_x: f64, w: f64, h: f64) -> Vec<DsPad> {
+    vec![p("1", -row_x, 0.95, w, h), p("2", -row_x, -0.95, w, h), p("3", row_x, 0.0, w, h)]
+}
+
+/// The pattern AOS prints for its SOT-23 MOSFETs.
+fn aos(id: &'static str) -> Land {
+    Land { part_id: id, mpn: id, manufacturer: "Alpha & Omega Semiconductor", datasheet: "https://www.aosmd.com/sites/default/files/res/packaging_information/SOT23.pdf", rev: "PO-00001 version M (SOT23 package outline), recommended land pattern", dims: "pads 0.80 x 0.80, rows 2.40 apart, pitch 0.95", pads: sot23(1.2, 0.8, 0.8) }
+}
+
 /// Every land pattern read so far.
 pub fn lands() -> Vec<Land> {
     let mut sot25 = vec![];
@@ -98,6 +108,10 @@ pub fn lands() -> Vec<Land> {
     let lqfp48 = quad(12, 0.5, 4.25, (1.2, 0.3));
     vec![
         Land { part_id: "AP2112K-3.3TRG1", mpn: "AP2112K-3.3TRG1", manufacturer: "Diodes Incorporated", datasheet: "https://www.diodes.com/assets/Datasheets/AP2112.pdf", rev: "DS39724 Rev. 2-2, Suggested Pad Layout (SOT25), page 14", dims: "Z 3.20, G 1.60, X 0.55, Y 0.80, C1 2.40, C2 0.95", pads: sot25 },
+        // The AOS and Microchip documents are about the package; each part's own datasheet names that package.
+        aos("AO3400A"),
+        aos("AO3401A"),
+        Land { part_id: "MCP1700T-3302E/TT", mpn: "MCP1700T-3302E/TT", manufacturer: "Microchip", datasheet: "https://ww1.microchip.com/downloads/en/PackagingSpec/00000049BQ.pdf", rev: "Packaging Specification DS00000049BQ, 3-Lead SOT-23 (TT), drawing C04-2104A, page 59", dims: "Y 1.05, X 0.65, C 2.30, E 0.95", pads: sot23(1.15, 1.05, 0.65) },
         // TI D0008A: 8X 1.55 x 0.6, pitch 1.27, 5.4 between pad centre lines.
         Land { part_id: "LM358DR", mpn: "LM358DR", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/lm358.pdf", rev: "SLOS068AB (October 2024), D0008A Example Board Layout", dims: "8X 1.55 x 0.6, 6X 1.27 pitch, 5.4 centre to centre", pads: dual(4, 1.27, 2.7, 1.55, 0.6) },
         Land { part_id: "USBLC6-2SC6", mpn: "USBLC6-2SC6", manufacturer: "STMicroelectronics", datasheet: "https://www.st.com/resource/en/datasheet/usblc6-2.pdf", rev: "DS4260 Rev 7 (December 2021), figure 19 Footprint recommendations, page 13", dims: "pads 0.60 x 1.20, pitch 0.95, rows 2.30 apart, 3.50 overall", pads: sot23_6 },

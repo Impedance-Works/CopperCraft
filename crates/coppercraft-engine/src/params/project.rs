@@ -42,7 +42,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("source", Kind::Text, true, "Path to the .PrjPcb, .SchDoc or .PcbDoc file, or the folder it is in."),
         ] }),
         "project.reload_altium" => Some(const { &[
-            p("keep", Kind::Yes, false, "Keep the changes made here; needed when something was changed here."),
+            p("keep", Kind::Yes, false, "Keep the changes made here; needed when something was changed here. When a sheet made here may be one Altium has in another place, true keeps it beside Altium's and false loads Altium's and drops it."),
             p("from_export", Kind::Yes, false, "Whether Altium's files come from the last export.altium; only needed when project.altium_changes asks."),
         ] }),
         "inspect.pins" => Some(const { &[
@@ -116,7 +116,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("confirm_footprint", Kind::Yes, false, "Confirm a part with a different footprint; default false."),
         ] }),
         "project.variant.update" => Some(const { &[
-            p("changes", Kind::Any, true, "List of changes, each with a command id and its params."),
+            p("changes", Kind::Any, true, "List of changes, each with a command id and its params; params may be left out when the change takes none."),
         ] }),
         "project.change_orders" => Some(const { &[
             p("limit", Kind::Whole, false, "Most change orders to list; default 20."),
