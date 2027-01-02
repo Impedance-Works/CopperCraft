@@ -121,6 +121,20 @@ fn a_saved_lock_stays() {
     }
 }
 
+/// Saved locked and unlocked before it was sent: Altium's sheets hold no lock, so the saved lock stays.
+#[test]
+fn a_saved_lock_stays_when_the_part_was_unlocked_before_it_was_sent() {
+    let lock = |s: &mut Session, yes: bool| {
+        let id = find(s, |k| matches!(k, sch::Kind::Component(c) if c.designator == "R2"));
+        run(s, "sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": yes}));
+    };
+    let (mut s, dir) = lost("unlock-sent", |s| lock(s, true), |s| lock(s, false));
+    assert!(part(&s, "R2").unwrap().attrs.locked);
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert!(part(&s, "R2").unwrap().attrs.locked, "{:?}", part(&s, "R2"));
+    _ = std::fs::remove_dir_all(dir);
+}
+
 /// A part that was replaced has its pads before its lines here, and after them in the file. Its pads
 /// were on other nets when it was sent.
 #[test]

@@ -9,7 +9,8 @@ pub const SCOPE_PARAM: &str = "NetIdentifierScope";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum NetScope {
     /// Hierarchical when a sheet symbol has a sheet entry. With symbols but no entries, Flat when
-    /// there are ports and Global when there are none, as Altium. Global with no sheet symbols.
+    /// there are hierarchical ports and Global when there are none (off-sheet connectors count as
+    /// global labels), as Altium. Global with no sheet symbols.
     #[default]
     Automatic,
     /// Net labels and ports join by name across every sheet; sheet entries still join the
@@ -75,7 +76,7 @@ pub fn effective_scope(project: &Project) -> NetScope {
     let any = |f: fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     if any(|k| matches!(k, Kind::SheetSymbol(s) if !s.entries.is_empty())) {
         NetScope::Hierarchical
-    } else if any(|k| matches!(k, Kind::SheetSymbol(_))) && any(|k| matches!(k, Kind::Port(_))) {
+    } else if any(|k| matches!(k, Kind::SheetSymbol(_))) && any(|k| matches!(k, Kind::Port(p) if p.io != coppercraft_model::sch::PortIo::OffSheet)) {
         NetScope::Flat
     } else {
         NetScope::Global

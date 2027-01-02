@@ -165,7 +165,7 @@ pub fn name(layers: &[Layer], l: Layer, mirror: bool) -> Option<String> {
                 p => format!("Mid-Layer {p}"),
             })
         }
-        Layer::Plane(i) => Some(format!("Internal Plane {i}")),
+        Layer::Plane(i) => Some(format!("Internal Plane {}", i + 1)),
         _ => None,
     }
 }
@@ -186,6 +186,13 @@ mod tests {
 
     fn names(b: &Board) -> Vec<String> {
         rule_layers(b).into_iter().map(|n| n.unwrap_or("-".into())).collect()
+    }
+
+    #[test]
+    fn internal_planes_use_their_shown_number_in_scopes() {
+        assert_eq!(name(&[], Layer::Plane(0), false).as_deref(), Some("Internal Plane 1"));
+        assert_eq!(name(&[], Layer::Plane(1), false).as_deref(), Some("Internal Plane 2"));
+        assert_eq!(name(&[], Layer::Plane(0), false), Some(Layer::Plane(0).title(4)));
     }
 
     #[test]

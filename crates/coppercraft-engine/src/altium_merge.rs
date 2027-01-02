@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, LOCK_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
+use coppercraft_altium_import::{BASELINE_REV, DIMENSION_REV, ISLANDS_REV, LOCK_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -514,6 +514,32 @@ fn give_boxes(ours: &mut Project, base: &Project) {
     }
 }
 
+/// Give each text of `ours` on the boards `older` the baseline place it has in `base`: a design
+/// imported before unboxed TrueType text was read from its baseline has it at the cell corner, and
+/// that is no change made here.
+fn give_baseline(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let texts = from.items.iter().map(|i| &**i).chain(from.components.iter().flat_map(|c| &c.footprint.items));
+        let on: HashSet<Id> = texts.filter_map(|i| match &i.kind { pcb::Kind::Text(t) if t.on_baseline => Some(i.id), _ => None }).collect();
+        if on.is_empty() {
+            continue;
+        }
+        for i in b.items.iter_mut().filter(|i| on.contains(&i.id)) {
+            if let pcb::Kind::Text(t) = &mut i.kind {
+                t.on_baseline = true;
+            }
+        }
+        for c in b.components.iter_mut() {
+            for i in c.footprint.items.iter_mut().filter(|i| on.contains(&i.id)) {
+                if let pcb::Kind::Text(t) = &mut i.kind {
+                    t.on_baseline = true;
+                }
+            }
+        }
+    }
+}
+
 /// Give the pours of the boards `older`, imported before the smallest island and the dead copper of
 /// a polygon were read, what they have of them in `base`: that is no change anybody made.
 fn give_islands(ours: &mut Project, base: &Project, older: &[Id]) {
@@ -761,7 +787,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
     let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
-    let (part_params, shape_pour, plain) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV), older(TEARDROP_REV));
+    let (part_params, shape_pour, plain, baseline) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV), older(TEARDROP_REV), older(BASELINE_REV));
     let unlocked = older(LOCK_REV);
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
@@ -817,6 +843,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let Start { mut ids, asks, drawn, unsure } = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
+    give_baseline(&mut ours, &base, &baseline);
     give_islands(&mut ours, &base, &islands);
     give_own(&mut ours, &base, &tuned);
     give_tunings(&mut ours, &base, &tuned);

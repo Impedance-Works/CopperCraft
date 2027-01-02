@@ -57,7 +57,7 @@ fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercra
         sch::Kind::Junction { at: q } => at(*q, JUNCTION_R),
         sch::Kind::NoErc { at: q, .. } => at(*q, NO_ERC_R),
         sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
-        sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
+        sch::Kind::Port(p) => sch::port_box(p),
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
         sch::Kind::Text(t) => label_box(&t.font, &t.place()),
         sch::Kind::Shape(s) => s.bbox(),
@@ -285,7 +285,7 @@ fn pick_sheet_where_with(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn F
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
-        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         sch::Kind::Shape(sch::Shape::Polygon { filled: false, .. } | sch::Shape::Rect { filled: false, .. } | sch::Shape::RoundRect { filled: false, .. } | sch::Shape::Ellipse { filled: false, .. } | sch::Shape::Arc { .. }) | sch::Kind::CompileMask { .. } => {
             let r = boxed(i);
             r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)

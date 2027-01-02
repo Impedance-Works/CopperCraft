@@ -226,7 +226,7 @@ fn contradictory_target_from_arguments_are_refused() {
         (json!({"target_from": "net"}), "needs a net in `match_to`"),
         (json!({"target_from": "net", "target": TARGET}), "needs a net in `match_to`"),
         (json!({"target_from": "rules", "match_to": "LONG"}), "not `match_to`"),
-        (json!({"pair": "D", "match_to": "LONG", "target_from": "net"}), "cannot be given together"),
+        (json!({"pair": "D", "match_to": "D+", "target_from": "net"}), "cannot match"),
     ];
     for (extra, want) in cases {
         let mut ask = base.clone();

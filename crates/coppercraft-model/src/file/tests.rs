@@ -583,6 +583,26 @@ fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
 }
 
 #[test]
+fn an_arrow_line_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let mut s = base.clone();
+    let id = Id(base.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1);
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 0 }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!(tag(&text), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
+    // One inside a part's symbol too.
+    let mut s = base.clone();
+    let arrow = sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 1 };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { shapes: vec![arrow], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
+}
+
+#[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
         let mut c = component(2, "U1", 0);
@@ -656,9 +676,47 @@ fn seen_names_only_the_files_that_changed() {
 }
 
 #[test]
+fn leaving_a_file_out_ignores_a_different_spelling_of_its_folder() {
+    let mut p = Project::new("P");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let dir = scratch("seen-without");
+    let header = save(&p, &dir).unwrap();
+    let spelled = dir.join(".").join(header.file_name().unwrap());
+    assert!(Seen::now(&header).newer(&spelled).is_empty());
+    let sheet = header.with_file_name("Main.ccsch");
+    let seen = Seen::now(&header).without(&[dir.join(".").join("Main.ccsch")]);
+    std::fs::write(&sheet, "changed").unwrap();
+    assert!(seen.changed().is_empty(), "{:?}", seen.changed());
+}
+
+#[test]
+fn seen_and_own_files_cover_the_logo_and_pictures() {
+    let mut p = Project::new("Pictures");
+    let sheet = p.new_id();
+    p.sheets.push(sch::Sheet { id: sheet, name: "Main".into(), ..Default::default() }.into());
+    let hash = p.add_image(b"picture".to_vec());
+    let image = sch::Image { a: pt(0, 0), b: pt(1000, 1000), hash: hash.clone(), keep_aspect: true, border: false };
+    let id = p.new_id();
+    p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Image(image) }.into());
+    p.logo = b"logo".to_vec().into();
+    let header = save(&p, &scratch("seen-pictures")).unwrap();
+    let (logo, picture) = (header.with_file_name(LOGO_FILE), header.with_file_name(image_path(&hash)));
+    let listed = own_files(&header);
+    assert!(listed.contains(&logo) && listed.contains(&picture), "{listed:?}");
+    let seen = Seen::now(&header);
+    std::fs::write(&logo, b"changed logo").unwrap();
+    std::fs::write(&picture, b"changed picture").unwrap();
+    let mut changed = seen.changed();
+    changed.sort();
+    let mut want = vec![logo, picture];
+    want.sort();
+    assert_eq!(changed, want);
+}
+
+#[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -691,7 +749,7 @@ fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
         let mut b = pcb::Board::default();
         b.items = vec![pcb::Item {
             id: Id(1), origin: None, net: None,
-            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         }.into()];
         b
     };
@@ -981,6 +1039,37 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+#[test]
+fn a_class_member_follows_a_shared_designator_renamed_while_its_copy_is_deleted() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R1")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["R1".into()] }],
+        ..Default::default()
+    };
+    for kept in [1u64, 2] {
+        let mut after = before.clone();
+        after.components = vec![part(kept, "R2")];
+        after.follow_components(&before);
+        assert_eq!(after.component_classes[0].components, ["R2"], "part {kept} kept");
+    }
+}
+
+#[test]
+fn a_large_class_keeps_its_order_and_one_of_each_name_when_parts_change() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("R{i}")).collect();
+    let before = pcb::Board {
+        components: names.iter().enumerate().map(|(i, n)| part(i as u64 + 1, n)).collect(),
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: names.iter().cloned().chain(names.first().cloned()).collect() }],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.components[1] = part(2, "R1X");
+    after.follow_components(&before);
+    let mut want = names;
+    want[1] = "R1X".into();
+    assert_eq!(after.component_classes[0].components, want);
+}
+
 /// Pad and polygon classes are a line each, and only when a board has some.
 #[test]
 fn pad_and_polygon_classes_are_one_stable_line_each() {
@@ -1196,6 +1285,8 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     add("parameters", &|p| p.params = full.params.clone());
     add("variants", &|p| p.variants.push(Default::default()));
     add("harness types", &|p| p.harness_types = full.harness_types.clone());
+    add("net names", &|p| p.net_names = full.net_names.clone());
+    add("a font", &|p| p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false });
     add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
     add("a logo", &|p| p.logo = full.logo.clone());
     add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
@@ -1327,6 +1418,23 @@ fn a_kept_document_without_its_file_stays_listed_with_a_warning() {
 }
 
 #[test]
+fn a_kept_document_under_images_is_not_taken_for_a_picture() {
+    let dir = scratch("kept-image-doc");
+    let (p, header, _) = saved_project(&dir);
+    let photo = sch::Sheet::new(Id(5000), "Photo", "Photo.ccsch".into());
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    std::fs::write(dir.join("images/Photo.ccsch"), write_sheet(&photo).unwrap()).unwrap();
+    let text = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":5000,\"path\":\"images/Photo.ccsch\"}}}}\n")).unwrap();
+    save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    let saved = std::fs::read_to_string(&header).unwrap();
+    assert!(!saved.contains(r#""image":{"path":"images/Photo.ccsch"}"#), "{saved}");
+    let back = open(&header).unwrap();
+    assert_eq!(back.images, p.images);
+    assert!(back.sheets.iter().any(|s| s.name == "Photo"), "{:?}", back.sheets.iter().map(|s| &s.name).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
     let dir = scratch("recovered-missing-sheet");
     let (mut p, header, files) = saved_project(&dir);
@@ -1378,7 +1486,7 @@ fn a_missing_file_is_known_by_each_name_a_save_gives() {
     p.sheets.push(sch::Sheet::new(id, "A/B", "A.ccsch".into()).into());
     let text = std::fs::read_to_string(&header).unwrap();
     let n = id.0;
-    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
+    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), (format!("A_B-{n}-1"), false), (format!("A_B-{n}-0"), false), (format!("A_B-{n}-01"), false), (format!("A_B-{n}-02"), false), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
         let file: String = file;
         std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":{n},\"path\":\"{file}.ccsch\"}}}}\n")).unwrap();
         let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
@@ -1483,11 +1591,38 @@ fn locked_board_objects_are_a_line_each_and_only_then() {
 }
 
 #[test]
+fn a_reopened_lone_board_does_not_reuse_ids_of_its_other_objects() {
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), ..Default::default() };
+    b.stripped.push(pcb::Stripped { id: Id(20), pad: None, layers: vec![pcb::Layer::Copper(1)] });
+    b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(30), kinds: vec![pcb::KeptOut::Via], owner: pcb::KeepOutOwner::Board });
+    b.own_settings.push(pcb::OwnSettings { id: Id(40) });
+    b.options = Some(pcb::BoardOptions { splits: vec![pcb::SplitLine { id: Id(50), a: pt(0, 0), b: pt(1, 1) }], ..Default::default() });
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let dir = scratch("lone-ids");
+    let file = save(&p, &dir.join("b.ccpcb")).unwrap();
+    assert_eq!(open(&file).unwrap().next_id, 51);
+}
+
+#[test]
 fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let text = write_board(&tuned_board()).unwrap();
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+#[test]
+fn a_pattern_with_no_members_or_lanes_opens_as_tracks() {
+    use crate::tuning::*;
+    let mut b = tuned_board();
+    b.tunings[0].lanes[0].members.clear();
+    b.tunings[0].lanes[0].base = vec![Straight { a: pt(0, 0), b: pt(0, 0), width: 200_000 }];
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
+    b.tunings[0].lanes.clear();
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
 }
 
 /// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.

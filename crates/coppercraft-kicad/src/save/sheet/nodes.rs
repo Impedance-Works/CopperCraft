@@ -101,7 +101,7 @@ fn shape(shape: &Shape, s: &Style, pg: Page) -> Option<Node> {
     let point = |name: &str, p: Point| xy_node(name, pg.p(p));
     let (n, width) = match shape {
         Shape::Line { a, b, width } => (line(&[*a, *b]), width),
-        Shape::Polyline { points, width } => (line(points), width),
+        Shape::Polyline { points, width } | Shape::ArrowLine { points, width, .. } => (line(points), width),
         Shape::Polygon { points, width, .. } => (line(&points.iter().chain(points.first()).copied().collect::<Vec<_>>()), width),
         Shape::Rect { a, b, width, .. } => (node("rectangle").child(point("start", *a)).child(point("end", *b)), width),
         Shape::RoundRect { a, b, radius, width, .. } => (node("rectangle").child(point("start", *a)).child(point("end", *b)).child(node("radius").num(mm(radius.x))), width),

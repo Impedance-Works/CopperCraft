@@ -105,7 +105,7 @@ impl Chain {
                 }
                 (lo.max(p.x) as i128, 1)
             } else {
-                if (a.y <= p.y) == (b.y <= p.y) {
+                if p.y < a.y.min(b.y) || p.y > a.y.max(b.y) {
                     continue;
                 }
                 let dy = b.y as i128 - a.y as i128;
@@ -157,6 +157,16 @@ mod tests {
         let (a0, a1) = if along_x { (a[0].x.min(a[1].x), a[0].x.max(a[1].x)) } else { (a[0].y.min(a[1].y), a[0].y.max(a[1].y)) };
         let (b0, b1) = if along_x { (b[0].x.min(b[1].x), b[0].x.max(b[1].x)) } else { (b[0].y.min(b[1].y), b[0].y.max(b[1].y)) };
         a0.max(b0) < a1.min(b1)
+    }
+
+    #[test]
+    fn a_bridge_joins_another_holes_vertex_instead_of_crossing_it() {
+        let poly = Polygon { outline: square(0, 0, 100, 100), holes: vec![square(20, 20, 10, 10), vec![pt(70, 20), pt(60, 30), pt(50, 20), pt(60, 10)]] };
+        let (ring, left) = bridged(&poly);
+        assert!(left.is_empty());
+        assert_eq!(ring_area(&ring).abs(), 100.0 * 100.0 - 100.0 - 200.0);
+        let touch = |a: Point, b: Point| (0..ring.len()).any(|i| (ring[i] == a && ring[(i + 1) % ring.len()] == b) || (ring[i] == b && ring[(i + 1) % ring.len()] == a));
+        assert!(touch(pt(60, 30), pt(30, 30)), "the bridge must join the diamond at its top vertex, not cross it: {ring:?}");
     }
 
     #[test]

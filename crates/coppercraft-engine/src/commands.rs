@@ -951,6 +951,15 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
         d.transform(&coppercraft_model::geom::Placement { at: f(Point::default()), rotation: if swap_x { 0.0 } else { 180.0 }, mirror: true });
         return Ok(());
     }
+    if let Sel::Board { board, id } = sel
+        && let Some(pcb::Kind::Text(t)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)
+    {
+        // Text keeps its angle so it stays readable; move its whole box to the mirrored box.
+        let b = align::board_text_box(t);
+        let want: coppercraft_model::geom::Rect = [b.min, pt(b.max.x, b.min.y), b.max, pt(b.min.x, b.max.y)].into_iter().map(f).collect();
+        t.at = t.at + (want.min - b.min);
+        return Ok(());
+    }
     transform(s, sel, f, 0.0)?;
     match sel {
         Sel::Sheet { sheet, id } => match sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {

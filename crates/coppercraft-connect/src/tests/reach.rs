@@ -195,6 +195,33 @@ fn automatic_scope_with_symbols_but_no_entries_joins_ports() {
 }
 
 #[test]
+fn automatic_scope_with_off_sheet_connectors_alone_joins_labels_across_sheets() {
+    // Off-sheet connectors are not ports for Automatic, so with a symbol but no entries Altium
+    // picks Global and the labels on the two sheets are one net. The connectors join by name too.
+    let mut top = named("Top");
+    symbol(&mut top, "A", (3000.0, 3000.0), &[]);
+    symbol(&mut top, "B", (6000.0, 3000.0), &[]);
+    let sheet = |name: &str, label_part: &str, port_part: &str| {
+        let mut s = named(name);
+        place(&mut s, "RES-0603", label_part, (1000.0, 1000.0), 0.0);
+        wire(&mut s, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        label(&mut s, "L", (600.0, 1000.0));
+        place(&mut s, "RES-0603", port_part, (1000.0, 2000.0), 0.0);
+        wire(&mut s, &[(800.0, 2000.0), (600.0, 2000.0)]);
+        port(&mut s, "P", (600.0, 2000.0));
+        if let Kind::Port(p) = &mut s.items.last_mut().unwrap().kind { p.io = sch::PortIo::OffSheet }
+        s
+    };
+    let mut p = Project::new("t");
+    p.sheets = vec![top.into(), sheet("A", "R1", "R3").into(), sheet("B", "R2", "R4").into()];
+    let n = netlist(&p);
+    assert_eq!(n.net_of("R1", "1"), Some("L"), "{:?} {:?}", n.nets, n.warnings);
+    assert_eq!(n.net_of("R2", "1"), Some("L"));
+    assert_eq!(n.net_of("R3", "1"), n.net_of("R4", "1"));
+    assert_eq!(n.net_of("R3", "1"), Some("P"));
+}
+
+#[test]
 fn strict_hierarchical_keeps_hidden_pins_global() {
     let mut project = Project::new("Hidden supply");
     project.params.push(coppercraft_model::Param {

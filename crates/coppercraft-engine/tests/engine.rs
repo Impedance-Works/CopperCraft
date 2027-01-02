@@ -135,6 +135,7 @@ mod symbol_editor;
 mod teardrop_more;
 mod teardrop_timing;
 mod temp_project;
+mod text_box_wrap;
 mod tune_corners;
 mod tune_inter_pair_gap;
 mod tune_interactive;

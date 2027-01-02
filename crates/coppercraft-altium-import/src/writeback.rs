@@ -621,6 +621,24 @@ struct Channels<'a> {
     design: &'a coppercraft_connect::channels::Design<'a>,
 }
 
+/// A board imported before unboxed TrueType text was read on its baseline has its texts at the
+/// Altium anchor, though `on_baseline` was not stored yet.
+fn mark_old_baseline(b: &mut Board) {
+    let mark = |i: &mut Item| {
+        if i.origin.is_some()
+            && let Kind::Text(t) = &mut i.kind
+            && !t.font.is_stroke()
+            && t.text_box.is_none()
+        {
+            t.on_baseline = true;
+        }
+    };
+    b.items.iter_mut().for_each(|i| mark(i));
+    for c in &mut b.components {
+        c.footprint.items.iter_mut().for_each(mark);
+    }
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
 /// project's 3D models when `doc` is the file the board is from. One written from scratch gets
 /// its design rules, layer stack and 3D bodies elsewhere.
@@ -642,6 +660,13 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
         b
     });
     let board = adjusted.as_ref().unwrap_or(board);
+    let baseline = (board.imported < crate::pcb::BASELINE_REV).then(|| {
+        let mut b = (*board).clone();
+        mark_old_baseline(&mut b);
+        mark_old_baseline(&mut reference);
+        b
+    });
+    let board = baseline.as_ref().unwrap_or(board);
     crate::params_from_schematic(as_read.sheets, &mut reference);
     as_read.name(board.imported, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {

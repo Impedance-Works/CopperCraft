@@ -105,6 +105,7 @@ impl Change {
         }
         if self.font.is_some() || self.bold.is_some() || self.italic.is_some() {
             t.font = font_arg(&t.font, self.font.as_deref(), self.bold, self.italic)?;
+            t.on_baseline &= !t.font.is_stroke();
         }
         if let Some(l) = self.layer {
             let l = if pl.mirror { l.other_side(flip) } else { l };

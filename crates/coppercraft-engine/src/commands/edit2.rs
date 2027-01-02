@@ -1021,6 +1021,25 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_baseline_board_text_lands_on_its_mirror_image() {
+        for axis in ["x", "y"] {
+            let mut s = crate::session();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            let id = s.run("pcb.place.text", json!({"board": 0, "at": ["10mm", "10mm"], "text": "Tg", "height": "4mm", "font": "Liberation Sans"})).unwrap()["id"].as_u64().unwrap();
+            if let pcb::Kind::Text(t) = &mut s.project.boards[0].items.iter_mut().find(|i| i.id.0 == id).unwrap().kind {
+                t.on_baseline = true;
+            }
+            let box_of = |s: &Session| -> Rect { super::kind_box(&s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind) };
+            let before = box_of(&s);
+            s.run("edit.mirror", json!({"items": [Sel::Board { board: 0, id }], "axis": axis, "about": [0, 0]})).unwrap();
+            let want = if axis == "x" { Rect::new(pt(-before.max.x, before.min.y), pt(-before.min.x, before.max.y)) } else { Rect::new(pt(before.min.x, -before.max.y), pt(before.max.x, -before.min.y)) };
+            assert_eq!(box_of(&s), want, "{axis}: the mirrored text lands on its mirror image");
+            s.run("edit.mirror", json!({"items": [Sel::Board { board: 0, id }], "axis": axis, "about": [0, 0]})).unwrap();
+            assert_eq!(box_of(&s), before, "{axis}: twice gives it back");
+        }
+    }
+
+    #[test]
     fn mirror_refuses_a_placed_part_and_changes_nothing() {
         for axis in ["x", "y"] {
             let mut s = board_with(&[("R1", 10, 5)]);

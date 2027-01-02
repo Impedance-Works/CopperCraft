@@ -583,6 +583,10 @@ pub struct Text {
     pub font: TextFont,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_box: Option<TextBox>,
+    /// `at` is on the first line's baseline, where its ink starts, not the corner of the font
+    /// cell. Means something for TrueType text only; set by imports of text placed so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_baseline: bool,
 }
 
 impl Text {
@@ -594,7 +598,7 @@ impl Text {
 
 /// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
 /// Altium wraps the text in it, and only there shows several lines, or special strings among other
-/// words. Kept for an export back: the text is drawn here as without it.
+/// words. The box and the text as typed are kept for an export back; drawing wraps to its width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextBox {
     pub width: Coord,

@@ -395,3 +395,62 @@ fn dense_teardrops_match_the_expected_set_with_blocked_ones_and_undo_restores_th
         assert_eq!(run.project, after);
     }
 }
+
+#[test]
+fn filtering_teardrops_by_object_keeps_the_others() {
+    let (mut s, f) = teardrop_fixture();
+    let r = s.run("pcb.teardrops", json!({"board": 0, "objects": ["smd"]})).unwrap();
+    assert_eq!((r["removed"].as_u64(), r["added"].as_u64()), (Some(0), Some(0)), "{r:#}");
+    let made = teardrops(&s);
+    assert!(made.contains(&f.east_tear) && made.contains(&f.north_tear), "{made:?}");
+}
+
+#[test]
+fn selected_track_replaces_only_its_teardrop() {
+    let (mut s, f) = teardrop_fixture();
+    s.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": f.east.0}]})).unwrap();
+    let r = s.run("pcb.teardrops", json!({"board": 0, "scope": "selected"})).unwrap();
+    assert_eq!((r["removed"].as_u64(), r["added"].as_u64()), (Some(1), Some(1)), "{r:#}");
+    let made = teardrops(&s);
+    assert_eq!(made.len(), 2);
+    assert!(made.contains(&f.north_tear) && !made.contains(&f.east_tear), "{made:?}");
+}
+
+fn one_track_board() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", "5mm"], "size": ["1mm", "1mm"], "shape": "rect", "name": "1", "net": "A"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["9mm", "5mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    s
+}
+
+#[test]
+fn teardrop_progress_has_a_real_total_on_every_placing_report() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let mut s = one_track_board();
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    let sink: progress::Sink = Arc::new(move |step, done, total| {
+        to.lock().unwrap().push((step.to_string(), done, total));
+        true
+    });
+    progress::watch(sink, || s.run("pcb.teardrops", json!({"board": 0}))).unwrap();
+    let heard = heard.lock().unwrap();
+    let placing: Vec<_> = heard.iter().filter(|h| h.0 == "Placing teardrops").map(|h| (h.1, h.2)).collect();
+    assert!(!placing.is_empty(), "{heard:?}");
+    assert!(placing.iter().all(|&(_, total)| total == 1), "{placing:?}");
+}
+
+#[test]
+fn cancelling_teardrops_while_the_pours_refill_changes_nothing() {
+    use coppercraft_model::progress;
+    use std::sync::Arc;
+    let mut s = one_track_board();
+    s.run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "B", "points": [["1mm", "1mm"], ["11mm", "1mm"], ["11mm", "9mm"], ["1mm", "9mm"]], "settings": {"remove_islands": false}})).unwrap();
+    let before = s.project.clone();
+    let sink: progress::Sink = Arc::new(|step, _, _| !step.starts_with("Pouring "));
+    let e = progress::watch(sink, || s.run("pcb.teardrops", json!({"board": 0}))).unwrap_err().to_string();
+    assert!(e.contains("cancelled"), "{e}");
+    assert_eq!(s.project, before);
+}

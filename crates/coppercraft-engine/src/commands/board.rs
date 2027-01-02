@@ -236,7 +236,7 @@ fn text_item(values: &coppercraft_model::frame::Fields, t: NewText) -> pcb::Text
     let glyph = t.width.unwrap_or(t.height);
     let measured = text_width(&values.fill_board(&values.fill_dots(&t.text, false)), &t.font, t.height, glyph);
     let at = if t.mirror { t.at + pt(measured, 0).rotated(angle) } else { t.at };
-    pcb::Text { layer: t.layer, at, text: t.text, height: t.height, width: t.width.filter(|w| *w != t.height), stroke: t.stroke, angle, mirror: t.mirror, font: t.font, text_box: None }
+    pcb::Text { layer: t.layer, at, text: t.text, height: t.height, width: t.width.filter(|w| *w != t.height), stroke: t.stroke, angle, mirror: t.mirror, font: t.font, text_box: None, on_baseline: false }
 }
 
 /// The text `pcb.place.text` places for `text` on `layer` at `at`, with the default stroke and the
@@ -302,8 +302,19 @@ pub(super) fn text_side(b: &pcb::Board, l: pcb::Layer) -> Result<bool> {
 pub(super) fn move_text(t: &mut pcb::Text, layer: pcb::Layer, was_last: pcb::Layer, last: pcb::Layer, keep_place: bool) {
     if from_below(t.layer, was_last) != from_below(layer, last) {
         if keep_place {
-            let along = pt(text_width(&t.text, &t.font, t.height, t.wide()), 0).rotated(t.angle);
-            t.at = if t.mirror { t.at - along } else { t.at + along };
+            if t.on_baseline && !t.font.is_stroke() {
+                let box_of = |mirror: bool| -> Option<Rect> {
+                    let text = pcb::Text { at: pt(0, 0), mirror, ..t.clone() };
+                    let r: Rect = coppercraft_gerber::font::board_outline(&text).iter().flat_map(|p| p.outline.iter().copied()).collect();
+                    (!r.is_empty()).then_some(r)
+                };
+                if let (Some(was), Some(now)) = (box_of(t.mirror), box_of(!t.mirror)) {
+                    t.at = t.at + (was.min - now.min);
+                }
+            } else {
+                let along = pt(text_width(&t.text, &t.font, t.height, t.wide()), 0).rotated(t.angle);
+                t.at = if t.mirror { t.at - along } else { t.at + along };
+            }
         }
         t.mirror = !t.mirror;
     }
@@ -379,6 +390,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
         if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
             t.font = font_arg(&t.font, a.font.as_deref(), a.bold, a.italic)?;
+            t.on_baseline &= !t.font.is_stroke();
         }
         // After the other changes, so the width is that of the text as it will be. A given `at`
         // is taken as it is.
@@ -726,6 +738,34 @@ mod tests {
         assert!(text(&s, pasted).mirror);
         same_place(&text(&s, pasted));
     }
+    #[test]
+    fn baseline_text_moved_to_the_other_side_stays_put() {
+        for angle in [0.0, 90.0, 180.0] {
+            let mut s = board();
+            let id = s.run("pcb.place.text", json!({"at": ["10mm", "10mm"], "text": "I", "rotation": angle, "height": "4mm", "font": "Liberation Sans"})).unwrap()["id"].as_u64().unwrap();
+            if let pcb::Kind::Text(t) = &mut s.project.boards[0].items.iter_mut().find(|i| i.id.0 == id).unwrap().kind {
+                t.on_baseline = true;
+            }
+            let text = |s: &Session, id: u64| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+                pcb::Kind::Text(t) => t.clone(),
+                _ => panic!(),
+            };
+            let extent = |t: &pcb::Text| coppercraft_gerber::font::board_outline(t).iter().flat_map(|p| p.outline.clone()).collect::<coppercraft_model::geom::Rect>();
+            let top = text(&s, id);
+            let same_place = |t: &pcb::Text| {
+                let (a, b) = (extent(&top), extent(t));
+                assert!((a.min.x - b.min.x).abs() <= 2 && (a.min.y - b.min.y).abs() <= 2, "{angle}: {a:?} {b:?}");
+            };
+            for layer in ["bottom_silk", "bottom"] {
+                s.run("pcb.set_text", json!({"id": id, "layer": layer})).unwrap();
+                assert!(text(&s, id).mirror, "{angle} {layer}");
+                same_place(&text(&s, id));
+            }
+            s.run("pcb.set_text", json!({"id": id, "layer": "top_silk"})).unwrap();
+            assert_eq!(text(&s, id), top, "{angle}");
+        }
+    }
+
     /// A copper layer goes by its name in the stack, and an internal plane takes no track (#839).
     #[test]
     fn a_track_goes_on_a_layer_by_its_stack_name_but_not_on_a_plane() {

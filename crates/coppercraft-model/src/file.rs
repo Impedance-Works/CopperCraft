@@ -1009,7 +1009,9 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
     let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
-        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id))
+        .chain(b.stripped.iter().map(|s| s.id)).chain(b.keepout_kinds.iter().map(|k| k.id)).chain(b.own_settings.iter().map(|o| o.id))
+        .chain(b.options.iter().flat_map(|o| o.splits.iter().map(|s| s.id))));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 
@@ -1200,6 +1202,8 @@ fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
         ("harness types", !project.harness_types.is_empty()),
+        ("net names", !project.net_names.is_empty()),
+        ("a font", !project.font.is_default()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty() || project.logo_missing),
         ("images", !project.images.is_empty()),
@@ -1268,13 +1272,15 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     Ok(p)
 }
 
-/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj` and the sheets
-/// and boards it lists, or the lone document. Other projects' files in the same folder are not among them.
+/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj`, the sheets and
+/// boards it lists and its logo and pictures, or the lone document. Other projects' files in the
+/// same folder are not among them, and nor are content-addressed models.
 pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
     let prev = read_previous(&file);
-    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
+    let models: BTreeSet<&str> = prev.models.iter().map(|m| m.path.as_str()).collect();
+    let docs = prev.files.iter().filter(|rel| !models.contains(rel.as_str())).filter_map(|rel| Some(dir.join(relative(rel).ok()?)));
     std::iter::once(file).chain(docs).collect()
 }
 

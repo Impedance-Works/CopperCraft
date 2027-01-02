@@ -524,12 +524,16 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
 /// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
 /// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`];
-/// 27 and 28 are other branches; 29: see [`PLANE_VOID_REV`]; 30: see [`LOCK_REV`].
+/// 27 and 28 are not used; 29: see [`PLANE_VOID_REV`]; 30: see [`BASELINE_REV`]; 31: see
+/// [`LOCK_REV`].
 pub(crate) const BOARD_REV: u32 = LOCK_REV;
 /// The [`BOARD_REV`] from which the lock of a track, an arc, a via, a fill and a pour is read.
-pub const LOCK_REV: u32 = PLANE_VOID_REV + 1;
+pub const LOCK_REV: u32 = BASELINE_REV + 1;
 /// The [`BOARD_REV`] from which text and the copper of parts drawn on an internal plane are voids.
 pub use coppercraft_model::pcb::PLANE_VOID_REV;
+/// The [`BOARD_REV`] from which TrueType text without a box has its place on the baseline, where
+/// its ink starts ([`coppercraft_model::pcb::Text::on_baseline`]).
+pub const BASELINE_REV: u32 = PLANE_VOID_REV + 1;
 /// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
 pub const TEARDROP_REV: u32 = CHANNEL_REV + 1;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
@@ -1076,7 +1080,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }), on_baseline: false };
+        tx.on_baseline = rev >= BASELINE_REV && !tx.font.is_stroke() && tx.text_box.is_none();
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
@@ -1540,11 +1545,15 @@ fn pour_settings(pr: &PropRecord) -> PourSettings {
     PourSettings { min_width, ..Default::default() }
 }
 
-/// The area below which a polygon leaves out a piece of copper, in nm². The file has it in squares of
-/// its own unit, a ten-thousandth of a mil.
+/// The area below which a polygon leaves out a piece of copper, in nm². Newer files have it in
+/// `AREATHRESHOLD`, in squares of a ten-thousandth of a mil; older ones in `ISLANDAREATHRESHOLD`,
+/// in squares of a thousandth.
 fn smallest_island(pr: &PropRecord) -> Option<i64> {
-    let area = pr.get("AREATHRESHOLD").filter(|_| pr.get_bool("REMOVEISLANDSBYAREA") == Some(true))?;
-    area.trim().parse::<f64>().ok().filter(|a| *a > 0.0 && *a < 1e17).map(|a| (a * 2.54 * 2.54).round() as i64)
+    if pr.get_bool("REMOVEISLANDSBYAREA") != Some(true) {
+        return None;
+    }
+    let read = |key: &str, nm: f64| pr.get(key)?.trim().parse::<f64>().ok().filter(|a| *a > 0.0 && *a < 1e17).map(|a| (a * nm * nm).round() as i64);
+    read("AREATHRESHOLD", 2.54).or_else(|| read("ISLANDAREATHRESHOLD", 25.4))
 }
 
 /// What a polygon is set to do that a repour here does differently, so its stored copper is
@@ -1807,8 +1816,12 @@ mod font_tests {
     fn a_polygons_smallest_island_is_read_where_it_is_on() {
         let least = |pairs: &[(&str, &str)]| super::smallest_island(&super::PropRecord::from_pairs(pairs));
         let area = ("AREATHRESHOLD", "250000000000.000000");
-        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), area]), Some((2500.0 * 25_400.0 * 25_400.0) as i64));
+        let old = ("ISLANDAREATHRESHOLD", "2500000000");
+        let want = Some((2500.0 * 25_400.0 * 25_400.0) as i64);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), area]), want);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), old]), want);
         assert_eq!(least(&[("REMOVEISLANDSBYAREA", "FALSE"), area]), None);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "FALSE"), old]), None);
         assert_eq!((least(&[area]), least(&[("REMOVEISLANDSBYAREA", "TRUE"), ("AREATHRESHOLD", "x")])), (None, None));
     }
 
