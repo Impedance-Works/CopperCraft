@@ -183,6 +183,17 @@ fn a_document_never_saved_leaves_only_when_empty_or_agreed() {
 }
 
 #[test]
+fn a_board_with_only_an_outline_is_not_empty() {
+    let mut rig = Rig::new("outline");
+    rig.run("pcb.board.add", json!({"name": "Aux"}));
+    rig.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["20mm", "10mm"]}));
+    let e = rig.discard(&["Aux"]).unwrap_err();
+    assert!(e.contains("never saved"), "{e}");
+    rig.run("project.discard_changes", json!({"documents": ["Aux"], "remove_unsaved": true}));
+    assert_eq!(rig.s.project.boards.len(), 1);
+}
+
+#[test]
 fn undone_past_the_save_and_older_than_the_history() {
     let mut rig = Rig::new("history");
     rig.part(0, "R8");
