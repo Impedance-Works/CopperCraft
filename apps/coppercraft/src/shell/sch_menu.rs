@@ -29,6 +29,7 @@ impl Shell {
         let selected = self.session.selection.len();
         let Some(id) = target else {
             return vec![
+                Item("Add Comment", "add_comment", true), Line,
                 place(), Line,
                 Item("Paste", "edit.paste", true), Item("Select All", "edit.select.all", true), Line,
                 Item("Fit Document", "view.fit_document", true), Item("Fit All Objects", "view.zoom_fit", true),
@@ -40,7 +41,7 @@ impl Shell {
             .and_then(|s| s.items.iter().find(|item| item.id.0 == id))
             .map(|item| &item.kind);
         let symbol = match kind { Some(sch::Kind::SheetSymbol(symbol)) => Some(symbol), _ => None };
-        let mut rows = vec![];
+        let mut rows = vec![Item("Add Comment", "add_comment", true), Line];
         if let Some(symbol) = symbol {
             let linked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_some();
             rows.extend([
@@ -100,6 +101,7 @@ impl Shell {
         resp.context_menu(|ui| show(ui, &rows, &mut chosen));
         let id = target.map(|id| id.0);
         match chosen {
+            Some("add_comment") => self.review_new(),
             Some("open_sub_sheet") => {
                 if let Some(id) = id {
                     self.open_clicked_sheet_symbol(sheet, id);
@@ -116,6 +118,9 @@ impl Shell {
 
     fn sch_menu_open(&mut self, sheet: usize, raw: Option<Point>, tol: Coord) {
         let hit = raw.and_then(|at| self.pick_at(at, tol));
+        if let Some(at) = raw {
+            self.review.right_clicked(hit, at, tol);
+        }
         if let Some(hit) = hit {
             self.sch_select(hit);
         }

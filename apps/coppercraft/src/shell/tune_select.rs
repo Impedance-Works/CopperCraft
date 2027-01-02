@@ -54,7 +54,10 @@ impl Shell {
     /// The right-click menu of a pattern.
     pub(super) fn tune_menu(&mut self, resp: &egui::Response, board: usize, id: u64) {
         let mut chosen = None;
+        let mut comment = None;
         resp.context_menu(|ui| {
+            super::libdoc::comment_row(ui, &mut comment);
+            ui.separator();
             for (title, tip, action) in [
                 ("Properties", "Its length, target and shape", None),
                 ("Delete Pattern", "Remove the bumps and put the original straight copper back", Some(PatternAction::Delete)),
@@ -66,6 +69,9 @@ impl Shell {
                 }
             }
         });
+        if comment.is_some() {
+            return self.review_new();
+        }
         match chosen {
             Some(Some(action)) => self.tune_pattern_action(action, board, id),
             Some(None) => self.dispatch("edit.properties"),

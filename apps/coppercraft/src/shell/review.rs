@@ -1,13 +1,222 @@
-//! Review comments in the app, the part with no look of its own: reading the project's file when
-//! it changes on disk, and what a right-click attaches a comment to.
+//! Review comments in the app: reading the project's file when it changes on disk, what a
+//! right-click attaches a comment to, and what is open. The pins and drawings on the canvas are
+//! in `review/canvas.rs`, the popup in `review/popup.rs` and the panel in `review/panel.rs`.
+//! Every change is a `review.*` command.
 
+mod canvas;
+mod panel;
+mod popup;
+
+use super::{Shell, prefs};
+use coppercraft_engine::commands::review::{Nets, Shown, called, shown};
 use coppercraft_engine::{Sel, Session};
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::review::{self, Comment};
+use coppercraft_model::review::{self, Comment, Status};
 use coppercraft_model::{pcb, sch};
+use egui::Color32;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
+
+/// The colour of each status: its pin, dot and chip.
+fn colour(status: Status) -> Color32 {
+    let hex = match status {
+        Status::Open => coppercraft_render::REVIEW_COLOR,
+        Status::Accepted => 0x2f7de1,
+        Status::Done => 0x2e9e5b,
+        Status::Declined => 0xd64545,
+        Status::Closed => 0x7a8191,
+    };
+    crate::view::rgb(hex)
+}
+
+fn title(status: Status) -> &'static str {
+    match status {
+        Status::Open => "Open",
+        Status::Accepted => "Accepted",
+        Status::Declined => "Declined",
+        Status::Done => "Done",
+        Status::Closed => "Closed",
+    }
+}
+
+/// A comment ready to draw and list.
+struct Item {
+    shown: Shown,
+    /// What it is about, as a person says it: `R4`, `net RESET_N`, `deleted object`, `spot`.
+    about: String,
+}
+
+impl Item {
+    /// `R4 on USB Hub`.
+    fn place(&self) -> String {
+        let a = &self.shown.comment.anchor;
+        format!("{} on {}", self.about, a.doc_name)
+    }
+}
+
+/// What to call what `s` is about.
+fn about(s: &Shown, called: Option<(String, String)>) -> String {
+    if s.spot.deleted {
+        return "deleted object".into();
+    }
+    match called {
+        // A track or wire is known by its net.
+        Some((label, net)) if !net.is_empty() && matches!(label.as_str(), "track" | "arc" | "via" | "wire" | "net label" | "power port" | "port" | "pour") => format!("{label} on {net}"),
+        Some((label, _)) => label,
+        None => "spot".into(),
+    }
+}
+
+/// What the popup shows.
+enum Open {
+    /// A comment being written: its `review.add` parameters, less the text, and where it is.
+    New { params: Value, place: String, board: bool, doc: usize, at: Point },
+    /// A comment, by id.
+    Thread { id: String, declining: bool },
+}
+
+/// The last right-click on a sheet or board.
+struct RightClick {
+    target: Option<Sel>,
+    at: Point,
+    tol: Coord,
+}
+
+/// What the list was made from: the design's edits and replacements, and the file's changes.
+type Made = (u64, u64, u64);
+
+pub struct State {
+    comments: Comments,
+    items: Rc<Vec<Item>>,
+    made: Option<Made>,
+    open: Option<Open>,
+    /// The text being typed in the popup.
+    draft: String,
+    /// Counts popups opened, so each starts beside its own pin.
+    popups: u64,
+    /// Where the open popup's pin was drawn this frame, and the canvas it is in.
+    beside: Option<(egui::Rect, egui::Rect)>,
+    /// The pins drawn last frame, for the click.
+    pins: Vec<(String, egui::Rect)>,
+    /// Which statuses the panel lists, in [`Status::ALL`] order.
+    filter: [bool; 5],
+    click: Option<RightClick>,
+    /// The name field while it is typed in.
+    name: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            comments: Default::default(),
+            items: Default::default(),
+            made: None,
+            open: None,
+            draft: String::new(),
+            popups: 0,
+            beside: None,
+            pins: vec![],
+            filter: Status::ALL.map(|s| s != Status::Closed),
+            click: None,
+            name: None,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn right_clicked(&mut self, target: Option<Sel>, at: Point, tol: Coord) {
+        self.click = Some(RightClick { target, at, tol });
+    }
+
+    /// Close the popup. True when one was open.
+    pub(super) fn close(&mut self) -> bool {
+        self.open.take().is_some()
+    }
+
+    fn show(&mut self, open: Open) {
+        self.open = Some(open);
+        self.draft.clear();
+        self.popups += 1;
+    }
+
+    fn open_thread(&mut self, id: &str) {
+        if !matches!(&self.open, Some(Open::Thread { id: now, .. }) if now == id) {
+            self.show(Open::Thread { id: id.into(), declining: false });
+        }
+    }
+
+    fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.shown.comment.id == id)
+    }
+}
+
+impl Shell {
+    /// Read the comments again when the file or the design has changed.
+    pub(super) fn review_frame(&mut self, ctx: &egui::Context) {
+        self.review.beside = None;
+        // A file that cannot be read keeps the last list; review.list says what is wrong with it.
+        let _ = self.review.comments.refresh(self.session.path.as_deref(), Instant::now());
+        let made = (self.session.edits, self.session.project_replacement(), self.review.comments.version);
+        if self.review.made != Some(made) {
+            if self.review.made.is_some_and(|m| m.1 != made.1) {
+                self.review.close();
+            }
+            let (project, nets) = (&self.session.project, Nets::new());
+            let items = self.review.comments.list.iter().map(|c| {
+                let shown = shown(project, c.clone());
+                let about = about(&shown, called(project, &nets, &shown));
+                Item { shown, about }
+            });
+            self.review.items = Rc::new(items.collect());
+            self.review.made = Some(made);
+        }
+        // Another program may write a comment while the window is idle.
+        if self.session.path.is_some() {
+            ctx.request_repaint_after(LOOK_EVERY);
+        }
+    }
+
+    /// Add Comment, on what was right-clicked.
+    pub(super) fn review_new(&mut self) {
+        let Some(click) = self.review.click.take() else { return };
+        let (board, doc) = match (self.board_index(), self.sheet_index()) {
+            (Some(b), _) => (true, b),
+            (_, Some(s)) => (false, s),
+            _ => return,
+        };
+        let params = add_params(&self.session, board, doc, click.target, click.at, click.tol);
+        let project = &self.session.project;
+        let name = if board { project.boards.get(doc).map(|b| b.name.clone()) } else { project.sheets.get(doc).map(|s| s.name.clone()) };
+        let on = params["pin"].as_str().map(str::to_string).or_else(|| {
+            let id = params["object"].as_u64()?;
+            let part = if board {
+                project.boards.get(doc)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone())
+            } else {
+                project.sheets.get(doc)?.items.iter().find_map(|i| match &i.kind {
+                    sch::Kind::Component(c) if i.id.0 == id => Some(c.designator.clone()),
+                    _ => None,
+                })
+            };
+            Some(part.unwrap_or_else(|| "object".into()))
+        });
+        let place = format!("{} on {}", on.unwrap_or_else(|| "spot".into()), name.unwrap_or_default());
+        self.review.show(Open::New { params, place, board, doc, at: click.at });
+    }
+
+    /// Run a `review.*` command and read the file again. True when it worked; when it did not,
+    /// Messages says why and what was typed stays.
+    fn review_run(&mut self, command: &str, mut params: Value) -> bool {
+        params["author"] = json!(prefs::get().review_name);
+        let done = self.engine(command, params).is_some();
+        if done {
+            self.review.comments.looked = None;
+            self.review.made = None;
+        }
+        done
+    }
+}
 
 /// How often the file is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -18,6 +227,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 pub struct Comments {
     pub list: Vec<Comment>,
     pub unreadable: usize,
+    /// Counts changes to the list.
+    version: u64,
     seen: Option<(PathBuf, Option<(SystemTime, u64)>)>,
     looked: Option<Instant>,
 }
@@ -29,7 +240,9 @@ impl Comments {
         let Some(project) = project else {
             self.looked = None;
             self.seen = None;
-            return Ok(!std::mem::take(&mut self.list).is_empty());
+            let had = !std::mem::take(&mut self.list).is_empty();
+            self.version += u64::from(had);
+            return Ok(had);
         };
         let same = self.seen.as_ref().is_some_and(|(p, _)| p == project);
         if same && self.looked.is_some_and(|t| now.duration_since(t) < LOOK_EVERY) {
@@ -45,6 +258,7 @@ impl Comments {
         let list = review::comments(&file.entries);
         let changed = list != self.list;
         (self.list, self.unreadable, self.seen) = (list, file.unreadable, Some(seen));
+        self.version += u64::from(changed);
         Ok(changed)
     }
 }
@@ -96,8 +310,6 @@ pub fn add_params(session: &Session, board: bool, index: usize, target: Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_engine::commands::review::shown;
-
     fn saved(name: &str) -> (Session, PathBuf) {
         let dir = std::env::temp_dir().join(format!("coppercraft-comments-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

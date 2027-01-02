@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 const WORKSPACE: &str = "coppercraft.main";
 /// The panels open in the default layout: (panel, section it opens in). Projects at the top left;
 /// Components, Properties and Messages tabbed on the right.
-const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right")];
+const DEFAULT_OPEN: [(&str, &str); 5] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right"), ("comments", "right")];
 
 /// A change to the layout asked for by a menu command or a dev hook, applied at the end of the frame.
 pub(super) enum Request {
@@ -324,8 +324,8 @@ fn zone_name(zone: Zone) -> &'static str {
     }
 }
 
-/// The default layout: Projects on the left, Components, Properties and Messages
-/// tabbed on the right.
+/// The default layout: Projects on the left, Components, Properties, Messages and
+/// Comments tabbed on the right.
 pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
     let mut service = LayoutService::new(registry.clone(), Layout::empty(WorkspaceId::new(WORKSPACE)?), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
     let mut mutations = vec![];
@@ -677,6 +677,7 @@ impl Shell {
             "view.panel.projects" => self.pn_projects(ui),
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.agents" => self.agents_panel(ui),
+            "view.panel.comments" => self.comments_panel(ui),
             "view.panel.log" => self.log_panel(ui),
             "view.panel.components" => self.pn_components(ui),
             "view.panel.manufacturer_part_search" => self.pn_supplier(ui),

@@ -368,6 +368,9 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
+        if self.review.close() {
+            return;
+        }
         if self.poly_drop() || self.tune_drop() {
             return;
         }
@@ -652,7 +655,8 @@ impl Shell {
         let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
-        let hold = self.pick_list_hold(resp, &xf, raw, tol);
+        // A click on a comment's pin opens it and does nothing else.
+        let hold = self.review_click(resp) || self.pick_list_hold(resp, &xf, raw, tol);
         let two = self.two_points();
         if two && !hold {
             self.canvas_drag(resp, &xf, raw, tol);
@@ -696,6 +700,7 @@ impl Shell {
         self.poly_draw(p, &xf, hover, tol);
         self.tune_grips_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
+        self.review_draw(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
         self.pair_sync();

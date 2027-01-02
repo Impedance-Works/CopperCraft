@@ -48,6 +48,8 @@ impl Prompt {
 enum BoardMenu {
     Component(usize, String),
     Pour,
+    /// Anything else, and bare board.
+    Plain,
     /// A length tuning pattern of a board.
     Pattern(usize, u64),
 }
@@ -461,6 +463,9 @@ impl Shell {
         let Some(board) = self.board_index() else { return };
         if resp.secondary_clicked() {
             let hit = raw.and_then(|q| self.pick_at(q, tol));
+            if let Some(q) = raw {
+                self.review.right_clicked(hit, q, tol);
+            }
             if let Some(s @ coppercraft_engine::Sel::Board { board: at, id }) = hit
                 && at == board && self.board_item(board, id).is_some() && !self.session.selection.contains(&s)
             {
@@ -487,16 +492,21 @@ impl Shell {
             } else if self.pours_selected(board) {
                 Some(BoardMenu::Pour)
             } else {
-                None
+                Some(BoardMenu::Plain)
             };
             self.ld.menu = menu;
         }
         let Some(menu) = self.ld.menu.clone() else { return };
         let mut chosen = None;
         match menu {
+            BoardMenu::Plain => {
+                resp.context_menu(|ui| comment_row(ui, &mut chosen));
+            }
             BoardMenu::Pattern(board, id) => self.tune_menu(resp, board, id),
             BoardMenu::Component(_, d) => {
                 resp.context_menu(|ui| {
+                    comment_row(ui, &mut chosen);
+                    ui.separator();
                     ui.label(RichText::new(&d).small().weak());
                     if ui.button("Edit Footprint").on_hover_text("Open its part at the footprint tab; Save, then Update From Library").clicked() {
                         chosen = Some("pcb.edit_footprint");
@@ -513,6 +523,8 @@ impl Shell {
                 ];
                 let shortcuts: Vec<Option<String>> = entries.iter().map(|(_, command, _)| self.keys.shortcut(command, coppercraft_keymap::Context::Pcb)).collect();
                 resp.context_menu(|ui| {
+                    comment_row(ui, &mut chosen);
+                    ui.separator();
                     for (i, ((label, command, tip), shortcut)) in entries.iter().zip(&shortcuts).enumerate() {
                         if matches!(i, 2 | 3) {
                             ui.separator();
@@ -530,13 +542,24 @@ impl Shell {
             }
         }
         if let Some(c) = chosen {
-            if c == "pcb.edit_footprint" {
+            if c == "add_comment" {
+                self.ld.menu = None;
+                self.review_new();
+            } else if c == "pcb.edit_footprint" {
                 self.lib_command(c);
             } else {
                 self.ld.menu = None;
                 self.dispatch(c);
             }
         }
+    }
+}
+
+/// Add Comment, the first row of every board right-click menu.
+pub(super) fn comment_row(ui: &mut egui::Ui, chosen: &mut Option<&'static str>) {
+    if ui.button("Add Comment").clicked() {
+        *chosen = Some("add_comment");
+        ui.close();
     }
 }
 

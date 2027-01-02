@@ -119,7 +119,7 @@ fn shape_json(id: &str, shape: &Markup) -> Value {
 
 /// The schematic's nets, worked out when a comment first needs them and then kept for the rest of
 /// the command.
-type Nets = std::cell::OnceCell<coppercraft_connect::Netlist>;
+pub type Nets = std::cell::OnceCell<coppercraft_connect::Netlist>;
 
 /// What a live object is called now, and the net it is on; `None` when it is not there any more.
 fn current(p: &Project, nets: &Nets, board: bool, doc: usize, t: &Target) -> Option<(String, String)> {
@@ -163,6 +163,15 @@ fn current(p: &Project, nets: &Nets, board: bool, doc: usize, t: &Target) -> Opt
     }
 }
 
+/// What the object a comment is attached to is called and which net it is on: as it is now, or
+/// as it was once it is gone. `None` for a comment on a spot.
+pub fn called(p: &Project, nets: &Nets, s: &Shown) -> Option<(String, String)> {
+    let a = &s.comment.anchor;
+    let t = a.object.as_ref()?;
+    let live = s.spot.doc.filter(|_| !s.spot.deleted).and_then(|i| current(p, nets, a.board, i, t));
+    Some(live.unwrap_or_else(|| (t.label.clone(), t.net.clone())))
+}
+
 fn json_of(p: &Project, nets: &Nets, s: &Shown) -> Value {
     let (c, a) = (&s.comment, &s.comment.anchor);
     let mut out = json!({
@@ -174,9 +183,7 @@ fn json_of(p: &Project, nets: &Nets, s: &Shown) -> Value {
     let (key, name) = if a.board { ("board", s.spot.doc.map(|i| &p.boards[i].name)) } else { ("sheet", s.spot.doc.map(|i| &p.sheets[i].name)) };
     out[key] = json!(s.spot.doc);
     out["name"] = json!(name.unwrap_or(&a.doc_name));
-    if let Some(t) = &a.object {
-        let live = s.spot.doc.filter(|_| !s.spot.deleted).and_then(|i| current(p, nets, a.board, i, t));
-        let (label, net) = live.unwrap_or_else(|| (t.label.clone(), t.net.clone()));
+    if let (Some(t), Some((label, net))) = (&a.object, called(p, nets, s)) {
         out["object"] = json!({"id": t.id.0, "kind": t.kind, "label": label});
         if !net.is_empty() {
             out["net"] = json!(net);

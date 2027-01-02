@@ -92,6 +92,9 @@ pub struct Prefs {
     pub notes_from: Option<String>,
     /// The first-start setup screen was shown and closed.
     pub set_up_done: bool,
+    /// The name put on review comments written here, and whether their drawings show.
+    pub review_name: String,
+    pub review_drawings: bool,
     /// The last tools used, newest first, listed by the tool search.
     pub recent_tools: Vec<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
@@ -135,6 +138,8 @@ impl Default for Prefs {
             notes_seen: String::new(),
             notes_from: None,
             set_up_done: false,
+            review_name: REVIEWER.into(),
+            review_drawings: true,
             recent_tools: vec![],
             sch: Default::default(),
         }
@@ -261,6 +266,16 @@ pub fn set_page(page: coppercraft_outjob::SchematicPdfSettings) -> Result<(), St
 pub fn auto_increment() -> (i64, i64) {
     let p = get();
     (p.auto_primary, p.auto_secondary)
+}
+
+/// The author of review comments until the person types a name: never the computer's user name.
+pub const REVIEWER: &str = "Reviewer";
+
+/// Remember the name on review comments and whether their drawings show.
+pub fn set_review(name: &str, drawings: bool) -> Result<(), String> {
+    let mut p = get();
+    (p.review_name, p.review_drawings) = (name.into(), drawings);
+    store(&p)
 }
 
 /// Remember what the Agents panel's agent may do without asking.
@@ -487,6 +502,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         notes_seen: text("release_notes_seen", d.notes_seen),
         notes_from: v["release_notes_from"].as_str().map(str::to_string),
         set_up_done: flag("set_up_done", d.set_up_done),
+        review_name: text("review_name", d.review_name),
+        review_drawings: flag("review_drawings", d.review_drawings),
         recent_tools: v["recent_tools"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).map(str::to_string).collect()).unwrap_or_default(),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
@@ -501,6 +518,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "release_notes_seen": p.notes_seen,
         "release_notes_from": p.notes_from,
         "set_up_done": p.set_up_done,
+        "review_name": p.review_name,
+        "review_drawings": p.review_drawings,
         "recent_tools": p.recent_tools,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
@@ -1218,6 +1237,8 @@ mod tests {
             notes_seen: "0.2.0".into(),
             notes_from: Some("0.1.3".into()),
             set_up_done: true,
+            review_name: "Sam".into(),
+            review_drawings: false,
             recent_tools: vec!["pcb.place.via".into()],
             units_mm: false,
             sheet_grid: 1_270_000,

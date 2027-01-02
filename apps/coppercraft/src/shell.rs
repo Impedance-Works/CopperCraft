@@ -589,6 +589,8 @@ pub struct Shell {
     variants: variant_mgmt::State,
     /// The Agents panel (shell/agents.rs).
     agents: agents::State,
+    /// Review comments: pins, popup and panel (shell/review.rs).
+    review: review::State,
 }
 
 impl Shell {
@@ -625,7 +627,7 @@ impl Shell {
             dev: dev::Dev::from_env(),
             frame_times: frame_times::FrameTimes::from_env(),
             ui,
-            open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
+            open_panels: ["projects", "navigator", "properties", "components", "messages", "comments"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
             docking: None,
             dock_requests: vec![],
@@ -714,6 +716,7 @@ impl Shell {
             be: Default::default(),
             rep: Default::default(),
             variants: Default::default(),
+            review: Default::default(),
             agents: Default::default(),
         };
         match open {
@@ -1171,6 +1174,7 @@ impl eframe::App for Shell {
         self.auto_panels();
         self.open_dropped(&ctx);
         self.jobs_frame(&ctx);
+        self.review_frame(&ctx);
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
         self.whats_new_window(&ctx);
@@ -1273,6 +1277,7 @@ impl eframe::App for Shell {
         self.update_card(&ctx, docking::bar_area(work));
         self.clean_popup(&ctx, work);
         self.search_window(&ctx);
+        self.review_popup(&ctx);
         self.finish_key_save(&ctx);
         self.frame_times.end(timing);
     }

@@ -4,6 +4,7 @@ Components  view.panel.components  dock=right  editors=sch,pcb
 Find Parts  view.panel.manufacturer_part_search  dock=right  editors=sch,pcb
 Properties  view.panel.properties  dock=right  editors=sch,pcb
 Messages  view.panel.messages  dock=right  editors=sch,pcb
+Comments  view.panel.comments  dock=right  editors=sch,pcb
 Agents  view.panel.agents  dock=right  editors=sch,pcb
 Log  view.panel.log  dock=bottom  editors=sch,pcb
 History  view.panel.storage_manager  dock=bottom  editors=sch,pcb
