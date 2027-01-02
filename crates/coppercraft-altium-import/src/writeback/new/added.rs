@@ -1,7 +1,7 @@
 //! What a design has that the Altium files it came from do not: whole sheets and boards, and
 //! objects unlike any that is already on their sheet. They are written as in a new project.
 
-use super::sheet_records::{BODY, LINE};
+use super::sheet_records::{BODY, LINE, shape_colours};
 use super::{Links, Project, Report, board_doc, file_for, harness, links, sheet_doc};
 use crate::Error;
 use crate::writeback::{board_of, sheet_of};
@@ -12,7 +12,7 @@ use coppercraft_connect::top;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, NetId, Pour, PourConnect, PourSettings, RuleKind};
 use coppercraft_model::rules::{of_kind, values::Joins};
-use coppercraft_model::sch::{Component, Item, Kind, Sheet, Style};
+use coppercraft_model::sch::{Component, Item, Kind, Sheet};
 use coppercraft_pour::{Settings, polygon_connection};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -318,7 +318,9 @@ pub(in crate::writeback) fn fits(it: &Item) -> bool {
 
 /// The colours of the symbol of a part written this way: every shape gets the usual ones.
 pub(in crate::writeback) fn own_colours(c: &Component) -> Vec<&'static str> {
-    let [line, body] = [LINE, BODY].map(crate::sch::rgb);
-    let usual = |s: &Style| s.color.is_none_or(|c| c == line) && s.fill.is_none_or(|c| [line, body].contains(&c)) && s.dash.is_solid();
-    if c.symbol.styles.iter().all(usual) { vec![] } else { vec!["the colours and line styles of its symbol"] }
+    let usual = c.symbol.styles.iter().enumerate().all(|(i, s)| {
+        let (line, fill) = c.symbol.shapes.get(i).map_or((LINE, BODY), |shape| shape_colours(shape, true));
+        s.color.is_none_or(|c| c == crate::sch::rgb(line)) && s.fill.is_none_or(|c| c == crate::sch::rgb(fill)) && s.dash.is_solid()
+    });
+    if usual { vec![] } else { vec!["the colours and line styles of its symbol"] }
 }

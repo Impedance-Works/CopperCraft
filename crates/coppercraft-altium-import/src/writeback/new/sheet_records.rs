@@ -260,14 +260,14 @@ impl W {
 
     /// A graphic in frame `f` in the colours of `style`, owned by `owner` when it belongs to a part.
     pub(super) fn shape(&mut self, s: &Shape, style: &Style, f: &Frame, owner: Option<(usize, u32)>) {
-        let color = ink(style.color, LINE);
-        // What is filled here without a colour for it is so in the colour of its line, and a box is
-        // the colour of a part's body.
+        let part = owner.is_some();
+        let (line, fill) = shape_colours(s, part);
+        let color = ink(style.color, line);
         let solid = |r: R, filled: bool, body: bool| match (style.fill, filled) {
-            _ if style.hollow => r.s("AREACOLOR", BODY),
-            (Some(_), _) => r.flag("ISSOLID", true).s("AREACOLOR", ink(style.fill, BODY)),
-            (None, true) => r.flag("ISSOLID", true).int("AREACOLOR", color),
-            (None, false) => r.flag("ISSOLID", body).s("AREACOLOR", BODY),
+            _ if style.hollow => r.s("AREACOLOR", fill),
+            (Some(_), _) => r.flag("ISSOLID", true).s("AREACOLOR", ink(style.fill, fill)),
+            (None, true) => r.flag("ISSOLID", true).s("AREACOLOR", fill),
+            (None, false) => r.flag("ISSOLID", body).s("AREACOLOR", fill),
         };
         let dash = style.dash.to_altium();
         let boxed = |a: Point, b: Point| {
@@ -281,12 +281,12 @@ impl W {
             Shape::Polygon { points, width, filled } => solid(R::new(T::Polygon).drawn(owner).int("LINEWIDTH", line_width(*width)).int("COLOR", color), *filled, false).points(&points.iter().map(|q| f.p(*q)).collect::<Vec<_>>()),
             Shape::Rect { a, b, width, filled } => {
                 let (a, b) = boxed(*a, *b);
-                solid(R::new(T::Rectangle).drawn(owner).at(a).corner(b).int("LINEWIDTH", line_width(*width)).int("COLOR", color), *filled, true)
+                solid(R::new(T::Rectangle).drawn(owner).at(a).corner(b).int("LINEWIDTH", line_width(*width)).int("COLOR", color), *filled, part)
             }
             Shape::RoundRect { a, b, radius, width, filled } => {
                 let (a, b) = boxed(*a, *b);
                 let rad = if f.swaps() { Point { x: radius.y, y: radius.x } } else { *radius };
-                solid(R::new(T::RoundRect).drawn(owner).at(a).corner(b).c("CORNERXRADIUS", rad.x).c("CORNERYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).int("COLOR", color), *filled, true)
+                solid(R::new(T::RoundRect).drawn(owner).at(a).corner(b).c("CORNERXRADIUS", rad.x).c("CORNERYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).int("COLOR", color), *filled, part)
             }
             Shape::Arc { arc, width } => {
                 let s = f.angle(arc.start);
@@ -449,6 +449,28 @@ pub(in crate::writeback) fn param_record(part: &Record) -> Record {
 /// An object's own colour as Altium numbers it, else `usual`.
 pub(super) fn ink(own: Option<u32>, usual: impl Into<i64>) -> i64 {
     own.map_or(usual.into(), |c| i64::from(crate::sch::rgb(c.into())))
+}
+
+/// The line and fill colours Altium stores for a shape without its own, as the screen draws it:
+/// `part` is whether it belongs to a symbol rather than the sheet. A sheet shape is blue with the
+/// sheet's pale fill; a symbol's lines and arcs are blue and its box, ellipse and text are the body
+/// colours. The screen's `0x0000FF` and `0xE8F0FF` are turned to Altium's byte order by `rgb`.
+pub(in crate::writeback) fn shape_colours(s: &Shape, part: bool) -> (i64, i64) {
+    let blue = i64::from(crate::sch::rgb(0x0000FF));
+    let area = i64::from(crate::sch::rgb(0xE8F0FF));
+    if !part {
+        return match s {
+            Shape::Text(_) => (LINE, BODY),
+            _ => (blue, area),
+        };
+    }
+    match s {
+        Shape::Rect { filled, .. } | Shape::RoundRect { filled, .. } => (LINE, if *filled { LINE } else { BODY }),
+        Shape::Polygon { filled, .. } => (blue, if *filled { blue } else { BODY }),
+        Shape::Ellipse { .. } => (LINE, BODY),
+        Shape::Text(_) => (LINE, BODY),
+        _ => (blue, BODY),
+    }
 }
 
 const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];

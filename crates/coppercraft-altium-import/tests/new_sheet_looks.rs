@@ -95,14 +95,18 @@ fn looks() -> Vec<(Shape, Style)> {
     ]
 }
 
-/// Checks the graphics of [`looks`] in `doc`.
-fn have_looks(doc: &SchDoc) {
+/// Checks the graphics of [`looks`] in `doc`, on a sheet or in a part's symbol.
+fn have_looks(doc: &SchDoc, part: bool) {
     let lines = of(doc, T::Polyline);
     assert_eq!(texts(lines[0], &["COLOR", "LINESTYLE", "LINESTYLEEXT"]), [INK_ALTIUM, "2", "2"]);
     // Altium leaves black out, as any 0.
     assert_eq!(texts(lines[1], &["COLOR", "LINESTYLE"]), ["no COLOR", "no LINESTYLE"]);
     let boxes: Vec<_> = of(doc, T::Rectangle).iter().map(|r| texts(r, &["COLOR", "ISSOLID", "AREACOLOR"])).collect();
-    assert_eq!(boxes, [[INK_ALTIUM, "no ISSOLID", "11599871"], [INK_ALTIUM, "T", "65535"], ["128", "T", INK_ALTIUM], ["128", "T", "11599871"]]);
+    if part {
+        assert_eq!(boxes, [[INK_ALTIUM, "no ISSOLID", "11599871"], [INK_ALTIUM, "T", "65535"], ["128", "T", INK_ALTIUM], ["128", "T", "11599871"]]);
+    } else {
+        assert_eq!(boxes, [[INK_ALTIUM, "no ISSOLID", "16773352"], [INK_ALTIUM, "T", "65535"], ["16711680", "T", INK_ALTIUM], ["16711680", "no ISSOLID", "16773352"]]);
+    }
     assert_eq!(texts(of(doc, T::Label)[0], &["COLOR"]), [INK_ALTIUM]);
 }
 
@@ -110,7 +114,7 @@ fn have_looks(doc: &SchDoc) {
 fn graphics_of_a_sheet_keep_their_colours() {
     let items = looks().into_iter().map(|(s, style)| item(Kind::Shape(s), style)).collect();
     let (doc, back) = written("graphics", sheet(items));
-    have_looks(&doc);
+    have_looks(&doc, false);
     let styles: Vec<Style> = back.items.iter().map(|i| i.style).collect();
     let was: Vec<Style> = looks().into_iter().map(|l| l.1).collect();
     assert_eq!((styles[0].dash, styles[0].color, styles[1].color), (Dash::Dotted, Some(INK), Some(0)));
@@ -140,7 +144,84 @@ fn component(symbol: Symbol, rotation: f64) -> Component {
 fn graphics_of_a_part_keep_their_colours() {
     let (shapes, styles) = looks().into_iter().unzip();
     let (doc, _) = written("part", sheet(vec![plain(Kind::Component(component(Symbol { shapes, styles, ..Default::default() }, 0.0)))]));
-    have_looks(&doc);
+    have_looks(&doc, true);
+}
+
+/// The shapes without a colour of their own, drawn as the screen draws them.
+fn uncoloured_shapes() -> Vec<Shape> {
+    vec![
+        Shape::Line { a: pt(0, 0), b: pt(10 * STEP, 0), width: STEP },
+        Shape::Arc { arc: coppercraft_model::geom::Arc { centre: pt(0, 0), radius: 10 * STEP, start: 0.0, sweep: 90.0 }, width: STEP },
+        Shape::Polygon { points: vec![pt(0, 0), pt(10 * STEP, 0), pt(5 * STEP, 5 * STEP)], width: STEP, filled: false },
+        Shape::Rect { a: pt(0, 0), b: pt(10 * STEP, 10 * STEP), width: STEP, filled: false },
+    ]
+}
+
+/// Blue and dark red as the screen draws shapes, and as Altium stores them.
+const DRAWING: u32 = 0x0000FF;
+const BODY_LINE: u32 = 0x800000;
+const DRAWING_ALTIUM: i64 = 16_711_680;
+const BODY_LINE_ALTIUM: i64 = 128;
+
+#[test]
+fn a_shape_without_a_colour_comes_back_as_the_screen_draws_it() {
+    let want = [DRAWING, DRAWING, DRAWING, DRAWING];
+    let items = uncoloured_shapes().into_iter().map(|s| plain(Kind::Shape(s))).collect();
+    let (doc, back) = written("sheet-colours", sheet(items));
+    let colours: Vec<Option<i64>> = [T::Line, T::Arc, T::Polygon, T::Rectangle].iter().map(|&t| of(&doc, t)[0].get_i64("COLOR")).collect();
+    assert_eq!(colours, [Some(DRAWING_ALTIUM); 4]);
+    for (i, shape) in back.items.iter().enumerate() {
+        assert_eq!((shape.style.color, shape.style.fill), (Some(want[i]), None), "sheet shape {i}");
+    }
+
+    let shapes = uncoloured_shapes();
+    let (doc, back) = written("part-colours", sheet(vec![plain(Kind::Component(component(Symbol { shapes, ..Default::default() }, 0.0)))]));
+    let colours: Vec<Option<i64>> = [T::Line, T::Arc, T::Polygon, T::Rectangle].iter().map(|&t| of(&doc, t)[0].get_i64("COLOR")).collect();
+    assert_eq!(colours, [Some(DRAWING_ALTIUM), Some(DRAWING_ALTIUM), Some(DRAWING_ALTIUM), Some(BODY_LINE_ALTIUM)]);
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    let want = [DRAWING, DRAWING, DRAWING, BODY_LINE];
+    for i in 0..want.len() {
+        assert_eq!(c.symbol.style(i).color, Some(want[i]), "part shape {i}");
+    }
+    assert_eq!(c.symbol.style(3).fill, Some(0xFFFFB0));
+}
+
+#[test]
+fn a_shape_with_its_own_colour_keeps_it() {
+    let styles = || vec![Style { color: Some(INK), ..Default::default() }, Style { color: Some(INK), fill: Some(0xFF_FF00), ..Default::default() }];
+    let shapes = || vec![Shape::Line { a: pt(0, 0), b: pt(10 * STEP, 0), width: STEP }, Shape::Rect { a: pt(0, 0), b: pt(10 * STEP, 10 * STEP), width: STEP, filled: true }];
+    let items = shapes().into_iter().zip(styles()).map(|(s, style)| item(Kind::Shape(s), style)).collect();
+    let (_, back) = written("sheet-own-colour", sheet(items));
+    assert_eq!(back.items[0].style.color, Some(INK));
+    assert_eq!((back.items[1].style.color, back.items[1].style.fill), (Some(INK), Some(0xFF_FF00)));
+    let (_, back) = written("part-own-colour", sheet(vec![plain(Kind::Component(component(Symbol { shapes: shapes(), styles: styles(), ..Default::default() }, 0.0)))]));
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    assert_eq!(c.symbol.style(0).color, Some(INK));
+    assert_eq!((c.symbol.style(1).color, c.symbol.style(1).fill), (Some(INK), Some(0xFF_FF00)));
+}
+
+#[test]
+fn a_second_export_over_default_shape_colours_changes_nothing() {
+    let dir = Folder::new("shape-colours-again");
+    let items = uncoloured_shapes().into_iter().map(|s| plain(Kind::Shape(s))).collect();
+    let part = plain(Kind::Component(component(Symbol { shapes: uncoloured_shapes(), ..Default::default() }, 0.0)));
+    let p = project(sheet(vec![items, vec![part]].into_iter().flatten().collect()));
+    let first = dir.0.join("first");
+    export_new(&p, &first).unwrap();
+    let first_bytes = std::fs::read(first.join("Top.SchDoc")).unwrap();
+    let back = import(&first.join("P.PrjPcb")).unwrap().project;
+    let second = dir.0.join("second");
+    let r = export(&back, &first.join("P.PrjPcb"), &second).unwrap();
+    assert!(r.added.is_empty() && r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?} {:?}", r.added, r.changed, r.warnings);
+    assert_eq!(std::fs::read(second.join("Top.SchDoc")).unwrap(), first_bytes, "exporting the read-back sheet again changes nothing");
+    let mut open = back.clone();
+    for item in &mut open.sheets[0].items {
+        item.style = Style::default();
+    }
+    let again = dir.0.join("again");
+    let r = export(&open, &first.join("P.PrjPcb"), &again).unwrap();
+    assert!(r.added.is_empty() && r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?} {:?}", r.added, r.changed, r.warnings);
+    assert_eq!(std::fs::read(again.join("Top.SchDoc")).unwrap(), first_bytes, "writing back with default colours changes nothing");
 }
 
 /// Altium turns the font of a text that reads upwards, and a net label's by the way it is turned.
