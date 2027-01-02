@@ -57,20 +57,38 @@ pub fn clip(ring: &[Point], a: Point, b: Point) -> Option<(Point, Point, usize)>
     (c.len() >= 2).then(|| (c[0].2, c[c.len() - 1].2, c.len()))
 }
 
-/// `poly` cut in two by the chord through a-b, when a-b crosses its edge exactly twice. A line
-/// that no longer reaches the edge, as after the outline grew, is taken on to it.
-fn cut(poly: &[Point], a: Point, b: Point) -> Option<[Vec<Point>; 2]> {
+/// Segment a-b taken `past` its two ends.
+fn longer(a: Point, b: Point, past: f64) -> (Point, Point) {
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let crossed = |past: f64| {
-        let k = past / dx.hypot(dy).max(1.0);
-        crossings(poly, pt(a.x - (dx * k) as i64, a.y - (dy * k) as i64), pt(b.x + (dx * k) as i64, b.y + (dy * k) as i64))
-    };
-    // A little past the ends, which sit on the board edge, so they count as crossings.
-    let mut c = crossed(1_000.0);
-    if c.len() < 2 {
-        let far = |from: Point| poly.iter().map(|p| ((p.x - from.x) as f64).hypot((p.y - from.y) as f64)).fold(0.0, f64::max);
-        c = crossed(far(a).max(far(b)) + 1_000.0);
+    let k = past / dx.hypot(dy).max(1.0);
+    (pt(a.x - (dx * k) as i64, a.y - (dy * k) as i64), pt(b.x + (dx * k) as i64, b.y + (dy * k) as i64))
+}
+
+/// How far past its ends, which sit on the board edge, a split line still counts as crossing it.
+const PAST: f64 = 1_000.0;
+
+/// Split line a-b, taken on to the nearest edge of `ring` at each end when it no longer crosses
+/// the shape, as after the outline grew.
+fn reaching(ring: &[Point], a: Point, b: Point) -> (Point, Point) {
+    let (p, q) = longer(a, b, PAST);
+    if crossings(ring, p, q).len() >= 2 {
+        return (a, b);
     }
+    let far = ring.iter().map(|p| [a, b].map(|e| ((p.x - e.x) as f64).hypot((p.y - e.y) as f64)).into_iter().fold(0.0, f64::max)).fold(0.0, f64::max);
+    let (p, q) = longer(a, b, far + PAST);
+    let c = crossings(ring, p, q);
+    let along = |r: Point| (r.x - a.x) as f64 * (b.x - a.x) as f64 + (r.y - a.y) as f64 * (b.y - a.y) as f64;
+    let middle = along(b) / 2.0;
+    match (c.iter().rfind(|x| along(x.2) <= middle), c.iter().find(|x| along(x.2) > middle)) {
+        (Some(from), Some(to)) => (from.2, to.2),
+        _ => (a, b),
+    }
+}
+
+/// `poly` cut in two by the chord through a-b, when a-b crosses its edge exactly twice.
+fn cut(poly: &[Point], a: Point, b: Point) -> Option<[Vec<Point>; 2]> {
+    let (a, b) = longer(a, b, PAST);
+    let c = crossings(poly, a, b);
     if c.len() != 2 {
         return None;
     }
@@ -99,11 +117,12 @@ pub fn regions(b: &Board) -> Vec<Vec<Point>> {
     if ring.is_empty() {
         return vec![];
     }
+    let lines: Vec<_> = b.options.iter().flat_map(|o| &o.splits).map(|s| reaching(&ring, s.a, s.b)).collect();
     let mut out = vec![ring];
-    for s in b.options.iter().flat_map(|o| &o.splits) {
+    for (from, to) in lines {
         let mut next = vec![];
         for r in out {
-            match cut(&r, s.a, s.b) {
+            match cut(&r, from, to) {
                 Some([x, y]) => next.extend([x, y]),
                 None => next.push(r),
             }
@@ -164,6 +183,11 @@ mod tests {
         let opts = b.options.get_or_insert_with(BoardOptions::default);
         opts.splits.push(SplitLine { id: Id(1), a: pt(mm(10), 0), b: pt(mm(10), mm(20)) });
         b.outline = rect(100, 50).outline;
+        assert_eq!(regions(&b).len(), 2);
+        // Grown to the right only, a line across the board is short at one end.
+        let mut b = rect(40, 20);
+        b.options.get_or_insert_with(BoardOptions::default).splits.push(SplitLine { id: Id(1), a: pt(0, mm(10)), b: pt(mm(40), mm(10)) });
+        b.outline = rect(100, 20).outline;
         assert_eq!(regions(&b).len(), 2);
     }
 
