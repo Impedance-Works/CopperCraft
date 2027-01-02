@@ -81,6 +81,40 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     out
 }
 
+/// MatchedLengths rules DRC could not check: a scope CopperCraft cannot evaluate (which nets it
+/// covers is then unknown), or a rule in delay units whose stack does not say how fast signals
+/// travel (its nets are known). Reason and what to do next for each.
+pub fn unchecked_lengths(board: &Board) -> Vec<UncheckedRule> {
+    let mut out: Vec<UncheckedRule> = scopes::unchecked_rules(board).into_iter().filter(|u| u.kind == RuleKind::MatchedLengths).collect();
+    let rules = effective_rules(board);
+    let timed: Vec<&str> = rules
+        .iter()
+        .filter(|r| {
+            let m = matched(r);
+            r.kind() == RuleKind::MatchedLengths && r.enabled() && !silent(r) && m.use_delay == Some(true) && m.delay_tolerance.is_some()
+        })
+        .map(Rule::name)
+        .collect();
+    if !timed.is_empty() {
+        for g in length_groups(board).into_iter().filter(|g| g.by_delay && timed.contains(&g.rule.as_str())) {
+            let Some(e) = g.nets.iter().find_map(|n| n.target.as_ref().err().cloned()) else { continue };
+            let reason = format!("the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
+            match out.iter_mut().find(|u| u.kind == RuleKind::MatchedLengths && u.rule == g.rule && u.reason == reason) {
+                Some(u) => {
+                    let nets = u.nets.get_or_insert_default();
+                    for n in &g.nets {
+                        if !nets.contains(&n.net) {
+                            nets.push(n.net);
+                        }
+                    }
+                }
+                None => out.push(UncheckedRule { kind: RuleKind::MatchedLengths, rule: g.rule.clone(), reason, fix: String::new(), nets: Some(g.nets.iter().map(|n| n.net).collect()) }),
+            }
+        }
+    }
+    out
+}
+
 /// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
 pub fn within_pair(rule: &Rule) -> bool {
     matched(rule).within_pair == Some(true)
@@ -133,6 +167,25 @@ impl ObjectInfo for InPair<'_> {
     }
 }
 
+/// Where two straight tracks (from, to and length) run side by side: how far apart their middles are,
+/// and from where to where along the first. None when they are not parallel or not beside each other.
+/// The gap a pair's rule asks for is measured there and nowhere else.
+pub fn side_by_side((a, b, len): (Point, Point, f64), (c, d, other): (Point, Point, f64)) -> Option<(f64, f64, f64)> {
+    if len <= 0.0 || other <= 0.0 {
+        return None;
+    }
+    let (ux, uy) = ((b.x - a.x) as f64 / len, (b.y - a.y) as f64 / len);
+    let (vx, vy) = ((d.x - c.x) as f64 / other, (d.y - c.y) as f64 / other);
+    if (ux * vy - uy * vx).abs() > 0.02 {
+        return None;
+    }
+    let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+    let p0 = ux * dx + uy * dy;
+    let p1 = ux * (d.x - a.x) as f64 + uy * (d.y - a.y) as f64;
+    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(len));
+    (hi > lo).then(|| ((ux * dy - uy * dx).abs(), lo, hi))
+}
+
 /// One track or arc of a net.
 struct Run {
     id: Id,
@@ -171,26 +224,17 @@ impl Run {
             let half = (self.width + t.width) as f64 / 2.0;
             match (&self.arc, &t.arc) {
                 (None, None) if self.len > 0.0 && t.len > 0.0 => {
-                    let (ux, uy) = ((self.b.x - self.a.x) as f64 / self.len, (self.b.y - self.a.y) as f64 / self.len);
-                    let (vx, vy) = ((t.b.x - t.a.x) as f64 / t.len, (t.b.y - t.a.y) as f64 / t.len);
-                    if (ux * vy - uy * vx).abs() > 0.02 {
-                        continue;
-                    }
-                    let (dx, dy) = ((t.a.x - self.a.x) as f64, (t.a.y - self.a.y) as f64);
-                    let gap = (ux * dy - uy * dx).abs() - half;
+                    let Some((off, lo, hi)) = side_by_side((self.a, self.b, self.len), (t.a, t.b, t.len)) else { continue };
+                    let gap = off - half;
                     if gap > max_gap + SLACK {
                         continue;
                     }
-                    let p0 = ux * dx + uy * dy;
-                    let p1 = ux * (t.b.x - self.a.x) as f64 + uy * (t.b.y - self.a.y) as f64;
-                    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(self.len));
-                    if hi > lo {
-                        spans.push((lo, hi));
-                        let m = (lo + hi) / 2.0;
-                        let at = pt(self.a.x + (ux * m).round() as Coord, self.a.y + (uy * m).round() as Coord);
-                        if least.is_none_or(|(g, _, _)| gap < g) {
-                            least = Some((gap, at, t.id));
-                        }
+                    spans.push((lo, hi));
+                    let m = (lo + hi) / 2.0;
+                    let along = |a: Coord, b: Coord| a + ((b - a) as f64 / self.len * m).round() as Coord;
+                    let at = pt(along(self.a.x, self.b.x), along(self.a.y, self.b.y));
+                    if least.is_none_or(|(g, _, _)| gap < g) {
+                        least = Some((gap, at, t.id));
                     }
                 }
                 (Some(s), Some(o)) => {

@@ -14,7 +14,7 @@ use coppercraft_geom::{Coord, Point, mm, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_model::rules::values::RuleValues;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, RuleKind, applicable};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, Rule, RuleKind, applicable};
 use serde::Serialize;
 
 /// A differential pair, found from its net names (DRC finds them the same way).
@@ -98,13 +98,22 @@ fn round10(c: Coord) -> Coord {
 /// The other net of the pair `net` is in, and the least gap its DiffPairsRouting rule allows
 /// between the two on copper layer `l`.
 pub(crate) fn least_gap(w: &World, board: &Board, net: NetId, l: usize) -> Option<(NetId, Coord)> {
+    gap_rule(w, board, net, l).map(|(_, mate, gap)| (mate, gap))
+}
+
+/// As [`least_gap`], where DRC reports a smaller one.
+pub(crate) fn checked_gap(w: &World, board: &Board, net: NetId, l: usize) -> Option<(NetId, Coord)> {
+    gap_rule(w, board, net, l).filter(|(rule, ..)| !coppercraft_drc::silent(rule)).map(|(_, mate, gap)| (mate, gap))
+}
+
+fn gap_rule<'a>(w: &'a World, board: &Board, net: NetId, l: usize) -> Option<(&'a Rule, NetId, Coord)> {
     let pair = coppercraft_model::pairs::scoped_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
     let info = w.info(board, ObjectKind::Track, Some(net), Some(l), None);
     let rule = applicable(&w.rules, &RuleKind::DiffPairsRouting, &InPair { info: &info, pair: &pair.name }, None)?;
     let RuleValues::DiffPairsRouting(d) = rule.values() else { return None };
     let solved = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance).into_iter().find(|s| w.layers.get(l) == Some(&s.layer));
     let gap = solved.and_then(|s| s.gap).or(d.gaps.min_gap.map(|x| x.0))?;
-    Some((if pair.pos == net { pair.neg } else { pair.pos }, gap))
+    Some((rule, if pair.pos == net { pair.neg } else { pair.pos }, gap))
 }
 
 /// The width, gap and length tolerance for a pair on a layer (default the top layer).
@@ -437,9 +446,9 @@ fn meet(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     Some(pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord))
 }
 
-fn describe(ix: &Index, k: Key) -> String {
+fn describe(board: &Board, ix: &Index, k: Key) -> String {
     match k {
-        Key::Ob(i) => ix.obs[i].key.as_ref().map_or_else(|| "the board edge".to_string(), |k| k.to_string()),
+        Key::Ob(i) => ix.obs[i].key.as_ref().map_or_else(|| "the board edge".to_string(), |k| coppercraft_drc::names::describe(board, k)),
         Key::Wall(_) => "the other track of the pair".into(),
     }
 }
@@ -512,15 +521,16 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
         let from = *centre.last().unwrap_or(&ea.e);
         let found = search::walkaround(&fat, from, t, Corner::D45);
         if !found.reached {
-            let mut names: Vec<String> = found.blockers.iter().map(|k| describe(&ix, *k)).collect();
+            let mut names: Vec<String> = found.blockers.iter().map(|k| describe(board, &ix, *k)).collect();
             names.dedup();
             names.truncate(4);
             return Err(format!(
-                "no room for the {} pair ({}mm wide) from {} to {} on {layer:?}: blocked by {} (move them, give through points, or try another layer)",
+                "no room for the {} pair ({}mm wide) from {} to {} on {}: blocked by {} (move them, give through points, or try another layer)",
                 pair.name,
                 (2 * width + gap) as f64 / 1e6,
                 a.pos.split('.').next().unwrap_or(""),
                 b.pos.split('.').next().unwrap_or(""),
+                layer.title(board.stack.copper_count().max(2)),
                 if names.is_empty() { "copper".into() } else { names.join(", ") }
             ));
         }
@@ -578,7 +588,7 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
                 return Err(format!(
                     "the {} track would come too close to {} near ({:.3}, {:.3}) mm (give the pair more room, a narrower width or gap, or through points)",
                     net(n),
-                    describe(&ix, *k),
+                    describe(board, &ix, *k),
                     w[0].x as f64 / 1e6,
                     w[0].y as f64 / 1e6
                 ));

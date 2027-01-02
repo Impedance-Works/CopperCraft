@@ -42,8 +42,8 @@ pub fn thumb_of(kinds: &[Kind], near: Point, colour: &dyn Fn(Layer) -> Color32) 
             Kind::Pour(p) => sink.mesh(&xf, c, None, || Tess::polygons([&Polygon { outline: p.outline.clone(), holes: vec![] }])),
             k => prim(&mut sink, &xf, k, None, c, 1.0),
         }
-        if let Some((at, diameter)) = drill(k) {
-            sink.circle_filled(xf.p(at), xf.len(diameter / 2), palette().hole());
+        if let Some((at, diameter, slot)) = drill(k) {
+            sink.hole(&xf, at, diameter, slot, palette().hole());
         }
     }
     sink.close();

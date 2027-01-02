@@ -151,7 +151,7 @@ pub use turn::{Step, Turn};
 pub const UNDO_LIMIT: usize = 64;
 
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
-pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire", "sch.sheet_entry.move"];
 
 /// Tells a design what a save called the things it wrote.
 pub type Tell = std::sync::Arc<dyn Fn(&mut Project) + Send + Sync>;
@@ -628,7 +628,7 @@ impl Session {
         let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
         let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
             self.seen_parts.insert(had);
-            if !builtin.contains(&p) {
+            if !coppercraft_parts::is_builtin(&p) && !coppercraft_parts::unlisted().any(|q| q.same_but_note(&p)) {
                 self.add_project_part(p);
             }
             return;
@@ -691,6 +691,8 @@ impl Session {
             let pinned = self.pinned.contains_key(&o.id);
             let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
             match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+                // Only the program's note of what the pads were compared with is new: the file stays as it is.
+                Some(p) if *p != o && p.same_but_note(&o) => *p = whole,
                 // The file's copy of a built-in was changed after it was read (a pull, or an
                 // older part.save) while the session holds the untouched built-in: the file's stays.
                 Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = whole,
@@ -813,7 +815,10 @@ impl Session {
                 }
                 if self.project != before || self.editing != parts {
                     self.dirty |= self.project != before || self.part_edited_since(&parts);
-                    if !within {
+                    // Showing or hiding a layer is saved with the board but is no step to undo.
+                    if !within && self.editing == parts && only_view(&before, &self.project) {
+                        self.edits += 1;
+                    } else if !within {
                         self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
                         self.redo.clear();
                         self.edits += 1;
@@ -883,7 +888,7 @@ impl Session {
         Ok(out)
     }
 
-    /// What undo and redo leave as it is: the stamp and templates, where the files of documents
+    /// What undo and redo leave as it is: which layers are shown, the stamp and templates, where the files of documents
     /// taken out are, the ids that were saved, and where the Altium originals are now. The link to KiCad files says what is on the disk, so it stays whole. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
@@ -897,6 +902,7 @@ impl Session {
             *link = coppercraft_model::AltiumLink { files: std::mem::take(&mut link.files), away, ..now.clone() };
         }
         to.kicad.clone_from(&self.project.kicad);
+        carry_view(&self.project, to);
         coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }
 
@@ -1068,3 +1074,44 @@ mod tests {
         assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
     }
 }
+
+/// Give each board of `to` the layers shown that the same board of `from` has. A copper layer
+/// `from` does not have keeps what `to` says of it.
+fn carry_view(from: &Project, to: &mut Project) {
+    use coppercraft_model::pcb::Layer;
+    for i in 0..to.boards.len() {
+        let b = &to.boards[i];
+        let Some(now) = from.boards.iter().find(|n| n.id == b.id) else { continue };
+        let hidden = |b: &coppercraft_model::pcb::Board| b.options.as_ref().map_or_else(Vec::new, |o| o.hidden_layers.clone());
+        let (theirs, own) = (hidden(now), hidden(b));
+        let mut carried = theirs;
+        if now.stack != b.stack {
+            // Copper by what it is now called; a layer only `to` has is as `to` says.
+            let kept = coppercraft_model::copper::kept(&now.stack, &b.stack);
+            let copper = |l: &Layer| matches!(l, Layer::Copper(_) | Layer::Plane(_));
+            carried = coppercraft_model::copper::carry_hidden(&carried, &now.stack, &b.stack);
+            carried.retain(|l| !copper(l) || kept.contains(l));
+            carried.extend(own.iter().filter(|l| copper(l) && !kept.contains(l)));
+        }
+        if carried != own {
+            let mut o = b.options.clone().unwrap_or_default();
+            o.hidden_layers = carried;
+            to.boards[i].options = (o != Default::default()).then_some(o);
+        }
+    }
+}
+
+/// Whether all that differs between `before` and `after` is which layers are shown.
+fn only_view(before: &Project, after: &Project) -> bool {
+    // Asked after every edit: nothing to copy and compare unless some board shows other layers.
+    fn hidden(p: &Project) -> impl Iterator<Item = &[coppercraft_model::pcb::Layer]> {
+        p.boards.iter().map(|b| b.options.as_ref().map_or(&[][..], |o| &o.hidden_layers))
+    }
+    if hidden(before).eq(hidden(after)) {
+        return false;
+    }
+    let mut same = before.clone();
+    carry_view(after, &mut same);
+    same == *after
+}
+

@@ -241,7 +241,7 @@ mod tests {
             ("Designator", false, pt(0, 20_000_000)),
             ("Comment", false, pt(0, 0)),
             ("Tolerance", true, pt(0, -20_000_000)),
-        ].map(|(name, show_name, at)| coppercraft_model::params::ParamText { name: name.into(), at, size: 0, angle: 0.0, justify: Justify::BottomLeft, show_name });
+        ].map(|(name, show_name, at)| coppercraft_model::params::ParamText { name: name.into(), at, size: 0, angle: 0.0, justify: Justify::BottomLeft, show_name, font: None });
         let mut c = sch::Component {
             designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(),
             lib_ref: "RES".into(), description: String::new(),

@@ -5,7 +5,7 @@
 use super::{Len, P, edit2::extent};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect, pt, segment_distance};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, pcb, sch, sch_look};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -117,7 +117,7 @@ pub(super) fn seg_touches_rect(a: Point, b: Point, r: Rect, tol: Coord) -> bool 
     (0..4).any(|i| segment_distance(a, b, c[i], c[(i + 1) % 4]) == 0.0)
 }
 
-fn sheet_geo(item: &sch::Item) -> Geo {
+fn sheet_geo(item: &sch::Item, value: Option<&str>) -> Geo {
     let at = |q: Point, d: Coord| Geo::Boxed(Rect::new(q, q).inflate(d));
     let path = item.kind.path().map(|points| Geo::Path(points, 0));
     match &item.kind {
@@ -128,7 +128,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
-        sch::Kind::Text(t) => Geo::Boxed(sch::label_rect(&t.place())),
+        sch::Kind::Text(t) => Geo::Boxed(sch::label_rect_font(&t.font, &t.place())),
         sch::Kind::Shape(sh) => path.unwrap_or_else(|| Geo::Boxed(sh.bbox())),
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::SignalHarness { .. } | sch::Kind::BusEntry { .. } => path.unwrap_or_else(|| Geo::Path(vec![], 0)),
         sch::Kind::TextFrame(f) => Geo::Boxed({
@@ -136,8 +136,8 @@ fn sheet_geo(item: &sch::Item) -> Geo {
             Rect::new(lo, hi)
         }),
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
-        sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
-        sch::Kind::ParameterSet(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 2_540_000, p.angle + 90.0)).inflate(1_016_000)),
+        sch::Kind::Blanket(b) => Geo::Boxed(sch_look::blanket_box(b, value)),
+        sch::Kind::ParameterSet(p) => Geo::Boxed(sch_look::parameter_set_box_with(p, value)),
     }
 }
 
@@ -145,7 +145,17 @@ fn sheet_geo(item: &sch::Item) -> Geo {
 /// under everything of its own.
 fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
     match doc {
-        Doc::Sheet(sheet) => s.project.sheets.get(sheet).map(|sh| sh.items.iter().map(|i| (Sel::Sheet { sheet, id: i.id.0 }, sheet_geo(i))).collect()).unwrap_or_default(),
+        Doc::Sheet(sheet) => {
+            let Some(sh) = s.project.sheets.get(sheet) else { return vec![] };
+            let marks = sh.items.iter().any(|i| matches!(&i.kind, sch::Kind::ParameterSet(p) if p.is_diff_pair()) || matches!(&i.kind, sch::Kind::Blanket(b) if b.is_diff_pair()));
+            let values = if marks {
+                let netlist = coppercraft_connect::netlist(&s.project);
+                coppercraft_connect::directives::diff_pair_values(&s.project, &netlist, sheet)
+            } else {
+                Default::default()
+            };
+            sh.items.iter().map(|i| (Sel::Sheet { sheet, id: i.id.0 }, sheet_geo(i, values.get(&i.id.0).map(String::as_str)))).collect()
+        }
         Doc::Board(board) => {
             let Some(b) = s.project.boards.get(board) else { return vec![] };
             let array = |a: &pcb::EmbeddedBoard| (Sel::Board { board, id: a.id.0 }, Geo::Boards(coppercraft_model::panel::outlines(&s.project, a)));
@@ -226,13 +236,21 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
     }
     if let Some(q) = a.at {
         let (q, tol) = (q.pt(), a.tolerance.map_or(500_000, |t| t.0));
-        // Small things before wires before bodies; the topmost of equals.
-        let rank = |i: usize| match (doc, &geos[i].1) {
-            (Doc::Sheet(_), g) if g.is_path() => 1,
-            (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 => 0,
-            (_, Geo::Boards(_)) => 4,
-            (_, Geo::Area(_)) => 3,
-            _ => 2,
+        // Small things before wires before directives before bodies; the topmost of equals.
+        let rank = |i: usize| {
+            let kind = match (doc, geos[i].0) {
+                (Doc::Sheet(si), Sel::Sheet { sheet, id }) if si == sheet => s.project.sheets.get(si).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| &i.kind),
+                _ => None,
+            };
+            match (doc, &geos[i].1) {
+                (Doc::Sheet(_), _) if matches!(kind, Some(sch::Kind::ParameterSet(_))) => 2,
+                (Doc::Sheet(_), g) if g.is_path() => 1,
+                (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 && !matches!(kind, Some(sch::Kind::Component(_) | sch::Kind::Blanket(_))) => 0,
+                (Doc::Sheet(_), _) => 3,
+                (_, Geo::Boards(_)) => 4,
+                (_, Geo::Area(_)) => 3,
+                _ => 2,
+            }
         };
         return (0..geos.len()).rev().filter(|&i| geos[i].1.near(q, tol)).min_by_key(|&i| rank(i)).map(|i| geos[i].0).ok_or_else(|| Error::Refused(format!("{id}: nothing at that point")));
     }

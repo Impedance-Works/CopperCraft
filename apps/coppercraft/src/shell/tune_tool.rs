@@ -207,7 +207,13 @@ pub(super) struct EditPreview {
     settings: TuningSettings,
     revision: (u64, u64),
     paths: Vec<(Vec<Point>, Coord)>,
+    /// The longest net of the pattern, and its length: what the target is for.
+    net: String,
     length: Coord,
+    /// The other net of a pair, and its length.
+    partner: Option<(String, Coord)>,
+    /// The copper of the pattern alone.
+    pattern: Coord,
     target: Option<Coord>,
     tolerance: Coord,
     difference: Option<Coord>,
@@ -427,6 +433,44 @@ fn pattern_length(b: &Board, t: &Tuning) -> Coord {
     t.lanes.iter().map(|l| coppercraft_route::pattern::lane_length(b, l).round() as Coord).max().unwrap_or(0)
 }
 
+/// The name and length of the longest net of pattern `t`, and of a pair's other.
+fn net_lengths(b: &Board, t: &Tuning) -> (String, Coord, Option<(String, Coord)>) {
+    let mut nets: Vec<_> = t.lanes.iter().filter_map(|l| b.lane_on(l)?.0).map(|n| (n, coppercraft_drc::net_length(b, n))).collect();
+    nets.sort_by_key(|n| std::cmp::Reverse(n.1));
+    let named = |&(n, l): &(NetId, Coord)| (b.net_name(n).unwrap_or("?").to_string(), l);
+    let (name, length) = nets.first().map_or_else(|| ("?".to_string(), 0), named);
+    (name, length, nets.get(1).map(named))
+}
+fn readout(name: &str, now: Coord, target: Option<Coord>, partner: Option<(&str, Coord)>, units_mm: bool) -> String {
+    let mut text = format!("{name}  {}", length(now, units_mm));
+    if let Some(t) = target {
+        let diff = difference(now, t);
+        text += &format!(" / {}  {}{}", length(t, units_mm), if diff >= 0 { "+" } else { "" }, length(diff, units_mm));
+    }
+    if let Some((other, l)) = partner {
+        text += &format!("\n{other}  {}", length(l, units_mm));
+    }
+    text
+}
+
+/// The rows of a net's length, and of a pair's other net. On a pair the length says whose it is.
+fn length_rows(ui: &mut egui::Ui, name: &str, now: Coord, partner: Option<(&str, Coord)>, units_mm: bool) {
+    let ink = Tokens::get().text;
+    let own = match partner {
+        Some(_) => format!("{name} {}", length(now, units_mm)),
+        None => length(now, units_mm),
+    };
+    rows::say(ui, "Length", "The whole net", &own, ink);
+    if let Some((other, l)) = partner {
+        rows::say(ui, "Partner", "", &format!("{other} {}", length(l, units_mm)), ink);
+    }
+}
+
+/// How far a net is from its length to reach.
+fn difference_row(ui: &mut egui::Ui, diff: Coord, ok: bool, units_mm: bool) {
+    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, length(diff, units_mm)), if ok { OK } else { SHORT });
+}
+
 /// What a net is tuned to.
 #[derive(Debug, PartialEq)]
 struct Target {
@@ -602,7 +646,14 @@ fn try_edit(mut copy: Session, board: usize, id: u64, params: serde_json::Value,
             v.amplitude = p["amplitude"].as_i64().unwrap_or(v.amplitude);
             v.space = p["space"].as_i64().unwrap_or(v.space);
             v.message = r["message"].as_str().map(str::to_string);
-            v.paths = copy.project.boards.get(board).and_then(|b| b.tuning(Id(id)).map(|t| tuning_paths(b, t))).unwrap_or_default();
+            v.paths = Vec::new();
+            if let Some(b) = copy.project.boards.get(board)
+                && let Some(t) = b.tuning(Id(id))
+            {
+                (v.net, v.length, v.partner) = net_lengths(b, t);
+                v.pattern = pattern_length(b, t);
+                v.paths = tuning_paths(b, t);
+            }
         }
         Err(err) => v.error = Some(err.to_string()),
     }
@@ -699,8 +750,8 @@ impl Shell {
             let p = &v["pattern"];
             let (len, target, diff) = (p["length"].as_i64().unwrap_or(0), p["target"].as_i64(), p["difference"].as_i64());
             let said = match (target, diff) {
-                (Some(t), Some(d)) => format!("pattern {id} is {} mm, {}{} the {} mm target", mm(len), if d >= 0 { "+" } else { "" }, mm(d), mm(t)),
-                _ => format!("pattern {id} is {} mm long", mm(len)),
+                (Some(t), Some(d)) => format!("pattern {id}: its net is {} mm, {}{} the {} mm target", mm(len), if d >= 0 { "+" } else { "" }, mm(d), mm(t)),
+                _ => format!("pattern {id}: its net is {} mm long", mm(len)),
             };
             shell.messages.push(format!("Length Tuning Pattern: {said}"));
         });
@@ -736,10 +787,11 @@ impl Shell {
         if let Some(b) = b
             && let Some(t) = b.tuning(Id(e.id))
         {
-            v.length = pattern_length(b, t);
+            (v.net, v.length, v.partner) = net_lengths(b, t);
+            v.pattern = pattern_length(b, t);
             v.target = t.settings.target;
             v.tolerance = t.settings.tolerance;
-            v.difference = v.target.map(|x| v.length - x);
+            v.difference = v.target.map(|x| difference(v.length, x));
             // As it stands on the board: nothing to try out.
             if !matches!(self.tool, Tool::Tune(_)) && !e.target_changed && e.settings == t.settings {
                 *e.preview.borrow_mut() = Some(v.clone());
@@ -926,6 +978,18 @@ impl Shell {
         t.preview.borrow().as_ref().filter(|(k, _)| k.same_run(&key)).map(|(_, v)| v.clone())
     }
 
+    /// The lengths written at the cursor while a placed pattern is edited.
+    fn edit_readout(&self, v: &EditPreview) -> String {
+        readout(&v.net, v.length, v.target, v.partner.as_ref().map(|(n, l)| (n.as_str(), *l)), self.units_mm)
+    }
+
+    /// The same for pattern `id` as it stands, as a test reads it.
+    #[cfg(test)]
+    pub(super) fn edit_text(&self, id: u64) -> String {
+        let Some(t) = self.session.project.boards[0].tuning(Id(id)) else { return String::new() };
+        self.edit_readout(&self.edit_preview(&Edit::new(0, id, t.settings.clone())))
+    }
+
     /// Preview: the track under the cursor, or the growing accordion and the length gauge.
     pub(super) fn tune_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::Tune(t) = &self.tool else { return false };
@@ -945,15 +1009,10 @@ impl Shell {
                     p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(*width).max(1.5), on_board(MEANDER))));
                 }
             }
-            let target = v.target;
             let diff = v.difference.unwrap_or(0);
-            let ok = target.is_none() || diff.abs() <= v.tolerance.max(1_000);
+            let ok = v.target.is_none() || diff.abs() <= v.tolerance.max(1_000);
             let col = if ok && v.error.is_none() { OK } else { SHORT };
-            let name = b.tuning(Id(e.id)).and_then(|t| t.lanes.first()).and_then(|l| b.lane_on(l)).and_then(|x| x.0).and_then(|n| b.net_name(n)).unwrap_or("?");
-            let text = match target {
-                Some(t) => format!("{name}  {} / {} mm  {}{}", mm(v.length), mm(t), if diff >= 0 { "+" } else { "" }, mm(diff)),
-                None => format!("{name}  {} mm", mm(v.length)),
-            };
+            let text = self.edit_readout(&v);
             let font = FontId::monospace(12.0);
             let galley = p.layout_no_wrap(text, font, col);
             let at_px = c + vec2(16.0, 14.0);
@@ -977,15 +1036,10 @@ impl Shell {
         for path in v.paths.iter().filter(|x| x.len() > 1) {
             p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), on_board(MEANDER))));
         }
-        let diff = difference(v.after, s.target);
         let ok = within_target(v.after, s.target, s.tolerance);
         let col = if ok { OK } else { SHORT };
-        let name = b.net_name(s.net).unwrap_or("?");
-        let units_mm = self.units_mm;
-        let mut text = format!("{name}  {} / {}  {}{}", length(v.after, units_mm), length(s.target, units_mm), if diff >= 0 { "+" } else { "" }, length(diff, units_mm));
-        if let (Some(l), Some((_, other))) = (v.partner, &s.pair) {
-            text += &format!("\n{}  {}", b.net_name(*other).unwrap_or("?"), length(l, units_mm));
-        }
+        let partner = v.partner.zip(s.pair.as_ref()).map(|(l, (_, other))| (b.net_name(*other).unwrap_or("?"), l));
+        let text = readout(b.net_name(s.net).unwrap_or("?"), v.after, Some(s.target), partner, self.units_mm);
         let font = FontId::monospace(12.0);
         let galley = p.layout_no_wrap(text, font, col);
         let at_px = c + vec2(16.0, 14.0);
@@ -1036,12 +1090,10 @@ impl Shell {
                 let ink = Tokens::get().text;
                 rows::section(ui, |ui| {
                     rows::say(ui, "Net", "", b.net_name(s.net).unwrap_or("?"), ink);
-                    rows::say(ui, "Length", "", &super::panels::len_text(after, mm), ink);
-                    if let (Some(l), Some((_, other))) = (partner, &s.pair) {
-                        rows::say(ui, "Partner", "", &format!("{} {}", b.net_name(*other).unwrap_or("?"), super::panels::len_text(l, mm)), ink);
-                    }
+                    let partner = partner.zip(s.pair.as_ref()).map(|(l, (_, other))| (b.net_name(*other).unwrap_or("?"), l));
+                    length_rows(ui, b.net_name(s.net).unwrap_or("?"), after, partner, mm);
                     rows::say(ui, "Target", &format!("From {}", s.source), &super::panels::len_text(s.target, mm), ink);
-                    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, mm)), if ok { OK } else { SHORT });
+                    difference_row(ui, diff, ok, mm);
                     rows::say(ui, "Tolerance", "The allowed difference", &s.tolerance.map_or("None (exact)".to_string(), |x| super::panels::len_text(x, mm)), ink);
                 });
             }
@@ -1127,7 +1179,8 @@ impl Shell {
                 if !names.is_empty() {
                     rows::say(ui, "Net", "", &names.join(", "), ink);
                 }
-                rows::say(ui, "Length", "", &super::panels::len_text(v.length, units_mm), ink);
+                length_rows(ui, &v.net, v.length, v.partner.as_ref().map(|(n, l)| (n.as_str(), *l)), units_mm);
+                rows::say(ui, "In Pattern", "The bumps alone", &length(v.pattern, units_mm), ink);
                 let target_now = if e.target_changed { e.settings.target } else { v.target.or(e.settings.target) };
                 let mut target = target_now.map(|x| format!("{}mm", mm(x))).unwrap_or_default();
                 if tool_rows::length(ui, "Target", "The length to reach. Changing it makes this length the target", &mut target, "From rules", units_mm)
@@ -1138,7 +1191,7 @@ impl Shell {
                 if let Some(target) = v.target {
                     let diff = v.difference.unwrap_or(v.length - target);
                     let ok = diff.abs() <= v.tolerance.max(1_000);
-                    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, units_mm)), if ok { OK } else { SHORT });
+                    difference_row(ui, diff, ok, units_mm);
                     rows::say(ui, "Tolerance", "The allowed difference", &super::panels::len_text(v.tolerance, units_mm), ink);
                 }
                 if let Some(note) = &v.message {

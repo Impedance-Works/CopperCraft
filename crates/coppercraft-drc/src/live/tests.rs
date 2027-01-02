@@ -43,6 +43,7 @@ fn item(r: &mut Rng, id: u64) -> Item {
             (outline[1].x, outline[2].x) = (a.x + mm(5.0), a.x + mm(5.0));
             pcb::Kind::Pour(pcb::Pour { name: format!("P{id}"), layer, outline, net, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 })
         }
+        _ if r.below(2) == 0 => pcb::Kind::Arc { layer, arc: coppercraft_geom::Arc { centre: a, radius: mm(0.5), start: 90.0 * r.below(4) as f64, sweep: 180.0 }, width: mm(0.2) },
         _ => pcb::Kind::Track { layer, a, b: r.point(), width: mm(0.2) },
     };
     let own = if matches!(kind, pcb::Kind::Pad(_)) { None } else { net };
@@ -70,6 +71,7 @@ fn shifted(b: &Board, ids: &HashSet<Id>, d: coppercraft_geom::Point) -> Board {
             pcb::Kind::Pad(p) => p.at = p.at + d,
             pcb::Kind::Via(v) => v.at = v.at + d,
             pcb::Kind::Track { a, b, .. } => (*a, *b) = (*a + d, *b + d),
+            pcb::Kind::Arc { arc, .. } => arc.centre = arc.centre + d,
             pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = *q + d),
             _ => {}
         }
@@ -358,4 +360,67 @@ fn the_rest_of_a_board_is_all_but_its_parts_and_copper() {
     assert!(a.same_but_parts(&b));
     b.shelved.push(a.items[0].clone());
     assert!(!a.same_but_parts(&b));
+}
+
+/// A pad with a via and a bottom track off it, and a pad some way to the right.
+fn under(bare: bool) -> Board {
+    let (top, bottom) = (Layer::Copper(0), Layer::Copper(1));
+    let pad = |id, at, layer| {
+        let pad = Pad { name: "1".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }
+    };
+    let on = |id, kind| Item { id: Id(id), origin: None, net: Some(NetId(0)), kind };
+    let mut items = vec![pad(1, pt(0, 0), if bare { bottom } else { top }), pad(2, pt(mm(20.0), 0), top)];
+    if !bare {
+        items.push(on(3, pcb::Kind::Track { layer: top, a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) }));
+        items.push(on(4, pcb::Kind::Via(pcb::Via { at: pt(mm(2.0), 0), diameter: mm(0.6), hole: mm(0.3), from: top, to: bottom, mask: Default::default() })));
+    }
+    let from = pt(if bare { 0 } else { mm(2.0) }, 0);
+    items.push(on(5, pcb::Kind::Track { layer: bottom, a: from, b: pt(mm(12.0), mm(3.0)), width: mm(0.2) }));
+    Board { nets: vec![Net { name: "N".into() }], items: items.into_iter().map(Into::into).collect(), ..Default::default() }
+}
+
+fn ends(live: &mut LiveRats, b: &Board) -> [coppercraft_geom::Point; 2] {
+    let rats = live.update(b, None);
+    assert_eq!(rats.len(), 1, "{rats:?}");
+    let mut ends = [rats[0].a, rats[0].b];
+    ends.sort_by_key(|p| p.x);
+    ends
+}
+
+#[test]
+fn a_line_ends_on_copper_that_is_shown() {
+    let (b, far) = (under(false), pt(mm(20.0), 0));
+    let mut live = LiveRats::default();
+    let nearest = pt(mm(12.0), mm(3.0));
+    assert_eq!(ends(&mut live, &b), [nearest, far]);
+    live.hide(&[Layer::Copper(1)]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far], "the via, not the track that is not drawn");
+    // Moving something works out only its net again, with the same layers hidden.
+    let mut moved = b.clone();
+    let mut pad = (*moved.items[1]).clone();
+    let pcb::Kind::Pad(p) = &mut pad.kind else { unreachable!() };
+    p.at = pt(mm(21.0), 0);
+    moved.items[1] = pad.into();
+    assert_eq!(ends(&mut live, &moved), [pt(mm(2.0), 0), pt(mm(21.0), 0)]);
+    live.hide(&[]);
+    assert_eq!(ends(&mut live, &b), [nearest, far]);
+    // An island with nothing shown keeps its nearest copper.
+    live.hide(&[Layer::Copper(1)]);
+    assert_eq!(ends(&mut live, &under(true)), [nearest, far]);
+}
+
+#[test]
+fn showing_and_hiding_layers_joins_no_copper_again() {
+    let (b, far, bottom) = (under(false), pt(mm(20.0), 0), Layer::Copper(1));
+    // Opened with a layer hidden, as in the background, then drawn by the first frame.
+    let mut live = LiveRats::of_hiding(&b, &[bottom]);
+    assert_eq!(live.joined_all, 1);
+    live.hide(&[bottom]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far]);
+    live.hide(&[]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(12.0), mm(3.0)), far]);
+    live.hide(&[bottom]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far]);
+    assert_eq!((live.joined_all, live.built), (1, 0));
 }

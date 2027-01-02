@@ -322,6 +322,14 @@ impl InteractivePair {
     /// takes. The hops are clicks and layer changes that lead there again. When there is no way
     /// nothing changes, and the text says how far it got.
     pub fn find_to(&mut self, to: Point) -> Result<Vec<Hop>, String> {
+        // Its own way is planned the same whether the pair is steered straight on or not.
+        let by_hand = std::mem::take(&mut self.opts.straight_on);
+        let found = self.find_there(to);
+        self.opts.straight_on = by_hand;
+        found
+    }
+
+    fn find_there(&mut self, to: Point) -> Result<Vec<Hop>, String> {
         if self.st.done {
             return Err("the pair is finished: start again to route more".into());
         }

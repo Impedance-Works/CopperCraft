@@ -421,7 +421,7 @@ fn keepout_restrictions_keep_tracks_and_vias_out() {
     b.keepout_kinds.clear();
     let mut r = route(&b, Mode::Stop);
     r.move_to(p(12.0, 10.0));
-    assert!(r.switch_layer().unwrap_err().contains("no room for a via"), "a keepout for everything keeps vias out");
+    assert_eq!(r.switch_layer().unwrap_err(), "no room for a via here: too close to a keepout");
 }
 
 /// A placed footprint keeps its library's item ids, which a board keepout may also have.
@@ -624,6 +624,17 @@ fn overtaken(dir: Point) -> Coord {
     beside.expect("a B segment runs beside the dragged track")
 }
 
+/// Two dragged tracks of different nets push a via the same way whichever order they are listed in.
+#[test]
+fn push_aside_does_not_depend_on_the_order_of_its_tracks() {
+    let mut b = board();
+    let a = track(&mut b, 0, &[p(10.0, 10.0), p(20.0, 10.0)])[0];
+    let other = track(&mut b, 1, &[p(10.0, 19.0), p(20.0, 19.0)])[0];
+    via(&mut b, 2, p(15.0, 10.35));
+    let pushed = |ids: &[Id]| push_aside(&b, &slid(&b, ids, Point::ZERO), Point::ZERO, false).expect("the via has room to move");
+    assert_eq!(pushed(&[a, other]), pushed(&[other, a]));
+}
+
 #[test]
 fn push_aside_pushes_ahead_of_the_drag() {
     // Dragged up past the B line: it goes above, not back below where the track came from.
@@ -817,3 +828,5 @@ fn stop_rounds_a_tracks_corner() {
 fn ignore_rounds_a_tracks_corner() {
     rounds_a_track_corner(Mode::Ignore);
 }
+
+mod straight_on;

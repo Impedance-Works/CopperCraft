@@ -222,6 +222,8 @@ impl Shell {
                 let Some(sheet) = project.sheets.get(si) else { return };
                 sheet_ground(&p, rect, doc, project);
                 pane.sheet.update(Self::sheet_cache_key(self.session.edits, si, sheet, None), project, si, committed, self.rep.marks.built());
+                let nets = self.cross.netlist.as_ref().filter(|(edits, _)| *edits == self.session.edits).map(|(_, nets)| nets);
+                pane.sheet.update_diff_pairs(self.session.edits, project, si, nets);
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
@@ -248,21 +250,24 @@ impl Shell {
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
                 let key = board_key(self.flats.mark(self.session.edits), bi, board, None, show);
-                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
+                let current = (!layers.is_empty()).then_some(&layers[..]);
+                let off = super::pickable::undrawn_at_open(&self.layer_views, current, board, layers.get(*layer), show);
+                let Some(rebuilt) = open.ready(cache, show.rats.then_some((&mut *rats, &off[..])), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
                 let first = layers.is_empty();
                 if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
-                if let Some(o) = board.options.as_ref().filter(|_| first) {
-                    super::hide_layers(layers, &o.hidden_layers);
+                if first {
+                    super::hide_layers(layers, &self.layer_views.hidden(board));
                 }
                 super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
                 if show.rats {
+                    rats.hide(&super::pickable::undrawn(layers, *layer, show));
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {

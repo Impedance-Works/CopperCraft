@@ -5,11 +5,13 @@
 //! click is a corner, a layer change drops a pair of vias, and every click can be taken back.
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
+use crate::pair_gap::{Line, asked, of_items, of_pieces};
 use crate::pair_lead::{Lead, Toward};
-use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, net_at, own_ends, pad_net};
+use coppercraft_drc::world::copper_layers;
+use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, laid, near_ends, near_pair, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
-use crate::search::Piece;
+use crate::search::{self, Piece};
 use crate::{ArcSeg, Corner, InteractiveRoute, ItemRef, Mode, NewVia, Options, Pair, PairEnd, PairRules, Proposal, Pushed, Seg, Start, pairs};
 use coppercraft_drc::Info;
 use coppercraft_geom::{Coord, Point};
@@ -37,6 +39,9 @@ pub struct SteerOptions {
     pub arc_radius: Option<Coord>,
     /// A ground via beside each via of a layer change.
     pub ground_vias: bool,
+    /// Each leg after the first carries straight on from the last where it can, and a flip is for
+    /// the next corner only, as routing by mouse does.
+    pub straight_on: bool,
 }
 
 /// Where a pair starts.
@@ -201,6 +206,8 @@ pub(crate) struct Asks {
     rules: PairRules,
     /// The least gap between the two tracks, as DRC wants it.
     pub least: Coord,
+    /// The gap DRC holds the two tracks to where they run side by side; 0 for none.
+    pub apart: Coord,
     coupled: Coord,
     uncoupled: Option<Coord>,
 }
@@ -217,8 +224,15 @@ pub struct InteractivePair {
     pub(crate) via_infos: [Info; 2],
     pub(crate) via: (Coord, Coord),
     pub(crate) own: Vec<OwnEnd>,
+    /// The layer, width and gap of the unfinished tracks it carries on.
+    carried: Option<(usize, Coord, Coord)>,
+    /// The way the tracks the pair carries on from run into the start, when it starts on two free
+    /// ends going the same way.
+    lead: Option<Point>,
     /// Items of the pair's nets, which are never pushed.
     pub(crate) own_items: HashSet<usize>,
+    /// The tracks each of the two nets has on the layer now: the board's, and the runs before this one.
+    pub(crate) laid: [Vec<Line>; 2],
     /// A board with only one net's copper and pads for each net, for the numbers.
     before: [Board; 2],
     pub(crate) st: State,
@@ -232,10 +246,32 @@ pub struct InteractivePair {
     pub(crate) work: Cell<usize>,
     /// How often more is allowed to finish what was begun when the limit is reached, and how much.
     pub(crate) grace: Cell<(u8, usize)>,
+    /// How much the ways out of pads may still look at before that counts as part of the move.
+    pub(crate) aside: Cell<usize>,
     /// What is left of [`crate::pair_steer::PRESS`] for this layer change.
     pub(crate) press: usize,
     /// The flag that tells finding its own way to stop.
     pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// Where to start a pair for a click at `p` that may miss by `slack`: one of the ends of the pair
+/// with copper under `p`, else of the nearest, on a layer that is `shown`.
+pub fn pair_start_near(board: &Board, p: Point, slack: Coord, shown: &dyn Fn(Layer) -> bool) -> Option<Point> {
+    // The layers alone: a click must not wait for a second router, or for the rules.
+    let layers = copper_layers(board);
+    let seen = |l: usize| shown(layers[l]);
+    near_pair(board, &layers, &pairs(board), p, None, slack as f64, &seen).map(|(_, (ends, _))| ends[0])
+}
+
+/// The way both tracks on `layer` run into `ends`, when each end is the free end of a track and
+/// the two go the same way.
+fn lead(board: &Board, own: &[OwnEnd], layer: Layer, ends: [Point; 2]) -> Option<Point> {
+    let track_end = |at: Point| !own.iter().any(|o| o.at == at && o.kind < 2);
+    let way = |at: Point| crate::free_end(board, layer, at).filter(|_| track_end(at));
+    let (u, v) = (way(ends[0])?, way(ends[1])?);
+    let (ux, uy, vx, vy) = (u.x as f64, u.y as f64, v.x as f64, v.y as f64);
+    let same = (ux * vy - uy * vx).abs() <= 0.02 * ux.hypot(uy) * vx.hypot(vy);
+    (same && ux * vx + uy * vy > 0.0).then_some(u)
 }
 
 impl InteractivePair {
@@ -250,7 +286,7 @@ impl InteractivePair {
                 let (p, n) = (nets[0].clone()?, nets[1].clone()?);
                 let pair = all.into_iter().find(|x| [x.pos, x.neg] == [p, n] || [x.neg, x.pos] == [p, n]);
                 let pair = pair.ok_or_else(|| format!("{} and {} are not the two nets of a differential pair (name the nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)", e.pos, e.neg))?;
-                let own = own_ends(board, &r, &pair);
+                let own = own_ends(board, &r.ix.world.layers, &pair);
                 let find = |r: &str| own.iter().find(|o| o.kind == 0 && o.part.as_deref() == Some(r)).cloned().ok_or_else(|| format!("{r} has no copper"));
                 let (a, b) = if pair.pos == p { (find(&e.pos)?, find(&e.neg)?) } else { (find(&e.neg)?, find(&e.pos)?) };
                 if let (Some(x), Some(y)) = (a.layer, b.layer)
@@ -260,14 +296,18 @@ impl InteractivePair {
                 }
                 (pair, [a.at, b.at], a.layer.or(b.layer))
             }
-            PairStart::At(p) => {
-                let net = net_at(&r, *p, want, &all.iter().flat_map(|x| [x.pos, x.neg]).collect()).ok_or("no copper here: start on a pad, a via or the end of a track of the pair")?;
-                let name = board.net_name(net).unwrap_or("?");
-                let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
-                let own = own_ends(board, &r, &pair);
-                let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(&r, &pair))?;
-                (pair, ends, on)
-            }
+            // On the ends or between them; else anywhere on the copper, or why not.
+            PairStart::At(p) => match near_pair(board, &r.ix.world.layers, &all, *p, want, 0.0, &|_| true) {
+                Some((pair, (ends, on))) => (pair, ends, on),
+                None => {
+                    let net = net_at(&r, *p, want, &all.iter().flat_map(|x| [x.pos, x.neg]).collect()).ok_or("no copper here: start on a pad, a via or the end of a track of the pair")?;
+                    let name = board.net_name(net).unwrap_or("?");
+                    let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
+                    let own = own_ends(board, &r.ix.world.layers, &pair);
+                    let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(&r, &pair))?;
+                    (pair, ends, on)
+                }
+            },
         };
         if let (Some(w), Some(o)) = (want, on)
             && w != o
@@ -278,6 +318,11 @@ impl InteractivePair {
         crate::signal(board, r.ix.world.layers[layer])?;
         let p = InteractivePair::on(board, r, pair, ends, layer, opts);
         p.allows(p.opts.gap)?;
+        // Closer than the clearance, no more of it can be laid: say so rather than show nothing.
+        let close = p.carried.map(|c| c.2).filter(|g| p.opts.gap.is_none() && *g < p.min_gap(layer));
+        if let Some(g) = close {
+            return Err(format!("the tracks there are {}mm apart, below the {}mm clearance between the two nets of {}: change the clearance rule, or take them up and route them again", g as f64 / 1e6, p.min_gap(layer) as f64 / 1e6, p.pair.name));
+        }
         Ok(p)
     }
 
@@ -293,12 +338,14 @@ impl InteractivePair {
         let via = opts.via.unwrap_or_else(|| first_via(&r, &pair));
         let via_infos = [pair.pos, pair.neg].map(|net| r.ix.world.info(board, ObjectKind::Via, Some(net), None, Some(via.1)));
         (r.net, r.infos, r.layer) = (Some(pair.pos), pos_infos, layer);
-        let own = own_ends(board, &r, &pair);
+        let own = own_ends(board, &r.ix.world.layers, &pair);
         let mine = |it: &pcb::Item| it.net == Some(pair.pos) || it.net == Some(pair.neg);
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, laid: Default::default(), before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), aside: Cell::default(), press: 0, stop: None };
+        p.carried = laid(board, &p.pair, ends).map(|(w, g)| (layer, w, g));
+        p.lead = lead(board, &p.own, p.r.ix.world.layers[layer], ends);
         p.open(layer, ends);
         p
     }
@@ -327,19 +374,35 @@ impl InteractivePair {
         self.r.opts.corner = self.opts.corner;
         // What was placed or pushed since is in the way of new leads.
         self.cache.borrow_mut().clear();
+        self.aside.set(crate::pair_steer::ASIDE);
         self.placed.borrow_mut().clear();
+        self.laid = self.laid_now();
         self.head = self.rest();
+    }
+
+    fn laid_now(&self) -> [Vec<Line>; 2] {
+        let layer = self.st.run.layer;
+        let mut out = [self.pair.pos, self.pair.neg].map(|net| of_items(self.own_items.iter().map(|&i| &*self.r.board.items[i]), net, self.r.ix.world.layers[layer]));
+        for run in self.st.runs.iter().filter(|r| r.layer == layer) {
+            for (o, side) in out.iter_mut().zip(self.pieces(run).unwrap_or_default()) {
+                o.extend(of_pieces(&side, run.width));
+            }
+        }
+        out
     }
 
     pub(crate) fn sizes(&self, layer: usize) -> (Coord, Coord) {
         let rules = self.asks(layer).rules;
-        (self.opts.width.unwrap_or(rules.width).max(1), self.opts.gap.unwrap_or(rules.gap).max(self.min_gap(layer)))
+        let had = self.carried.filter(|c| c.0 == layer);
+        let width = self.opts.width.unwrap_or(had.map_or(rules.width, |c| c.1));
+        let gap = self.opts.gap.unwrap_or(had.map_or(rules.gap, |c| c.2));
+        (width.max(1), gap.max(self.min_gap(layer)))
     }
 
     pub(crate) fn asks(&self, l: usize) -> &Asks {
         self.asks[l].get_or_init(|| {
             let (w, b, pair) = (&self.r.ix.world, &self.r.board, &self.pair);
-            Asks { rules: rules_with(w, b, pair, l), least: limits(w, b, pair, l).1.0, coupled: coupled_gap(w, b, pair, l), uncoupled: max_uncoupled(w, b, pair, l) }
+            Asks { rules: rules_with(w, b, pair, l), least: limits(w, b, pair, l).1.0, apart: asked(w, b, pair.pos, l), coupled: coupled_gap(w, b, pair, l), uncoupled: max_uncoupled(w, b, pair, l) }
         })
     }
 
@@ -385,7 +448,9 @@ impl InteractivePair {
     }
     /// Where the two tracks finish, positive first, when the pair is taken to its pad, via or open end at `p`.
     pub fn lands_at(&self, p: Point) -> Option<[Point; 2]> {
-        ends_at(&self.own, p, Some(self.st.run.layer), false).ok().map(|(ends, _)| ends)
+        let layer = Some(self.st.run.layer);
+        let on = ends_at(&self.own, p, layer, false).ok();
+        on.or_else(|| near_ends(&self.own, p, layer, 0.0).map(|n| n.1)).map(|(ends, _)| ends)
     }
     /// The centreline's clicked end, where the head starts.
     pub fn anchor(&self) -> Point {
@@ -398,6 +463,21 @@ impl InteractivePair {
             r.centre.get(inside).unwrap_or_default().to_vec()
         };
         self.st.runs.iter().flat_map(middle).chain(middle(&self.head.run)).collect()
+    }
+
+    /// The way the centreline runs into [`InteractivePair::anchor`], through a layer change too;
+    /// before anything is laid, the way of the tracks it carries on from.
+    pub fn heading(&self) -> Option<Point> {
+        self.st.runs.iter().chain([&self.st.run]).rev().find_map(|r| {
+            let n = r.centre.len();
+            (n >= 2).then(|| r.centre[n - 1] - r.centre[n - 2])
+        }).or(self.lead)
+    }
+
+    /// Whether the head's one bend from `a` to `b` is the second way round.
+    pub(crate) fn bend_swapped(&self, a: Point, b: Point) -> bool {
+        let way = self.heading().filter(|_| self.opts.straight_on);
+        way.is_some_and(|h| search::second_is_straighter(h, a, b, self.opts.corner)) != self.r.flip
     }
 
     /// Swap which end of a one-bend head gets the bend.
@@ -447,6 +527,8 @@ impl InteractivePair {
         }
         self.undo.push(self.st.clone());
         self.keep(head);
+        // Space was for that piece: the next one carries straight on again.
+        self.r.flip &= !self.opts.straight_on;
         true
     }
 

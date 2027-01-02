@@ -321,6 +321,69 @@ fn an_older_import_gets_its_dimensions() {
     }
 }
 
+/// A board imported before teardrops were told from plain copper gets that, and it is no change made
+/// here.
+#[test]
+fn the_teardrops_of_an_older_import_are_no_change() {
+    use coppercraft_model::pcb::RegionKind;
+    let b = Bench::new("teardrops");
+    let mut s = b.open();
+    s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "35mm"], "diameter": "0.8mm", "hole": "0.4mm", "net": "A"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "35mm"], ["20mm", "35mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    assert_eq!(s.run("pcb.teardrops", json!({"board": 0, "nets": ["A"]})).unwrap()["added"], 1);
+    b.to_altium(&mut s, true);
+    let kind = |s: &mut Session, now: Option<RegionKind>| s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Region { kind, .. } = &mut i.kind { *kind = now.unwrap_or(*kind); Some(*kind) } else { None });
+    let mut s = b.open();
+    assert_eq!(kind(&mut s, Some(RegionKind::Copper)), Some(RegionKind::Copper));
+    s.project.boards[0].imported = coppercraft_altium_import::TEARDROP_REV - 1;
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    let r = changes(&mut s);
+    assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+    s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!((at(&s, "R2"), kind(&mut s, None)), ((25, 10), Some(RegionKind::Teardrop)));
+}
+
+/// A teardrop inside a part's footprint of an older import gets its mark too, and is no change made
+/// here, also when the part has moved. Copper of a footprint put in its place since gets none.
+#[test]
+fn the_teardrops_in_a_footprint_of_an_older_import_are_no_change() {
+    use coppercraft_model::geom::{Polygon, mm, pt};
+    use coppercraft_model::pcb::{Item, Layer, RegionKind};
+    let b = Bench::new("teardrops-footprint");
+    let mut s = b.open();
+    let id = s.project.new_id();
+    let polygon = Polygon::new(vec![pt(0, 0), pt(mm(0.5), 0), pt(mm(0.5), mm(0.5))]);
+    s.project.boards[0].components[0].footprint.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon, kind: RegionKind::Teardrop } });
+    b.to_altium(&mut s, true);
+    fn drop(s: &mut Session) -> &mut Item {
+        s.project.boards[0].components.iter_mut().flat_map(|c| &mut c.footprint.items).find(|i| matches!(i.kind, Kind::Region { .. })).unwrap()
+    }
+    fn kind(i: &mut Item) -> &mut RegionKind {
+        let Kind::Region { kind, .. } = &mut i.kind else { unreachable!() };
+        kind
+    }
+    for (y, moved, replaced) in [(10, false, false), (15, true, false), (20, false, true)] {
+        let mut s = b.open();
+        assert_eq!(*kind(drop(&mut s)), RegionKind::Teardrop);
+        *kind(drop(&mut s)) = RegionKind::Copper;
+        if replaced {
+            drop(&mut s).origin = None;
+        }
+        if moved {
+            place(&mut s, "R1", "12mm", "17mm");
+        }
+        s.project.boards[0].imported = coppercraft_altium_import::TEARDROP_REV - 1;
+        b.in_altium(|s| place(s, "R2", "25mm", &format!("{y}mm")));
+        let r = changes(&mut s);
+        let here = r["here"].as_array().unwrap();
+        assert_eq!((&r["can_keep"], here.len()), (&json!(true), usize::from(moved || replaced)), "{r:#}");
+        assert_eq!(here.iter().any(|h| h.as_str().unwrap().contains("footprint")), replaced, "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let want = if replaced { RegionKind::Copper } else { RegionKind::Teardrop };
+        assert_eq!((at(&s, "R2"), *kind(drop(&mut s))), ((25, y), want));
+    }
+}
+
 /// A project with a child sheet, used twice by a Repeat symbol or once under a sheet symbol, in
 /// Altium files of its own.
 fn two_sheets(name: &str, repeated: bool) -> Bench {
@@ -369,6 +432,32 @@ fn a_value_changed_after_an_export_stays_on_a_sheet_used_twice() {
     changed_after_export("twice-value", true, "22k", "27k");
 }
 
+/// A value changed on a sheet used twice, exported over the originals, loads back with it kept.
+#[test]
+fn a_value_on_a_sheet_used_twice_loads_after_export() {
+    let b = two_sheets("twice-value-kept", true);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
+}
+
+/// A part swapped here and updated on the board loads back after an export over the originals.
+#[test]
+fn a_part_swapped_on_the_board_loads_after_export() {
+    let b = Bench::new("swapped-board");
+    let mut s = b.open();
+    let want = s.library.get("RES-0805").unwrap().footprint.name.clone();
+    s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805", "connections": "leave"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let parts: Vec<_> = s.project.boards[0].components.iter().filter(|c| c.designator == "R1").collect();
+    assert_eq!(parts.len(), 1, "{r:#}");
+    assert_eq!(parts[0].footprint.name, want, "{r:#}");
+}
+
 /// A part added on a sheet used twice loads back after the export, also when it could not be
 /// copied from a part already there.
 #[test]
@@ -399,4 +488,15 @@ fn a_part_that_could_not_be_redrawn_loads_after_export() {
 #[test]
 fn a_value_changed_after_an_export_stays_on_a_hierarchical_sheet() {
     changed_after_export("hier-value", false, "33k", "39k");
+}
+
+/// A value changed on a hierarchical sheet, exported over the originals, loads back with it kept.
+#[test]
+fn a_value_on_a_hierarchical_sheet_loads_after_export() {
+    let b = two_sheets("hier-value-kept", false);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "33k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
 }
