@@ -188,6 +188,11 @@ impl Shell {
 
     /// What is under a raw point in the active document, in the order clicks take it.
     pub(in crate::shell) fn picks_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
+        self.picks_where(raw, tol, |_| true)
+    }
+
+    /// [`Shell::picks_at`], of the board objects `keep` lets through.
+    fn picks_where(&self, raw: Point, tol: Coord, keep: impl Fn(&view::Under) -> bool) -> Vec<Sel> {
         if self.plan_on() {
             return vec![];
         }
@@ -196,7 +201,7 @@ impl Shell {
             (_, Some(board)) => {
                 // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
                 let mut patterns = vec![];
-                self.board_under(raw, tol, super::super::board_props::filter()).into_iter().map(|u| match u.item {
+                self.board_under(raw, tol, super::super::board_props::filter()).into_iter().filter(|u| keep(u)).map(|u| match u.item {
                     Some(item) => Sel::Part { board, id: u.id, item },
                     None => Sel::Board { board, id: u.id },
                 }).filter(|s| {
@@ -210,10 +215,16 @@ impl Shell {
         }
     }
 
-    /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing.
-    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on empty space).
+    /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing seen.
+    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on
+    /// empty space). Over one so are a near miss and the gaps of a text; a part's courtyard, and the
+    /// body of a part on the far side, are open canvas anywhere.
     pub(in crate::shell) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_area(*h, raw, tol)))
+        self.selected_under(raw, tol).or_else(|| {
+            let over = self.picks_where(raw, tol, |u| !u.miss).into_iter().any(|s| self.in_area(s, raw, tol));
+            let first = self.picks_where(raw, tol, |u| !(u.bare || over && (u.miss || u.gap))).into_iter().next();
+            first.filter(|h| !self.in_area(*h, raw, tol))
+        })
     }
 
     fn selected_under(&self, raw: Point, tol: Coord) -> Option<Sel> {
@@ -246,7 +257,7 @@ impl Shell {
         let Sel::Board { board, id } = sel else { return None };
         match &self.board_item(board, id)?.kind {
             pcb::Kind::Pour(p) => Some(p.layer),
-            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, .. } => Some(*layer),
             _ => None,
         }
     }

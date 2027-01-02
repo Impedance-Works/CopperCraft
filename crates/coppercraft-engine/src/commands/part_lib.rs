@@ -26,7 +26,7 @@ fn home(s: &Session, id: &str) -> Result<Option<(String, PathBuf)>> {
     let file = s.part_files.get(&id).cloned().or_else(|| s.pinned.get(&id).map(|(_, f)| f.clone())).or_else(|| s.project_parts.contains(&id).then(|| s.project_lib_path()).flatten());
     match file {
         // The project's own record of a built-in part it uses is that built-in part.
-        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::starter().contains(p))) => Ok(Some((id, f))),
+        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::is_builtin(p))) => Ok(Some((id, f))),
         _ if open.is_some() => Ok(None),
         _ if s.project_parts.contains(&id) => Err(Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its parts are kept in <project>.cclib beside it".into())),
         _ => Err(Error::Refused(format!("{id} is built in and cannot change; part.copy makes a copy that can"))),

@@ -201,7 +201,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
     }
     let parts = b.components.iter().enumerate().flat_map(|(c, p)| p.footprint.items.iter().map(move |i| (i, Some(c))));
     let at: BTreeMap<(&str, u32), (&Item, Option<usize>)> = b.items.iter().map(|i| (&**i, None)).chain(parts)
-        .filter(|(i, _)| matches!(i.kind, Kind::Fill { .. } | Kind::Region { kind: RegionKind::Copper, .. }))
+        .filter(|(i, _)| matches!(i.kind, Kind::Fill { .. } | Kind::Region { kind: RegionKind::Copper | RegionKind::Teardrop, .. }))
         .filter_map(|(i, c)| i.origin.as_ref().map(|o| ((o.stream.as_str(), o.index), (i, c)))).collect();
     let rules = Expansions::of(b);
     let last = d.copper_layers().len().max(2) as u8 - 1;

@@ -522,13 +522,15 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
-/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21, 24 and 26 are changes not merged here yet; 22: see
-/// [`PART_PARAMS_REV`]; 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 27: see
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
+/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`]; 27: see
 /// [`BASELINE_REV`].
 pub(crate) const BOARD_REV: u32 = BASELINE_REV;
 /// The [`BOARD_REV`] from which TrueType text without a box has its place on the baseline, where
 /// its ink starts ([`coppercraft_model::pcb::Text::on_baseline`]).
 pub const BASELINE_REV: u32 = 27;
+/// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
+pub const TEARDROP_REV: u32 = CHANNEL_REV + 1;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
 /// ([`coppercraft_connect::channels::name_board`]).
 pub(crate) const CHANNEL_REV: u32 = 25;
@@ -1097,6 +1099,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let kind = match r.kind().unwrap_or(0) {
             _ if is_cutout(r) => RegionKind::BoardCutout,
             0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
+            0 if rev >= TEARDROP_REV && r.is_teardrop() && layer.is_copper() => RegionKind::Teardrop,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,

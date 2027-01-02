@@ -112,6 +112,54 @@ fn goes_round_an_arc_that_keeps_copper_out() {
     goes_round(&b, Mode::Walkaround, "keepout arc");
 }
 
+/// Both modes go round a full circle of 1.5 mm and 4 mm radius with room on either side.
+#[test]
+fn goes_round_large_full_circles() {
+    for radius in [1.5, 4.0] {
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut b = board();
+            arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+            goes_round(&b, mode, &format!("full circle radius {radius}"));
+        }
+    }
+}
+
+/// Walls close the way round a circle, so both modes stop cleanly instead of squeezing past.
+#[test]
+fn stops_cleanly_when_a_large_arc_leaves_no_room() {
+    for radius in [1.5, 4.0] {
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut b = board();
+            arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+            for y in [10.0 - radius - 0.65, 10.0 + radius + 0.65] {
+                let id = Id(next_id(&b));
+                b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Fill { layer: Layer::Copper(0), a: p(0.5, y - 0.05), b: p(29.5, y + 0.05), angle: 0.0 } }.into());
+            }
+            let mut r = route(&b, mode);
+            let prop = r.move_to(p(25.0, 10.0));
+            assert!(!prop.reached && !prop.blocked.is_empty(), "radius {radius} {mode:?}: {prop:?}");
+            let (out, c) = commit(&b, r);
+            assert_45(&c);
+            assert_clear(&out);
+        }
+    }
+}
+
+/// A stretch's points are the chord ends themselves, so its hull hugs a long arc and leaves room beside it.
+#[test]
+fn walk_around_hulls_hug_long_arcs() {
+    for radius in [1.5, 4.0] {
+        let mut b = board();
+        arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+        let ix = crate::index::Index::new(&b);
+        assert!(!ix.close.is_empty());
+        for q in ix.close.iter().flatten() {
+            let off = q.distance(p(15.0, 10.0)) - mm(radius) as f64;
+            assert!(off.abs() < 1000.0, "radius {radius}: point {q:?} is {off} nm off the arc");
+        }
+    }
+}
+
 /// Both walls of a channel are arcs: each arc's corners must not all fall inside the other.
 #[test]
 fn follows_a_curved_channel() {
@@ -128,4 +176,39 @@ fn follows_a_curved_channel() {
         assert!(r.move_to(p(15.0 + radius, 10.0)).reached, "radius {radius} width {width}");
         assert_clear(&commit(&b, r).0);
     }
+}
+
+/// A narrow channel of large radius: one octagon round each stretch closed it.
+#[test]
+fn follows_a_narrow_channel_of_large_radius() {
+    for (radius, slack) in [(4.0, 0.25), (8.0, 0.4), (12.0, 0.4)] {
+        let mut b = board();
+        b.items.clear();
+        let half = (0.25 + 2.0 * 0.15 + slack) / 2.0 + 0.125;
+        let (inner, outer) = (radius - half, radius + half);
+        arc(&mut b, p(15.0, 5.0), inner, -4.0, 188.0);
+        arc(&mut b, p(15.0, 5.0), outer, -4.0, 188.0);
+        // Closed below, so the only way is round.
+        track(&mut b, 1, &[p(15.0 - outer, 4.3), p(15.0 - inner, 4.3)]);
+        track(&mut b, 1, &[p(15.0 + inner, 4.3), p(15.0 + outer, 4.3)]);
+        let mut r = InteractiveRoute::start(&b, Start::Point(p(15.0 - radius, 5.0)), None, Options { net: Some(NetId(0)), ..Default::default() }).expect("start");
+        assert!(r.move_to(p(15.0 + radius, 5.0)).reached, "radius {radius} slack {slack}");
+        assert_clear(&commit(&b, r).0);
+    }
+}
+
+/// Where the plain octagons leave a way, the copper is what they alone give: close hulls are only
+/// for when they leave none.
+#[test]
+fn keeps_to_plain_octagons_where_they_leave_a_way() {
+    let mut b = board();
+    arc(&mut b, p(15.0, 10.0), 4.0, 0.0, 360.0);
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (out, _) = commit(&b, r);
+    let laid: Vec<(i64, i64)> = out.items.iter().filter_map(|i| match i.kind {
+        Kind::Track { b, .. } => Some((b.x, b.y)),
+        _ => None,
+    }).collect();
+    assert_eq!(laid, [(9_399_903, 14_399_903), (16_822_606, 14_399_903), (21_222_509, 10_000_000), (25_000_000, 10_000_000)]);
 }
