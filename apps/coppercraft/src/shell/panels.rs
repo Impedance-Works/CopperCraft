@@ -26,7 +26,7 @@ mod rules_panel;
 mod schprops;
 pub(super) use params::eye;
 pub(super) use project::trust_badge;
-pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
+pub(super) use schprops::{fields as sch_fields, justify_pick, value_text, waived};
 pub(in crate::shell) mod stack;
 pub(in crate::shell) mod stack_draw;
 mod partedit;
@@ -50,13 +50,35 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
-use egui::{Color32, Sense, Ui, pos2, vec2};
+use egui::{Color32, Modifiers, Sense, Ui, pos2, vec2};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// What was worked out last, or why it could not be, with the key it was worked out for.
 type Kept<K, T> = Option<(K, Result<T, String>)>;
+
+/// A table of parts and the notes that go with it.
+type BillAndNotes = (Rc<super::bom_table::Bill>, Vec<String>);
+
+/// A click on row `i` of `n` rows, keyed by `key`: Cmd/Ctrl adds or takes it out, Shift takes the
+/// run from the row picked last without Shift (or Cmd/Ctrl), and a plain click picks it alone.
+pub(in crate::shell) fn pick_rows<K: Ord + Clone>(sel: &mut BTreeSet<K>, anchor: &mut Option<K>, n: usize, key: impl Fn(usize) -> K, i: usize, held: Modifiers) {
+    let k = key(i);
+    let at = |k: &K| (0..n).find(|&j| key(j) == k.clone());
+    if held.shift && let Some(a) = anchor.as_ref().and_then(|a| at(a)) {
+        let (lo, hi) = (a.min(i), a.max(i));
+        *sel = (lo..=hi).map(&key).collect();
+    } else if held.command || held.ctrl {
+        if !sel.remove(&k) {
+            sel.insert(k.clone());
+        }
+        *anchor = Some(k);
+    } else {
+        *sel = [k.clone()].into();
+        *anchor = Some(k);
+    }
+}
 
 /// What Layers and Display shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
@@ -171,7 +193,7 @@ pub struct State {
     /// The Pick and Place window is open.
     pnp_open: bool,
     /// Its table, keyed by the edit count, the project and the request that made it.
-    pnp_table: Kept<(u64, u64, String), (Rc<super::bom_table::Bill>, Vec<String>)>,
+    pnp_table: Kept<(u64, u64, String), BillAndNotes>,
     pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
@@ -429,7 +451,7 @@ impl Shell {
 }
 
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
-/// clicking away); while not being edited it always shows the model's value.
+/// clicking away, not Esc); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     let size = vec2(width, ui.spacing().interact_size.y);
     cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
@@ -443,7 +465,7 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
         r = r.on_hover_text(now);
     }
     if r.lost_focus() {
-        let out = (buf.as_str() != now).then(|| buf.clone());
+        let out = (!super::prop_rows::dropped(ui) && buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
         return out;
     }
@@ -517,5 +539,33 @@ mod tests {
         assert_eq!(super::len_number(2_540_000, true), "2.54");
         assert_eq!(super::with_unit("2.5", true), "2.5mm");
         assert_eq!(super::with_unit(" 100mil", true), "100mil");
+    }
+
+    /// A table cell (parameters, pins, net classes): Enter keeps what was typed, Esc drops it.
+    #[test]
+    fn esc_drops_what_was_typed_in_a_cell() {
+        use egui::{Event, Key, Modifiers};
+        for (key, kept) in [(Key::Enter, Some("10k4".to_string())), (Key::Escape, None)] {
+            let (ctx, mut cells) = (egui::Context::default(), std::collections::HashMap::new());
+            let mut frame = |events: Vec<Event>, focus: bool| {
+                let mut out = None;
+                let input = egui::RawInput { events, focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let id = egui::Id::new("test-cell");
+                    out = super::cell_as(ui, &mut cells, "k".into(), "10k", |buf| egui::TextEdit::singleline(buf).id(id));
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                })
+                .textures_delta
+                .clear();
+                out
+            };
+            frame(vec![], true);
+            frame(vec![], false);
+            frame(vec![Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("4".into())], false);
+            let press = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert_eq!(frame(vec![press], false), kept, "{}", key.name());
+        }
     }
 }

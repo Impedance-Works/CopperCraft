@@ -16,6 +16,7 @@ python3 scripts/bench/perf.py drag --old before/coppercraft --new target/release
 | Action | What is timed |
 |---|---|
 | `drag`, `click`, `pan` | Frames in the app. `--doc N --at x,y` for a sheet, `--steps` to set up (a view mode, a tool) |
+| `zoom`, `hover`, `route`, `pair` | Frames too: the wheel from the whole board to `--at` and back (give `--frames 121`), and the pointer moving with nothing, a track or a pair in hand. `--at x,y` is a pad to start from, `--zoom` how close to look first |
 | `open` | From starting the app to the board drawn |
 | `steps` | Any `COPPERCRAFT_CLICKS` steps, one by one: `--steps "cmd:pcb.place.via;2000,1500"` |
 | `via`, `repour`, `drc` | The command, on the command line |

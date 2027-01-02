@@ -81,6 +81,40 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     out
 }
 
+/// MatchedLengths rules DRC could not check: a scope CopperCraft cannot evaluate (which nets it
+/// covers is then unknown), or a rule in delay units whose stack does not say how fast signals
+/// travel (its nets are known). Reason and what to do next for each.
+pub fn unchecked_lengths(board: &Board) -> Vec<UncheckedRule> {
+    let mut out: Vec<UncheckedRule> = scopes::unchecked_rules(board).into_iter().filter(|u| u.kind == RuleKind::MatchedLengths).collect();
+    let rules = effective_rules(board);
+    let timed: Vec<&str> = rules
+        .iter()
+        .filter(|r| {
+            let m = matched(r);
+            r.kind() == RuleKind::MatchedLengths && r.enabled() && !silent(r) && m.use_delay == Some(true) && m.delay_tolerance.is_some()
+        })
+        .map(Rule::name)
+        .collect();
+    if !timed.is_empty() {
+        for g in length_groups(board).into_iter().filter(|g| g.by_delay && timed.contains(&g.rule.as_str())) {
+            let Some(e) = g.nets.iter().find_map(|n| n.target.as_ref().err().cloned()) else { continue };
+            let reason = format!("the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
+            match out.iter_mut().find(|u| u.kind == RuleKind::MatchedLengths && u.rule == g.rule && u.reason == reason) {
+                Some(u) => {
+                    let nets = u.nets.get_or_insert_default();
+                    for n in &g.nets {
+                        if !nets.contains(&n.net) {
+                            nets.push(n.net);
+                        }
+                    }
+                }
+                None => out.push(UncheckedRule { kind: RuleKind::MatchedLengths, rule: g.rule.clone(), reason, fix: String::new(), nets: Some(g.nets.iter().map(|n| n.net).collect()) }),
+            }
+        }
+    }
+    out
+}
+
 /// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
 pub fn within_pair(rule: &Rule) -> bool {
     matched(rule).within_pair == Some(true)

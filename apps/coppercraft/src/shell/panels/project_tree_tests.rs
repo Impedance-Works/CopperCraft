@@ -509,6 +509,34 @@ fn a_layer_stack_row_opens_selects_and_closes_its_boards_page() {
     assert!(!is_selected(&ctx, &mut s, stacks[1]), "closing the page unselects its row");
 }
 
+#[test]
+fn a_picked_part_is_unmarked_by_a_document_click_or_another_tab() {
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    s.engine("part.new", json!({"id": "MY-PART", "prefix": "U"})).unwrap();
+    let sheet = s.session.project.sheets[0].name.clone();
+    let board = s.session.project.boards[0].name.clone();
+    let texts = frame(&ctx, &mut s, vec![]);
+    click(&ctx, &mut s, at(&texts, "MY-PART"), egui::PointerButton::Primary);
+    assert_eq!(s.pn.tree.selected().len(), 1, "the part is picked");
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the picked part is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, &sheet)), "the document row is not marked beside it");
+    click(&ctx, &mut s, at(&texts, &sheet), egui::PointerButton::Primary);
+    assert!(s.pn.tree.selected().is_empty(), "a document click clears the picked part");
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(is_selected(&ctx, &mut s, at(&texts, &sheet)), "the document row is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the part row is not marked");
+    click(&ctx, &mut s, at(&texts, "MY-PART"), egui::PointerButton::Primary);
+    assert_eq!(s.pn.tree.selected().len(), 1, "the part is picked again");
+    let board_tab = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page == Page::Design(0)).expect("the board tab");
+    s.show_doc(board_tab);
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(s.pn.tree.selected().is_empty(), "another tab in front clears the picked part");
+    assert!(is_selected(&ctx, &mut s, at(&texts, &board)), "only the tab's row is marked");
+    assert!(!is_selected(&ctx, &mut s, at(&texts, "MY-PART")), "the part row is not marked");
+}
+
 /// A board's arrow folds its Layer Stack row; its name still opens the board.
 #[test]
 fn a_boards_arrow_folds_its_layer_stack_row() {

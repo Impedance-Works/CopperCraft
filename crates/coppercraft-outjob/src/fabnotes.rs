@@ -49,26 +49,6 @@ fn describe(name: &str) -> &'static str {
     }
 }
 
-/// Tools and hit counts from an Excellon file: `(tool, diameter mm, hits)`.
-fn drill_table(text: &str) -> Vec<(String, f64, usize)> {
-    let mut tools: Vec<(String, f64, usize)> = vec![];
-    let mut body = false;
-    let mut cur: Option<usize> = None;
-    for l in text.lines().map(str::trim) {
-        if l == "%" {
-            body = true;
-        } else if !body && l.starts_with('T') && l.contains('C') {
-            let (t, d) = l.split_once('C').unwrap_or((l, "0"));
-            tools.push((t.to_string(), d.parse().unwrap_or(0.0), 0));
-        } else if body && l.starts_with('T') {
-            cur = tools.iter().position(|x| x.0 == l);
-        } else if body && let Some(i) = cur && (l.starts_with('X') || l.starts_with('Y') || l == "M15") {
-            tools[i].2 += 1;
-        }
-    }
-    tools
-}
-
 /// The dielectrics of the board's layer stack, top to bottom, each named once. A dielectric with no
 /// material is not guessed at.
 pub(crate) fn material(board: &Board) -> String {
@@ -88,8 +68,9 @@ pub(crate) fn material(board: &Board) -> String {
     }
 }
 
-/// The readme text for `board`, given its `drills` and the names of the files that go with it.
-pub(crate) fn readme(board: &Board, drills: &[&coppercraft_gerber::Plot], files: &[String]) -> String {
+/// The readme text for `board`, given the names of the files that go with it. Its drill table is
+/// the one the fabrication drawing shows, from the board's holes.
+pub(crate) fn readme(board: &Board, files: &[String]) -> String {
     let fab = board.fab.clone().unwrap_or_default();
     let mut bbox = Rect::EMPTY;
     for e in &board.outline {
@@ -137,24 +118,17 @@ pub(crate) fn readme(board: &Board, drills: &[&coppercraft_gerber::Plot], files:
     if let Some(g) = gap {
         let _ = writeln!(o, "Min spacing       {} (design rule)", mm(g));
     }
-    let mut rows = vec![];
-    for (name, text) in drills.iter().map(|f| (&f.name, &f.text)) {
-        let plated = !name.ends_with("-NPTH.drl");
-        let kind = span_of(name).unwrap_or(if plated { "PTH" } else { "NPTH" });
-        for (t, d, n) in drill_table(text) {
-            rows.push((kind, t, d, n));
-        }
+    let drills = coppercraft_gerber::drills(board);
+    if let Some(min) = drills.iter().map(|d| d.dia).min() {
+        let _ = writeln!(o, "Min hole          {}", mm(min));
     }
-    if let Some(min) = rows.iter().filter(|r| r.3 > 0).map(|r| r.2).reduce(f64::min) {
-        let _ = writeln!(o, "Min hole          {min} mm");
-    }
+    let rows = coppercraft_gerber::table::drill_rows(&drills);
     let _ = writeln!(o, "\nDRILL TABLE");
-    let _ = writeln!(o, "{:<6} {:<5} {:>9} {:>6}", "Type", "Tool", "Dia (mm)", "Count");
-    for (kind, t, d, n) in rows.iter().filter(|r| r.3 > 0) {
-        let _ = writeln!(o, "{kind:<6} {t:<5} {d:>9.3} {n:>6}");
+    let widths: Vec<usize> = (0..rows.first().map_or(0, |r| r.len())).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0)).collect();
+    for r in &rows {
+        let line: Vec<String> = r.iter().enumerate().map(|(c, s)| format!("{s:<width$}", width = widths[c])).collect();
+        let _ = writeln!(o, "{}", line.join("  ").trim_end());
     }
-    let total: usize = rows.iter().map(|r| r.3).sum();
-    let _ = writeln!(o, "{:<6} {:<5} {:>9} {total:>6}", "Total", "", "");
     let protections: Vec<(ViaProtection, usize)> = ViaProtection::ALL
         .into_iter()
         .filter_map(|p| {
@@ -192,33 +166,8 @@ mod material_tests {
         ] {
             let mut board = Board::default();
             board.stack.layers = stack.into_iter().map(diel).collect();
-            assert!(readme(&board, &[], &[]).contains(&format!("Material          {want}\n")), "{want}");
+            assert!(readme(&board, &[]).contains(&format!("Material          {want}\n")), "{want}");
             assert!(crate::pdfs::notes(&board)[0].starts_with(&format!("Material {want}, ")), "{want}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use coppercraft_geom::{Point, mm, pt};
-    use coppercraft_model::pcb::{Hole, Item, Layer, Pad, PadShape};
-
-    #[test]
-    fn the_drill_table_counts_routed_slots() {
-        let pad = |at: Point, dia: f64, slot: Option<f64>, plated: bool| {
-            let hole = Hole { diameter: mm(dia), slot: slot.map(mm), plated };
-            Item { id: Default::default(), origin: None, net: None, kind: Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(2.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None }) }
-        };
-        let mut b = Board::default();
-        b.items = vec![pad(pt(mm(5.0), mm(5.0)), 0.8, Some(2.0), false), pad(pt(mm(10.0), mm(5.0)), 1.0, None, true)].into_iter().map(Into::into).collect();
-        let plots = coppercraft_gerber::plot(&b, &coppercraft_gerber::Options::default());
-        let drills: Vec<&coppercraft_gerber::Plot> = plots.iter().filter(|p| p.name.ends_with(".drl")).collect();
-        let notes = readme(&b, &drills, &[]);
-        let row = |kind: &str, t: &str, d: f64, n: usize| format!("{kind:<6} {t:<5} {d:>9.3} {n:>6}");
-        assert!(notes.contains("Min hole          0.8 mm"), "{notes}");
-        assert!(notes.contains(&row("NPTH", "T1", 0.8, 1)), "{notes}");
-        assert!(notes.contains(&row("PTH", "T1", 1.0, 1)), "{notes}");
-        assert!(notes.contains(&format!("{:<6} {:<5} {:>9} {:>6}", "Total", "", "", 2)), "{notes}");
     }
 }

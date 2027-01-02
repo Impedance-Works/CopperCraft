@@ -270,12 +270,25 @@ fn a_cutout_drawn_as_a_region_is_written() {
     let mut c = Component { id: Id(9200), designator: "J1".into(), placement: BoardPlacement { at: pt(40 * MM, 5 * MM), rotation: 90.0, mirror: false }, origin: None, footprint: Default::default(), params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() };
     c.footprint.items.push(drawn(&ring(&[(0, 0), (5, 0), (5, 5)])));
     part.boards[0].components.push(c.into());
-    for (name, p, want) in [("free", free, new), ("part", part, ring(&[(40, 5), (40, 10), (35, 10)]))] {
+    let part_cutout = |q: &Project| -> Vec<Edge> {
+        let poly = q.boards[0].components[0].footprint.items.iter().find_map(|i| match &i.kind {
+            Kind::Region { kind: RegionKind::BoardCutout, polygon, .. } => Some(polygon.outline.clone()),
+            _ => None,
+        }).expect("the part's cutout");
+        (0..poly.len()).map(|k| Edge::Line { a: poly[k], b: poly[(k + 1) % poly.len()] }).collect()
+    };
+    for (name, p, want) in [("free", free, new), ("part", part, ring(&[(0, 0), (5, 0), (5, 5)]))] {
         let (now, r) = written(&p, &src);
         assert!(!r.warnings.iter().any(|w| w.contains("regions were not written")), "{name}: {:?}", r.warnings);
-        let got = back(&now, &src).boards[0].cutouts.clone();
-        assert!(got.len() == 3 && close(&got[2], &want), "{name}: {got:?}");
-        assert!(got[..2] == p.boards[0].cutouts[..], "{name}");
+        let got = back(&now, &src);
+        if name == "free" {
+            let cuts = got.boards[0].cutouts.clone();
+            assert!(cuts.len() == 3 && close(&cuts[2], &want), "{name}: {cuts:?}");
+            assert!(cuts[..2] == p.boards[0].cutouts[..], "{name}");
+        } else {
+            assert!(got.boards[0].cutouts.len() == 2 && got.boards[0].cutouts.iter().zip(&p.boards[0].cutouts).all(|(a, b)| close(a, b)), "{name}: the board's own cutouts");
+            assert!(close(&part_cutout(&got), &want), "{name}: the part's cutout");
+        }
         assert_eq!((now.regions().len(), now.shape_regions().len()), (was.regions().len() + 1, was.shape_regions().len() + 1), "{name}");
         assert_eq!(now.regions().last().unwrap().component(), (name == "part").then_some(0), "{name}");
         if name == "free" {
@@ -284,7 +297,12 @@ fn a_cutout_drawn_as_a_region_is_written() {
         // New files have it too.
         let (files, _) = coppercraft_altium_import::writeback::render_new(&p).unwrap();
         let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-        assert!(back(&d, &src).boards[0].cutouts.iter().any(|c| close(c, &want)), "{name}: new files");
+        let got = back(&d, &src);
+        if name == "free" {
+            assert!(got.boards[0].cutouts.iter().any(|c| close(c, &want)), "{name}: new files");
+        } else {
+            assert!(close(&part_cutout(&got), &want), "{name}: new files, the part's cutout");
+        }
     }
     // One with a hole in it is said, not written without the hole.
     let mut p = p.clone();
@@ -379,4 +397,82 @@ fn corpus_outlines_come_back() {
             println!("{name}: {} vertices of {} kept, {} edges, {} cutouts, {} warnings", same, was.board_outline().len(), want.outline.len(), want.cutouts.len(), r.warnings.len());
         }
     }
+}
+
+
+/// A cutout of a part stays in its footprint through a new file, not among the board's own.
+#[test]
+fn a_part_cutout_stays_with_its_part_in_a_new_file() {
+    let (p, _dir, src) = board("part-cutout", 0);
+    let mut part = p;
+    let mut c = Component { id: Id(9200), designator: "J1".into(), placement: BoardPlacement { at: pt(40 * MM, 5 * MM), rotation: 90.0, mirror: false }, origin: None, footprint: Default::default(), params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() };
+    let local = ring(&[(0, 0), (5, 0), (5, 5)]);
+    let at = |e: &Edge| if let Edge::Line { a, .. } = e { *a } else { unreachable!() };
+    c.footprint.items.push(Item { id: Id(9100), origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(local.iter().map(at).collect()), kind: RegionKind::BoardCutout } });
+    part.boards[0].components.push(c.into());
+    let (files, _) = coppercraft_altium_import::writeback::render_new(&part).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let got = back(&d, &src);
+    assert!(got.boards[0].cutouts.len() == part.boards[0].cutouts.len() && got.boards[0].cutouts.iter().zip(&part.boards[0].cutouts).all(|(a, b)| close(a, b)), "the board's own cutouts stay its own");
+    let cutout = got.boards[0].components[0].footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Region { kind: RegionKind::BoardCutout, polygon, .. } => Some(polygon.outline.clone()),
+        _ => None,
+    }).expect("a cutout in J1");
+    let want: Vec<Point> = local.iter().map(at).collect();
+    assert!(cutout.len() == want.len() && cutout.iter().zip(&want).all(|(a, b)| a.distance(*b) < 100.0), "{cutout:?}");
+}
+
+
+/// Editing a free cutout on a file whose Regions6 has a part's cutout before it leaves the part's alone.
+#[test]
+fn editing_a_free_cutout_leaves_a_parts_cutout_alone() {
+    let (p, _dir, _) = board("mixed-cutout", 0);
+    let mut mixed = p;
+    let local = ring(&[(0, 0), (5, 0), (5, 5)]);
+    let at = |e: &Edge| if let Edge::Line { a, .. } = e { *a } else { unreachable!() };
+    let mut c = Component { id: Id(9200), designator: "J1".into(), placement: BoardPlacement { at: pt(40 * MM, 5 * MM), rotation: 90.0, mirror: false }, origin: None, footprint: Default::default(), params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() };
+    c.footprint.items.push(Item { id: Id(9100), origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(local.iter().map(at).collect()), kind: RegionKind::BoardCutout } });
+    mixed.boards[0].components.push(c.into());
+    let dir = tempfile::Builder::new().prefix("mixed-out").tempdir().unwrap();
+    export_new(&mixed, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    // Altium's Regions6 order is its own: put the part's cutout first.
+    let mut d = PcbDoc::read(&src).unwrap();
+    let free = mixed.boards[0].cutouts.len();
+    assert_eq!(d.regions().len(), free + 1);
+    d.regions_mut().swap(0, free);
+    d.shape_regions_mut().swap(0, free);
+    d.to_compound().write(&src).unwrap();
+    let mut q = import(&src).unwrap().project;
+    assert_eq!(q.boards[0].cutouts.len(), free);
+    let part_of = |b: &Board| b.components[0].footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Region { kind: RegionKind::BoardCutout, polygon, .. } => Some(polygon.outline.clone()),
+        _ => None,
+    }).expect("the part's cutout");
+    let want_part: Vec<Point> = local.iter().map(at).collect();
+    shift(&mut q.boards[0].cutouts[0], pt(MM, MM));
+    let want = q.boards[0].cutouts.clone();
+    let (now, r) = written(&q, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let got = back(&now, &src);
+    assert!(got.boards[0].cutouts.len() == want.len() && got.boards[0].cutouts.iter().zip(&want).all(|(a, b)| close(a, b)), "the free cutouts changed as edited");
+    let got_part = part_of(&got.boards[0]);
+    assert!(got_part.len() == want_part.len() && got_part.iter().zip(&want_part).all(|(a, b)| a.distance(*b) < 100.0), "the part's cutout stayed in its part: {got_part:?}");
+}
+
+
+/// A board outline keeps every vertex of the design, also one repeated in the list, in a new file.
+#[test]
+fn a_board_outline_keeps_its_points_in_a_new_file() {
+    let dir = tempfile::Builder::new().prefix("points").tempdir().unwrap();
+    let m = 254_000i64;
+    let pts = [(0, 0), (10, 0), (10, 0), (10, 5), (0, 5)];
+    let at = |k: usize| pt(pts[k % pts.len()].0 * m, pts[k % pts.len()].1 * m);
+    let outline: Vec<Edge> = (0..pts.len()).map(|k| Edge::Line { a: at(k), b: at(k + 1) }).collect();
+    let mut p = Project::new("P");
+    p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), outline: outline.clone(), ..Default::default() }.into());
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    let back = import(&src).unwrap().project;
+    assert_eq!(back.boards[0].outline, outline);
 }

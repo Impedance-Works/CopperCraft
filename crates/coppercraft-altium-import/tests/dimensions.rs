@@ -117,7 +117,7 @@ fn the_records_stay_as_they_are_in_the_file_they_came_from() {
     assert_eq!(stream(&dir.join("deleted/Board.PcbDoc")), was);
 
     // A board an older version imported has none, and that is no change.
-    p.boards[0].imported -= 1;
+    p.boards[0].imported = coppercraft_altium_import::DIMENSION_REV - 1;
     let r = export(&p, &src, &dir.join("old")).unwrap();
     assert!(r.deleted.is_empty() && r.warnings.is_empty(), "{:?}", r.warnings);
     assert_eq!(stream(&dir.join("old/Board.PcbDoc")), was);
@@ -157,7 +157,47 @@ fn dimensions_altium_gets_as_its_own_come_back_the_same() {
     export_new(&p, &dir.join("fresh")).unwrap();
     let back = dimensions(&import(&dir.join("fresh/Board.PcbDoc")).unwrap().project);
     // An aligned dimension along an axis is a linear one there, with the same line.
-    let what = |d: &Dimension| (if d.kind == DimKind::Leader { DimKind::Leader } else { DimKind::Linear }, d.points.clone(), d.offset, d.label(), d.unit, d.layer, d.text_height);
+    let what = |d: &Dimension| (if d.kind == DimKind::Leader { DimKind::Leader } else { DimKind::Linear }, d.points.clone(), d.offset, d.label(), d.unit, d.layer, d.text_height, d.line_width);
     assert_eq!(back.iter().map(what).collect::<Vec<_>>(), written.iter().map(what).collect::<Vec<_>>());
     assert_eq!(back.iter().map(|d| d.angle).collect::<Vec<_>>(), [0.0, 90.0, 90.0, 0.0]);
+}
+
+/// A dimension keeps its line width in a new Altium file.
+#[test]
+fn a_dimensions_line_width_comes_back_in_a_new_file() {
+    let wide = record(1, &[("ANGLE", " 9.00000000000000E+0001"), ("X1", "1700mil"), ("Y1", "1000mil"), ("LINEWIDTH", "5mil"), ("REFERENCE0POINTX", "2000mil"), ("REFERENCE0POINTY", "1000mil"), ("REFERENCE1POINTX", "1900mil"), ("REFERENCE1POINTY", "1984.252mil"), ("TEXTSUFFIX", "mm\u{ff}x\u{ff}2")]);
+    let (_dir, src) = file("line-width", &[wide]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let p = import(&src).unwrap().project;
+    assert_eq!(dimensions(&p).iter().map(|d| d.line_width).collect::<Vec<_>>(), [5 * MIL]);
+    export_new(&p, &dir.join("fresh")).unwrap();
+    let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
+    assert_eq!(dimensions(&back).iter().map(|d| (d.line_width, d.label())).collect::<Vec<_>>(), [(5 * MIL, "25.00mm x 2".to_string())]);
+}
+
+/// A leader with bends is one dimension still.
+#[test]
+fn a_leader_with_bends_comes_back_as_one_dimension() {
+    let bent = record(4, &[("TEXTFORMAT", "R1"), ("SHAPE", "NONE"), ("DOT", "FALSE"), ("REFERENCE0POINTX", "100mil"), ("REFERENCE0POINTY", "100mil"), ("REFERENCE1POINTX", "300mil"), ("REFERENCE1POINTY", "200mil"), ("REFERENCE2POINTX", "500mil"), ("REFERENCE2POINTY", "200mil")]);
+    let (_dir, src) = file("bends", &[bent]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let p = import(&src).unwrap().project;
+    assert_eq!(dimensions(&p).iter().map(|d| (d.kind, d.points.clone(), d.text.clone())).collect::<Vec<_>>(), [(DimKind::Leader, vec![pt(100 * MIL, 100 * MIL), pt(300 * MIL, 200 * MIL), pt(500 * MIL, 200 * MIL)], "R1".to_string())]);
+    export_new(&p, &dir.join("fresh")).unwrap();
+    let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
+    assert_eq!(dimensions(&back).iter().map(|d| (d.kind, d.points.clone(), d.text.clone())).collect::<Vec<_>>(), [(DimKind::Leader, vec![pt(100 * MIL, 100 * MIL), pt(300 * MIL, 200 * MIL), pt(500 * MIL, 200 * MIL)], "R1".to_string())]);
+}
+
+/// A leader whose last point doubles back past its last bend keeps the note on the bend's side.
+#[test]
+fn a_bent_leaders_note_is_on_the_side_of_its_last_bend() {
+    let bent = record(4, &[("TEXTFORMAT", "R1"), ("SHAPE", "NONE"), ("DOT", "FALSE"), ("REFERENCE0POINTX", "500mil"), ("REFERENCE0POINTY", "100mil"), ("REFERENCE1POINTX", "700mil"), ("REFERENCE1POINTY", "300mil"), ("REFERENCE2POINTX", "600mil"), ("REFERENCE2POINTY", "300mil")]);
+    let (_dir, src) = file("bent-note", &[bent]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let p = import(&src).unwrap().project;
+    export_new(&p, &dir.join("fresh")).unwrap();
+    let doc = PcbDoc::read(&dir.join("fresh/Board.PcbDoc")).unwrap();
+    let Some(Data::Rules(all)) = doc.streams.get("Dimensions6") else { panic!("no dimension record") };
+    let text_x = all.items[0].get("TEXT1X").and_then(|v| coppercraft_altium::pcb::units::parse_length(&v)).expect("text x");
+    assert!(coppercraft_altium::pcb::units_to_nm(text_x) < 600 * MIL, "the note sits left of its text point at 600mil, not past the bend at 700mil: {:?}", all.items[0].get("TEXT1X"));
 }

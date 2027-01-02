@@ -426,6 +426,10 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     if net >= 0.0 {
         kv.insert(1, ("NET".into(), (net as u32).to_string()));
     }
+    if let Some(w) = p.settings.min_width.filter(|w| *w >= 0) {
+        kv.push(("REMOVENECKS".into(), (if w > 0 { "TRUE" } else { "FALSE" }).into()));
+        kv.push(("NECKWIDTHTHRESHOLD".into(), fmt_mil(ap::nm_to_units(w))));
+    }
     corners(&p.outline, &mut kv);
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;

@@ -31,6 +31,9 @@
  Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
  through-hole), pad size and hole (names with commas or quotes are quoted as CSV fields), and returns `nets_without_test_point` (nets with two or more pads and no probe):
  place `TP-1.5` parts on those nets when the assembler tests boards. `preview: true` writes nothing and lists the file in `list`.
+ In the app, File > Fabrication Outputs > Gerber X2 Files opens the Gerber export preview for the open board and
+ writes only its Gerber X2 layers and drill files into the project's output folder; Gerber Files there runs the
+ whole default Export Set.
 
 ## Schematic PDF page setup
 

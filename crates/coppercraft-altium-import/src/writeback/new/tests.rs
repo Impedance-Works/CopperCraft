@@ -401,6 +401,59 @@ fn a_hidden_pin_net_and_a_compile_mask_survive_a_fresh_export() {
     assert!(back.items.iter().any(|i| i.kind == mask));
 }
 
+fn hidden_pin_part(designator: &str, number: &str, name: &str, x: i64, uid: &str, electrical: PinType) -> Component {
+    let mut c = part();
+    c.designator = designator.into();
+    c.unique_id = uid.into();
+    c.placement.at = pt(x, 25_400_000);
+    let p = &mut c.symbol.pins[0];
+    (p.number, p.name, p.hidden, p.electrical) = (number.into(), name.into(), true, electrical);
+    c.symbol.pins.truncate(1);
+    c
+}
+
+fn digit_pins_project(imported: u32) -> Project {
+    let mut sheet = one_sheet(vec![
+        Kind::Component(hidden_pin_part("R1", "5", "5", 0, "AAAAAAAA", PinType::Passive)),
+        Kind::Component(hidden_pin_part("R2", "5", "5", 10_000_000, "AAAAAAAB", PinType::Passive)),
+        Kind::Component(hidden_pin_part("R3", "1", "GND", 20_000_000, "AAAAAAAC", PinType::Power)),
+        Kind::Component(hidden_pin_part("R4", "1", "GND", 30_000_000, "AAAAAAAD", PinType::Power)),
+    ]);
+    sheet.imported = imported;
+    let mut p = Project::new("scratch");
+    p.sheets.push(sheet.into());
+    p
+}
+
+#[test]
+fn digit_named_hidden_pins_do_not_join_in_a_new_altium_sheet() {
+    let project = digit_pins_project(0);
+    let sheet = &*project.sheets[0];
+    let bytes = sheet_doc(sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+    let mut back = Project::new("scratch");
+    let sheet = crate::sch::sheet(&mut back, &doc, "Main.SchDoc", &mut vec![]);
+    back.sheets.push(sheet.into());
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!((net.net_of("R1", "5"), net.net_of("R2", "5")), (None, None));
+    assert_eq!(net.net_of("R3", "1"), Some("GND"));
+    assert_eq!(net.net_of("R3", "1"), net.net_of("R4", "1"));
+}
+
+#[test]
+fn an_imported_sheets_digit_named_hidden_pin_exports_as_before() {
+    let project = digit_pins_project(1);
+    let sheet = &*project.sheets[0];
+    let bytes = sheet_doc(sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+    let mut back = Project::new("scratch");
+    let sheet = crate::sch::sheet(&mut back, &doc, "Main.SchDoc", &mut vec![]);
+    back.sheets.push(sheet.into());
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!(net.net_of("R1", "5"), Some("5"));
+    assert_eq!(net.net_of("R1", "5"), net.net_of("R2", "5"));
+}
+
 #[test]
 fn a_new_ports_colours_are_written() {
     let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, text_color: Some(0x11_2233), ..Default::default() };
@@ -503,7 +556,7 @@ fn an_untouched_project_name_label_is_not_written_back() {
     let imported = Project::new("Board");
     let mut p = imported.clone();
     let sheet = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
-    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "Board.PrjPcb"), "{:?}", sheet.items[0].kind);
+    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "=ProjectName"), "{:?}", sheet.items[0].kind);
     let before = doc.header.records.clone();
     for name in ["Board", "Renamed"] {
         p.name = name.into();

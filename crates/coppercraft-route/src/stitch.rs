@@ -389,11 +389,16 @@ pub struct ViaSpec {
     pub hole: Coord,
 }
 
+/// The preferred via of `net`'s RoutingVias rule (the whole board's with no net, 0.6/0.3 mm without one).
+pub fn preferred_via_for(board: &Board, net: Option<NetId>) -> ViaSpec {
+    let w = World::rules_only(board);
+    let (diameter, hole) = w.preferred_via(&w.info(board, ObjectKind::Via, net, None, None)).unwrap_or((coppercraft_geom::mm(0.6), coppercraft_geom::mm(0.3)));
+    ViaSpec { diameter, hole }
+}
+
 /// The preferred via of `net` from its RoutingVias rule (0.6/0.3 mm without one).
 pub fn preferred_via(board: &Board, net: NetId) -> ViaSpec {
-    let w = World::new(board);
-    let (diameter, hole) = w.preferred_via(&w.info(board, ObjectKind::Via, Some(net), None, None)).unwrap_or((coppercraft_geom::mm(0.6), coppercraft_geom::mm(0.3)));
-    ViaSpec { diameter, hole }
+    preferred_via_for(board, Some(net))
 }
 
 /// The filled copper of `net`'s pours (or just `pours`), with the layer position of each.
